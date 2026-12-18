@@ -14,6 +14,10 @@ public interface GraphService {
             String message,
             Map<String, String> memoryEntities);
 
+    /** 外部调用使用隔离后的内部身份，同时保留原始用户标识供提示词变量使用。 */
+    Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
+            String message, Map<String, String> memoryEntities, String displayUserId);
+
     Map<String, Object> startDebug(
             long agentId, String userId, String message, Map<String, String> memoryEntities);
 

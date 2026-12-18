@@ -199,6 +199,19 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
         return memory.forgetExternal(libraryId, entity, allowed);
     }
 
+    /** 对话返回的记忆任务只能由相同接入方、智能体和实体查询。 */
+    public Map<String, Object> task(long agentId, long libraryId, long taskId, JsonNode input) {
+        String entity = entity(input);
+        Set<Long> allowed = allowedRules(agentId, libraryId, false);
+        MemoryTask task = tasks.selectById(taskId);
+        if (task == null || !Objects.equals(task.agentId, agentId) || !Objects.equals(task.libraryId, libraryId)
+                || !Objects.equals(task.userKey, entity) || !allowed.contains(task.ruleId)) throw denied();
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("taskId", task.id); result.put("status", task.status); result.put("resultCount", task.resultCount);
+        result.put("errorCode", task.errorCode == null ? "" : task.errorCode); result.put("updatedAt", task.updatedAt);
+        return result;
+    }
+
     private void authorizedEntry(long agentId, long libraryId, long entryId, JsonNode input) {
         String entity = entity(input);
         Set<Long> allowed = allowedRules(agentId, libraryId, true);

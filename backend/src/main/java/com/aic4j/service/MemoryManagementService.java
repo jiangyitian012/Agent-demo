@@ -49,7 +49,7 @@ public interface MemoryManagementService {
 
     void deleteMount(long agentId, long libraryId);
 
-    void enqueue(
+    List<Map<String, Object>> enqueue(
             long agentId,
             String userKey,
             String sessionId,

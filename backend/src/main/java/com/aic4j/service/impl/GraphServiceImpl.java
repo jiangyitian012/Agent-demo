@@ -19,6 +19,7 @@ import com.aic4j.mapper.AgentOptionsMapper;
 import com.aic4j.mapper.PromptMapper;
 import com.aic4j.service.GraphService;
 import com.aic4j.service.MemoryManagementService;
+import com.aic4j.service.MemoryConflictException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -28,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 import org.bsc.langgraph4j.CompileConfig;
 import org.bsc.langgraph4j.CompiledGraph;
 import org.bsc.langgraph4j.GraphInput;
@@ -41,6 +44,7 @@ import org.bsc.langgraph4j.state.AgentState;
 import org.bsc.langgraph4j.state.AgentStateFactory;
 import org.bsc.langgraph4j.state.StateSnapshot;
 import org.redisson.api.RBucket;
+import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 import org.springframework.stereotype.Service;
@@ -143,10 +147,30 @@ public class GraphServiceImpl implements GraphService {
             String sessionId,
             String message,
             Map<String, String> memoryEntities) {
+        return executeChat(agentId, userKey, sessionId, message, memoryEntities, userKey);
+    }
+
+    public Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
+            String message, Map<String, String> memoryEntities, String displayUserId) {
+        return executeChat(agentId, internalUserId, sessionId, message, memoryEntities, displayUserId);
+    }
+
+    private Map<String, Object> executeChat(long agentId, String userKey, String sessionId,
+            String message, Map<String, String> memoryEntities, String displayUserId) {
         validate(userKey, sessionId);
-        Map<String, Object> input = prepareInput(agentId, userKey, message, memoryEntities);
+        Map<String, Object> input = prepareInput(agentId, userKey, message, memoryEntities, displayUserId);
         String threadId = threadId(agentId, userKey, sessionId);
         synchronized (locks[Math.floorMod(threadId.hashCode(), locks.length)]) {
+            // 跨实例串行执行同一会话，避免并发覆盖检查点或绕过实体绑定校验。
+            RLock sessionLock = redis.getLock("aic4j:chat-lock:" + threadId);
+            try {
+                if (!sessionLock.tryLock(30, TimeUnit.SECONDS)) throw new MemoryConflictException("该会话正在处理其他请求，请稍后重试");
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("等待会话处理时被中断", error);
+            }
+            try {
+            verifySessionEntities(threadId, input);
             AgentState state =
                     graph.invoke(input, config(threadId))
                             .orElseThrow(
@@ -164,25 +188,54 @@ public class GraphServiceImpl implements GraphService {
             result.put("evidence", state.data().get("evidence"));
             result.put("memories", state.data().get("memories"));
             result.put("retrievalNotice", state.data().get("retrievalNotice"));
+            result.put("retrieval", state.data().get("retrieval"));
             result.put("nlg", state.data().get("nlg"));
             try {
-                memory.enqueue(
+                List<Map<String, Object>> memoryTasks = memory.enqueue(
                         agentId,
                         userKey,
                         sessionId,
                         message,
                         (Map<String, String>) input.get("memoryEntities"),
                         previousUserMessages(state.data().get("history")));
+                result.put("memoryWrite", Map.of("status", memoryTasks.isEmpty() ? "NOT_QUEUED" : "QUEUED", "tasks", memoryTasks));
             } catch (RuntimeException error) {
                 result.put("memoryTaskError", "记忆抽取任务创建失败，请检查服务日志");
+                result.put("memoryWrite", Map.of("status", "FAILED", "tasks", List.of(), "message", "记忆抽取任务创建失败"));
             }
             return result;
+            } finally { sessionLock.unlock(); }
+        }
+    }
+
+    /** 已开始的会话不能切换记忆实体，避免短期历史与另一实体的长期记忆混用。 */
+    private void verifySessionEntities(String threadId, Map<String, Object> input) {
+        RBucket<String> threadName = redis.getBucket(keys.threadNameKey(threadId), StringCodec.INSTANCE);
+        if (!threadName.isExists()) return;
+        Optional<StateSnapshot<AgentState>> previous = graph.stateOf(config(threadId));
+        if (previous.isEmpty()) return;
+        Map<String, Object> saved = previous.get().state().data();
+        Object priorBindings = saved.get("entityBindings");
+        if (priorBindings != null) {
+            if (!priorBindings.equals(input.get("entityBindings")))
+                throw new MemoryConflictException("当前会话的记忆挂载实体已变化，请新建会话后再继续");
+        } else {
+            // 兼容升级前的检查点；旧状态没有绑定摘要时按原始实体字段保守校验。
+            Object priorEntities = saved.get("memoryEntities");
+            if (priorEntities == null) priorEntities = Map.of();
+            if (!priorEntities.equals(input.get("memoryEntities")))
+                throw new MemoryConflictException("当前会话的记忆实体已变化，请新建会话后再继续");
         }
     }
 
     /** 共享正常对话的参数校验和智能体配置，不重复实现业务逻辑。 */
     private Map<String, Object> prepareInput(
             long agentId, String userKey, String message, Map<String, String> memoryEntities) {
+        return prepareInput(agentId, userKey, message, memoryEntities, userKey);
+    }
+
+    private Map<String, Object> prepareInput(long agentId, String userKey, String message,
+            Map<String, String> memoryEntities, String displayUserId) {
         Map<String, String> normalizedEntities = new LinkedHashMap<String, String>();
         if (memoryEntities != null) {
             if (memoryEntities.size() > 30) throw new IllegalArgumentException("记忆实体字段不能超过 30 个");
@@ -209,8 +262,10 @@ public class GraphServiceImpl implements GraphService {
         input.put("message", message);
         input.put("userKey", userKey);
         input.put("agentId", agentId);
-        input.put("hasMemoryMounts", !memory.mounts(agentId).isEmpty());
+        List<Map<String, Object>> mounted = memory.mounts(agentId);
+        input.put("hasMemoryMounts", !mounted.isEmpty());
         input.put("memoryEntities", normalizedEntities);
+        input.put("entityBindings", entityBindings(agent, userKey, normalizedEntities, mounted));
         input.put("provider", agent.provider);
         input.put("model", agent.model);
         input.put("knowledgeId", agent.knowledgeId == null ? 0 : agent.knowledgeId);
@@ -218,9 +273,26 @@ public class GraphServiceImpl implements GraphService {
         String systemPrompt = prompt == null ? "你是一个严谨的 AI 助手。" : prompt.content;
         // 模板变量只替换已声明的用户标识和本轮输入。
         systemPrompt =
-                systemPrompt.replace("{{user_key}}", userKey).replace("{{message}}", message);
+                systemPrompt.replace("{{user_key}}", displayUserId).replace("{{message}}", message);
         input.put("systemPrompt", systemPrompt);
         return input;
+    }
+
+    /** 将挂载库与实际实体组成稳定的会话绑定，不在日志中输出实体内容。 */
+    private Map<String, String> entityBindings(Agent agent, String userKey, Map<String, String> entities,
+            List<Map<String, Object>> mounted) {
+        Map<String, String> result = new TreeMap<String, String>();
+        for (Map<String, Object> mount : mounted) {
+            String field = String.valueOf(mount.getOrDefault("entityIdField", ""));
+            String entity;
+            if (field.isEmpty() || "external_user_id".equals(field)) entity = entities.getOrDefault("external_user_id", userKey);
+            else if ("userId".equals(field)) entity = entities.getOrDefault("userId", userKey);
+            else entity = entities.get(field);
+            result.put(String.valueOf(mount.get("libraryId")), entity == null ? "" : entity);
+        }
+        if (mounted.isEmpty() && agent.memoryLibraryId != null)
+            result.put(String.valueOf(agent.memoryLibraryId), entities.getOrDefault("external_user_id", userKey));
+        return result;
     }
 
     private List<String> previousUserMessages(Object rawHistory) {

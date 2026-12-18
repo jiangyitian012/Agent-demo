@@ -9,7 +9,7 @@ export function saveMemorySemantic(id: string, enabled: boolean, embeddingModelI
 }
 /** 按实体 ID 列出当前库内已有长期记忆的对象。 */
 export function listMemorySubjects(id: string, userId: string, page: number, pageSize: number) {
-    return http.get<{ items: Array<{ userId: string; entryCount: number }>; total: number }>(`/memory-libraries/${encodeURIComponent(id)}/subjects`, { userId, page, pageSize });
+    return http.get<{ items: Array<{ userId: string; displayUserId?: string; sourceName?: string; entryCount: number }>; total: number }>(`/memory-libraries/${encodeURIComponent(id)}/subjects`, { userId, page, pageSize });
 }
 export interface MemoryLibrary {
     libraryId: string;

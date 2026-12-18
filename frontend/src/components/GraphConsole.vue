@@ -82,7 +82,7 @@ export default {
     <section class="card chat-panel">
       <div class="card-head"><div><h2>对话调试</h2><p>{{ currentAgent ? currentAgent.provider + ' / ' + currentAgent.model : '请选择智能体' }}</p></div><span class="live-dot">● 本地</span></div>
       <div class="settings"><label>智能体<select v-model="agentId" @change="reset"><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select></label><label>实体 ID / userId<input v-model="userKey" @change="reset"></label></div>
-      <details class="memory-entities"><summary>记忆实体字段（可选）</summary><input v-model="entitiesText" placeholder='例如 {"userId":"用户001"}'><p>自定义记忆挂载字段时填写对应标识。</p></details>
+      <details class="memory-entities"><summary>记忆实体字段（可选）</summary><input v-model="entitiesText" @change="reset" placeholder='例如 {"userId":"用户001"}'><p>切换实体字段后会自动创建新会话。</p></details>
       <div class="conversation">
         <div v-if="!messages.length" class="welcome"><div class="welcome-icon">✦</div><strong>开始一段对话</strong><p v-if="currentAgent && currentAgent.provider === 'DEMO'">当前为演示模式，回复由本地生成。</p><p v-else>发送消息后可查看节点结果与检查点。</p></div>
         <div v-for="(item, index) in messages" :key="index" class="message" :class="item.role"><div class="avatar">{{ item.role === 'user' ? '我' : 'AI' }}</div><div><small>{{ item.role === 'user' ? '用户' : '智能体' }}</small><div class="bubble">{{ item.text }}</div></div></div>

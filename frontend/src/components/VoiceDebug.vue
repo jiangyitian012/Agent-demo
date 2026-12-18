@@ -2,7 +2,7 @@
 /** 浏览器录制单声道 PCM WAV，通过识别、对话、合成完成语音调试。 */
 export default {
   props: { agentId: { type: Number, required: true }, userId: { type: String, required: true }, sessionId: { type: String, required: true }, settings: { type: Object, required: true }, entitiesText: { type: String, default: '{}' } },
-  data() { return { state: 'idle', message: '', error: '', items: [], stream: null, context: null, source: null, processor: null, chunks: [], samples: 0, timer: null, aborter: null, audioUrl: '', player: null, runId: 0 } },
+  data() { return { state: 'idle', message: '', error: '', notice: '', items: [], stream: null, context: null, source: null, processor: null, chunks: [], samples: 0, timer: null, aborter: null, audioUrl: '', player: null, runId: 0 } },
   beforeUnmount() { this.stopEverything() },
   methods: {
     async start() {
@@ -10,7 +10,7 @@ export default {
       if (this.settings.voiceMode !== 'CASCADE' || !this.settings.asrConfigId || !this.settings.ttsConfigId) { this.error = '请先保存三段式语音配置'; return }
       if (!this.userId.trim()) { this.error = '请先填写实体 ID / userId'; return }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.error = '当前浏览器不支持麦克风，或页面不是安全上下文'; return }
-      this.error = ''; this.message = '等待麦克风授权…'; this.chunks = []; this.samples = 0; this.state = 'requesting'
+      this.error = ''; this.notice = ''; this.message = '等待麦克风授权…'; this.chunks = []; this.samples = 0; this.state = 'requesting'
       const run = ++this.runId
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
@@ -49,6 +49,9 @@ export default {
         const result = await this.jsonFetch('/api/graph/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: this.aborter.signal,
           body: JSON.stringify({ agentId: this.agentId, userId: this.userId.trim(), sessionId: this.sessionId, message: asr.text, memoryEntities }) })
         if (run !== this.runId) return
+        if (result.retrieval && result.retrieval.knowledgeReason) this.notice = result.retrieval.knowledgeReason
+        if (result.memoryWrite && result.memoryWrite.status === 'FAILED') this.notice += ' 长期记忆任务创建失败。'
+        if (result.memoryWrite && result.memoryWrite.status === 'QUEUED') this.notice += ' 长期记忆正在异步抽取。'
         this.items.push({ role: '智能体', text: result.response }); this.message = '正在合成语音…'
         const response = await fetch('/api/voice/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: this.aborter.signal,
           body: JSON.stringify({ configId: this.settings.ttsConfigId, voiceId: this.settings.voiceId, text: result.response }) })
@@ -106,7 +109,7 @@ export default {
 <template>
   <div class="voice-debug">
     <p class="hint">点击开始后浏览器会请求麦克风权限；结束录音后依次识别、对话并朗读。录音最长 60 秒。</p>
-    <div v-if="error" class="error">{{ error }}</div><p v-if="message" class="hint">{{ message }}</p>
+    <div v-if="error" class="error">{{ error }}</div><p v-if="message" class="hint">{{ message }}</p><p v-if="notice" class="hint">{{ notice }}</p>
     <div class="voice-messages"><div v-if="!items.length" class="hint">开始说话后显示识别文字和智能体回答。</div><div v-for="(item, index) in items" :key="index"><strong>{{ item.role }}</strong><p>{{ item.text }}</p></div></div>
     <audio v-if="audioUrl" :src="audioUrl" controls></audio>
     <div class="voice-actions"><button v-if="state === 'idle'" class="primary" type="button" @click="start">🎙 开始录音</button><button v-else-if="state === 'recording'" class="primary" type="button" @click="finish">结束录音并发送</button><span v-else>正在处理…</span><button class="subtle" type="button" @click="stopEverything">打断</button><button class="subtle" type="button" @click="clear">清空</button></div>

@@ -176,3 +176,12 @@ CREATE TABLE IF NOT EXISTS aic4j_access_key (
  token_hash CHAR(64) NOT NULL, prefix VARCHAR(24) NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE,
  created_at DATETIME NOT NULL, UNIQUE KEY uk_aic4j_access_hash (token_hash)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='第三方接入凭据表，仅保存令牌哈希和展示前缀。';
+
+-- 第三方实体映射；旧版未分命名空间的记忆保留原样。
+CREATE TABLE IF NOT EXISTS aic4j_external_subject (
+ id VARCHAR(80) PRIMARY KEY, access_key_id BIGINT NOT NULL, external_id VARCHAR(120) NOT NULL,
+ created_at DATETIME NOT NULL, INDEX idx_aic4j_external_subject_key (access_key_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='第三方实体隔离映射表';
+CREATE TABLE IF NOT EXISTS aic4j_access_key_scope (
+ id BIGINT PRIMARY KEY, scope_id BIGINT NOT NULL, INDEX idx_aic4j_access_scope (scope_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='接入凭据与接入方命名空间映射表';

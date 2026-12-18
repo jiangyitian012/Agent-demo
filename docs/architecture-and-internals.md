@@ -102,10 +102,10 @@ debugGraph.invoke(GraphInput.resume(), runnableConfig);   // 恢复并执行一�
 
 四阶段是将复杂对话拆分为可理解、可观测的职责，不是框架规定的唯一架构。NLU 理解本轮、DST 维护当前会话、DPL 根据配置选路、NLG 结合上下文生成。拆分使你能够比较节点结果、定位错误、替换检索或模型策略；LangGraph4j 用共享状态、节点、边和检查点描述执行过程。
 
-1. **NLU 自然语言理解：** `graph/NluNode.java` 读取本轮 message，真实模型生成意图、摘要、情绪与实体 JSON。解析失败使用原文和本地规则兜底，远端调用失败则报错。DEMO 使用本地规则。
+1. **NLU 自然语言理解：** `graph/NluNode.java` 读取本轮 message 和配置允许的最近三轮历史，生成意图、摘要、实体及独立检索问题 `searchQuery`。解析失败使用原文和本地规则兜底；短期记忆为 0 时不使用旧历史，检索问题最多 2000 字符。
 2. **DST 对话状态跟踪：** `graph/DstNode.java` 从恢复的状态取历史、轮次和每轮实体，按智能体配置保留最近 0–30 轮用户和助手消息，合并当前实体并加入用户消息；0 轮只保留当前输入。`NlgNode` 在回答后再加入助手消息。槽位由窗口内的同名新值覆盖。
 3. **DPL 对话策略规划：** `graph/DplNode.java` 判断是否绑定知识或记忆，输出 CONTEXT 或 DIRECT。当前是可读的配置规则，不是自主工具规划；每轮清空旧证据。
-4. **Context 上下文：** `graph/ContextNode.java` 使用本轮问题检索知识，并按实体读取长期记忆；默认候选 20、最终 5，可在知识检索页面独立试验参数。
+4. **Context 上下文：** `graph/ContextNode.java` 使用 NLU 的检索问题查询知识，并按接入方和实体读取长期记忆；默认候选 20、最终 5。节点返回知识模式、降级原因、记忆状态和实际证据。
 5. **NLG 自然语言生成：** `graph/NlgNode.java` 把提示词、历史、槽位、证据和记忆一起交给模型，输出回答。知识不足时提示模型说明不足，仍须检验模型输出。
 
 `service/impl/GraphServiceImpl.java` 创建 `StateGraph<AgentState>`，通过 `addNode` 注册实现 `NodeAction` 的节点，通过 `addEdge` 和 `addConditionalEdges` 建边，再通过 `CompileConfig` 编译。每个节点读取共享状态、返回需要更新的 Map。执行路径：
@@ -119,7 +119,7 @@ START → NLU → DST → DPL ┬─ DIRECT ────────────
 
 ## Redis 检查点与会话
 
-`config/RedisGraphConfig.java` 为 LangGraph4j 创建基于 Redisson 的 RedisSaver，编译配置启用检查点。线程标识由智能体 ID、userId、sessionId 计算，发送相同三元组恢复同一线程的图状态；任意项不同则为不同会话。后端的进程内锁只保护当前实例，不是跨实例分布式锁。
+`config/RedisGraphConfig.java` 为 LangGraph4j 创建基于 Redisson 的 RedisSaver，编译配置启用检查点。线程标识由智能体 ID、隔离后的 userId 和 sessionId 计算；同一会话的图执行使用 Redisson 分布式锁，并校验记忆实体绑定。手动清理与多实例运行时仍应做好运维协调。
 
 检查点包含近期历史、槽位及节点状态；长期记忆保存在 MySQL，按记忆库和实体 ID 隔离。用户更换 sessionId 后，旧会话状态不会自动带入，但相同实体的长期记忆仍可读取。清除当前会话检查点不会删除长期记忆，清除实体记忆也不会删除检查点。检查点默认不自动过期，保存的状态可能包含对话内容，部署时应规划保留期和 Redis 权限。
 
@@ -141,11 +141,11 @@ flowchart LR
 
 **召回**是根据问题初步寻找候选，不是直接生成答案。问题向量在 Milvus 中与已发布版本的分片向量比较，默认最多取 20 条；候选数量只是上限。**重排序**把问题和候选交给重排序模型重新评分，默认选择最多 5 条作为 NLG 证据。这两步在质量与计算成本之间提供调整空间；分片、数据质量和提问方式同样影响效果。
 
-`KnowledgeManagementServiceImpl` 维护资源、版本、发布和召回；后台任务从 PENDING 变为 CLAIMED，成功后完成，失败被隔离为 QUARANTINED，可在处理任务中重试；服务重启时恢复中断任务。索引是单进程调度，不提供跨库原子事务。允许降级时，向量检索失败可退回 SQL 文本匹配，实际模式和原因写入召回记录；文本匹配与语义召回的效果不同。`RetrievalModelServiceImpl`、`model/BailianRetrievalAdapter` 通过百炼 DashScope SDK 实现 embedding 和重排序。配置页可测试模型和 Milvus。
+`KnowledgeManagementServiceImpl` 维护资源、版本、发布和召回；后台任务从 PENDING 变为 CLAIMED，成功后完成，失败被隔离为 QUARANTINED，可在处理任务中重试；超时的任务可恢复。新版本索引完成前，旧索引继续生效，完成后在数据库事务中切换；Milvus 与 MySQL 之间不构成跨库事务。重排序失败保留向量候选；允许降级时向量检索失败可退回 SQL 文本匹配，实际模式和原因写入召回记录。独立调度线程避免大文档索引阻塞记忆抽取。
 
 ## 长期记忆：身份、写入、读取与清除
 
-**身份规则：**长期记忆按“记忆库 ID + 实体 ID”隔离，同一库同一 ID 在不同 sessionId 之间共享；不同实体或不同记忆库不共享。图检查点则按“智能体 ID + userId + sessionId”隔离，两者解决的问题不同。记忆库页面的“实体长期记忆”按 ID 列出已有记忆对象和条目。
+**身份规则：**长期记忆按“接入方 + 记忆库 + 实体 ID”隔离；同一接入方的同一实体跨会话共享。图检查点按“智能体 + 接入方内用户 + sessionId”隔离，并校验同一会话的挂载实体不能变化。新凭据默认创建独立接入方；管理员可明确选择共享已有接入方，使不同智能体在各自获授权挂载的记忆库中复用同一实体。原位轮换凭据保留命名空间。历史未分命名空间的数据仍保留，不自动归属到任何第三方；接入方必须自行验证最终用户身份。
 
 挂载配置的实体来源填写字段名，例如 `userId`；调用方请求填写实际 ID，例如 `user-001`。`userId` 挂载默认读取请求中的 userId，旧请求的 userKey 仍然兼容；若同时传入，两者须一致。`memoryEntities.userId` 可显式覆盖该挂载的实体。如果配置的是 `customerId` 等自定义字段，必须在 `memoryEntities` 对象中传相应的实际 ID；缺少字段则该挂载不读写。调用方必须验证用户和实体归属，避免用户冒用其他人的 ID；当前平台没有自行鉴别最终用户的身份。
 
@@ -162,7 +162,7 @@ flowchart LR
 
 画像的单值字段更新时记录原值历史，晚到的旧消息不能覆盖新值。对事件改期、取消、完成，只有能够确定唯一目标且时间有效时才自动更改；“那趟”等指代最多回看同一会话最近三条用户原话，跨会话只在唯一事实规则且仅有一个有效计划事件时关联。较早事件晚到时会重试较晚的待关联变更；存在多个候选时管理员可以在记忆详情中核对并手动关联。待关联内容作为不确定证据标注，不能当作已生效的变更。事件及规则实现是简化版，不能保证识别全部复杂指代。
 
-读取时 `MemoryManagementServiceImpl` 先根据挂载、库、实体 ID 和已启用规则过滤，再排除待确认、过期或无效记录。可选启用记忆语义索引；`MemorySemanticServiceImpl` 使用所选向量模型生成派生向量，存储在本项目 MySQL，仍仅对同一库与实体的候选排序。它与知识库在 Milvus 的向量索引是两套机制。编辑、删除、取消挂载与清除实体时要让相关任务和派生索引保持一致；相关操作可在记忆库的条目、任务和历史页查看。
+读取时 `MemoryManagementServiceImpl` 先根据挂载、库、实体 ID 和已启用规则过滤，再排除待确认、过期或无效记录。`MemorySemanticServiceImpl` 对可用向量按余弦分数筛选，默认阈值 0.30；没有向量的条目仅在文本相关时参与，明确请求记忆概览时可放宽。记忆向量保存在本项目 MySQL，与知识库 Milvus 索引是两套机制。对话返回 `memoryWrite` 状态及任务 ID；任务异步执行，QUEUED 不代表已经生效。
 
 ## 模型适配与密钥
 
@@ -178,7 +178,7 @@ DeepSeek 的 [OCR](https://api-docs.deepseek.com/zh-cn/guides/ocr/)、[ASR](http
 
 ### 第三方记忆接口
 
-路径前缀 `/api/open/v1/agents/{agentId}/memory-libraries/{libraryId}`，请求头 `Authorization: Bearer <凭据>`。`POST /entries/search` 传 `{"entityId":"user-001","keyword":"茶","limit":20}`；`POST /entries` 可按已挂载规则写入明确记忆；`POST /entries/extract-async` 传 `{"entityId":"user-001","ruleIds":[1],"text":"我喜欢茶"}` 创建抽取事件。两种写入均要求 `Idempotency-Key`，同一键对应不同内容时返回冲突；`POST /events/{eventId}/query` 和 `/retry` 传同一实体 ID。条目更新、删除和 `/subject-memories` 清除均要求读写挂载及相应规则授权。该凭据绑定智能体，不替代接入方对最终用户身份的验证。
+路径前缀 `/api/open/v1/agents/{agentId}/memory-libraries/{libraryId}`，请求头 `Authorization: Bearer <凭据>`。`POST /entries/search` 传 `{"entityId":"user-001","keyword":"茶","limit":20}`；`POST /entries` 可按已挂载规则写入明确记忆；`POST /entries/extract-async` 传 `{"entityId":"user-001","ruleIds":[1],"text":"我喜欢茶"}` 创建抽取事件。两种写入要求 `Idempotency-Key`；对话返回的任务可调用 `POST /tasks/{taskId}/query` 并传同一实体 ID。条目更新、删除和清除要求读写挂载及相应规则授权。凭据只认证接入方，不替代接入方验证最终用户身份。
 
 ## 建议的端到端实验
 

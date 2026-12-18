@@ -12,7 +12,7 @@ export default {
     return {
       form: { ...this.agent }, models: [], prompts: [], knowledge: [], error: '', notice: '', saving: false,
       userId: 'demo-user', sessionId: crypto.randomUUID(), message: '', messages: [], result: null, sending: false,
-      entitiesText: '{}', toolModels: [], tab: 'text',
+      entitiesText: '{}', toolModels: [], tab: 'text', executionNotice: '',
       settings: { historyTurns: 6, voiceMode: 'TEXT', asrConfigId: null, ttsConfigId: null, voiceId: 'stella' }, savedSettings: null
     }
   },
@@ -39,7 +39,7 @@ export default {
         this.notice = '智能体配置已保存。记忆挂载在其配置窗口中单独保存。'
       } catch (error) { this.error = error.message } finally { this.saving = false }
     },
-    newSession() { this.sessionId = crypto.randomUUID(); this.messages = []; this.result = null },
+    newSession() { this.sessionId = crypto.randomUUID(); this.messages = []; this.result = null; this.executionNotice = '' },
     async send() {
       if (!this.message.trim() || !this.userId.trim() || this.sending) return
       this.sending = true; this.error = ''
@@ -52,6 +52,12 @@ export default {
         }))
         this.messages.push({ role: '用户', text: content }, { role: '智能体', text: result.response })
         this.message = ''; this.result = result
+        const notes = []
+        if (result.retrieval && result.retrieval.knowledgeReason) notes.push(result.retrieval.knowledgeReason)
+        if (result.retrieval && result.retrieval.memoryStatus === 'FAILED') notes.push('长期记忆读取失败，请检查记忆库')
+        if (result.memoryWrite && result.memoryWrite.status === 'FAILED') notes.push('长期记忆任务创建失败')
+        if (result.memoryWrite && result.memoryWrite.status === 'QUEUED') notes.push('长期记忆正在异步抽取，可在记忆库任务中查看状态')
+        this.executionNotice = notes.join('；')
       } catch (error) { this.error = error.message } finally { this.sending = false }
     }
   }
@@ -75,10 +81,11 @@ export default {
     <section class="card debug">
       <div class="card-head"><div><h2>对话调试</h2><p>调试使用已保存的智能体配置。</p></div><button class="subtle" @click="newSession">新建会话</button></div>
       <div class="form-field"><label>实体 ID / userId</label><input v-model="userId" @change="newSession" placeholder="输入接入方的稳定用户 ID"><p>更换会话保留同一实体的长期记忆；更换实体 ID 将隔离记忆。</p></div>
-      <details><summary>自定义记忆实体字段（可选）</summary><input v-model="entitiesText" placeholder='例如 {"customerId":"客户001"}'><p class="hint">只在挂载来源字段不是 userId 时填写对应的实际 ID。</p></details>
+      <details><summary>自定义记忆实体字段（可选）</summary><input v-model="entitiesText" @change="newSession" placeholder='例如 {"customerId":"客户001"}'><p class="hint">切换实体字段后会自动创建新会话，避免混用历史。</p></details>
       <div class="debug-tabs"><button :class="{ active: tab === 'text' }" @click="tab = 'text'">文本调试</button><button :class="{ active: tab === 'voice' }" @click="tab = 'voice'">语音调试</button></div>
       <template v-if="tab === 'text'"><div class="chat"><div v-if="!messages.length" class="hint">保存配置后发送消息，查看回答和当前图运行结果。</div><div v-for="(item, index) in messages" :key="index" class="chat-message"><strong>{{ item.role }}</strong><p>{{ item.text }}</p></div></div>
       <form @submit.prevent="send"><textarea v-model="message" rows="3" placeholder="输入消息" @keydown.ctrl.enter.prevent="send"></textarea><div class="send-row"><span class="hint">会话 {{ sessionId.slice(0, 8) }}</span><button class="primary" :disabled="sending || !userId.trim()">{{ sending ? '运行中…' : '发送' }}</button></div></form>
+      <p v-if="executionNotice" class="hint">{{ executionNotice }}</p><details v-if="result && result.evidence && result.evidence.length"><summary>查看知识来源（{{ result.evidence.length }} 条）</summary><p v-for="hit in result.evidence" :key="hit.chunkId"><strong>{{ hit.title }} · 分片 {{ hit.chunkId }}</strong><br>{{ hit.quoteText }}</p></details>
       <details v-if="result"><summary>查看图执行结果</summary><pre>{{ JSON.stringify(result, null, 2) }}</pre></details></template>
       <VoiceDebug v-else-if="savedSettings" :key="sessionId" :agent-id="form.id" :user-id="userId" :session-id="sessionId" :settings="savedSettings" :entities-text="entitiesText" />
     </section>

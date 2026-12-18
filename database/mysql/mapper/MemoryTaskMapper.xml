@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aic4j.mapper.MemoryTaskMapper">
+    <!-- 同一实体与规则按顺序处理，其余实体仍可继续。 -->
+    <select id="selectReady" resultType="com.aic4j.entity.MemoryTask">
+        SELECT t.* FROM aic4j_memory_task t
+        WHERE t.status IN ('PENDING', 'RETRY')
+          AND NOT EXISTS (
+            SELECT 1 FROM aic4j_memory_task prior_task
+            WHERE prior_task.library_id = t.library_id AND prior_task.user_key = t.user_key AND prior_task.rule_id = t.rule_id
+              AND prior_task.id &lt; t.id AND prior_task.status IN ('PENDING', 'RETRY', 'RUNNING')
+          )
+        ORDER BY t.id ASC LIMIT 4
+    </select>
+</mapper>

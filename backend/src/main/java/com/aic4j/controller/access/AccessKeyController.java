@@ -15,7 +15,7 @@ public class AccessKeyController {
         this.service = service;
     }
 
-    public record Input(String name, Long agentId) {}
+    public record Input(String name, Long agentId, Long scopeKeyId) {}
 
     /** 分页前读取当前已创建的接入凭据。 */
     @GetMapping
@@ -27,7 +27,7 @@ public class AccessKeyController {
     @PostMapping
     public Map<String, Object> create(@RequestBody Input input) {
         if (input.agentId() == null) throw new IllegalArgumentException("请选择智能体");
-        return service.create(input.name(), input.agentId());
+        return service.create(input.name(), input.agentId(), input.scopeKeyId());
     }
 
     /** 撤销接入凭据，使其后续请求无法通过认证。 */
@@ -35,4 +35,8 @@ public class AccessKeyController {
     public void revoke(@PathVariable long id) {
         service.revoke(id);
     }
+
+    /** 更新令牌但保留接入方身份，避免轮换后无法读取已有记忆。 */
+    @PostMapping("/{id}/rotate")
+    public Map<String, Object> rotate(@PathVariable long id) { return service.rotate(id); }
 }

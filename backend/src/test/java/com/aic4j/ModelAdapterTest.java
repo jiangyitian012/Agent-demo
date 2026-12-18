@@ -65,7 +65,7 @@ class ModelAdapterTest {
             assertEquals("test-model", received.path("model").asText());
             assertEquals("system", received.path("messages").path(0).path("role").asText());
             assertEquals("user text", received.path("messages").path(1).path("content").asText());
-            assertEquals(512, received.path("max_tokens").asInt());
+            assertEquals(2048, received.path("max_tokens").asInt());
             if ("DEEPSEEK".equals(adapter.code()))
                 assertEquals("disabled", received.path("thinking").path("type").asText());
         }

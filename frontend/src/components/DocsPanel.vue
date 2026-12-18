@@ -5,7 +5,8 @@ import TechnicalGuide from './TechnicalGuide.vue'
 /** 平台说明与第三方接入凭据管理。 */
 export default {
   components: { TechnicalGuide },
-  data() { return { tab: 'guide', agents: [], keys: [], form: { name: '', agentId: '' }, issued: '', error: '', notice: '' } },
+  data() { return { tab: 'guide', agents: [], keys: [], form: { name: '', agentId: '', scopeKeyId: '' }, issued: '', error: '', notice: '' } },
+  computed: { activeKeys() { return this.keys.filter(function (row) { return row.enabled }) } },
   async mounted() {
     await this.refresh(); await this.$nextTick()
     const parts = window.location.hash.split('#')
@@ -19,13 +20,20 @@ export default {
     },
     async createKey() {
       try {
-        const result = await request('/access-keys', jsonRequest('POST', { name: this.form.name, agentId: Number(this.form.agentId) }))
-        this.issued = result.token; this.form.name = ''; this.error = ''; await this.refresh()
+        const payload = { name: this.form.name, agentId: Number(this.form.agentId) }
+        if (this.form.scopeKeyId) payload.scopeKeyId = Number(this.form.scopeKeyId)
+        const result = await request('/access-keys', jsonRequest('POST', payload))
+        this.issued = result.token; this.form.name = ''; this.form.scopeKeyId = ''; this.error = ''; await this.refresh()
       } catch (error) { this.error = error.message }
     },
     async revoke(row) {
       if (!window.confirm('停用后，使用该凭据的第三方将无法继续调用。确认停用？')) return
       try { await request('/access-keys/' + row.id, { method: 'DELETE' }); await this.refresh(); this.notice = '接入凭据已停用。' }
+      catch (error) { this.error = error.message }
+    },
+    async rotate(row) {
+      if (!window.confirm('轮换后旧凭据立即失效，新凭据仍使用原来的实体命名空间。确认轮换？')) return
+      try { const result = await request('/access-keys/' + row.id + '/rotate', { method: 'POST' }); this.issued = result.token; this.notice = '凭据已轮换，请立即保存新凭据。'; this.error = ''; await this.refresh() }
       catch (error) { this.error = error.message }
     },
     async copyToken() {
@@ -55,11 +63,11 @@ export default {
       <TechnicalGuide />
     </section>
     <section v-else class="card docs-card">
-      <h2>第三方接入</h2><p class="body-copy">创建绑定指定智能体的接入凭据。凭据只在创建时显示一次，服务端只保存其哈希；停用后立即失效。相同 userId 和 sessionId 可延续同一会话；同一记忆库和 userId 的长期记忆跨会话共享。接入方应分配稳定且互不冲突的标识。</p>
+      <h2>第三方接入</h2><p class="body-copy">每个凭据绑定一个智能体，默认创建独立的接入方命名空间；管理员也可在创建时选择共享已有接入方，使同一接入方跨智能体复用已挂载的记忆库。不同接入方即使传入相同 ID 也会隔离。凭据只显示一次，服务端保存哈希；使用“轮换”可保留原接入方身份。</p><p class="body-copy">历史未分命名空间的记忆仍保留在本地管理端，不会自动归属于某个接入方，也不会被新命名空间自动读取。接入方必须验证最终用户与实体 ID 的归属；平台凭据本身只认证接入方。</p>
       <div v-if="error" class="error">{{ error }}</div><div v-if="notice" class="success">{{ notice }}</div>
-      <form class="access-form" @submit.prevent="createKey"><input v-model="form.name" placeholder="接入方名称" required><select v-model="form.agentId" required><option value="">选择智能体</option><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select><button class="primary">创建接入凭据</button></form>
+      <form class="access-form" @submit.prevent="createKey"><input v-model="form.name" placeholder="接入方名称" required><select v-model="form.agentId" required><option value="">选择智能体</option><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select><select v-model="form.scopeKeyId"><option value="">新建独立接入方</option><option v-for="row in activeKeys" :key="row.id" :value="row.id">共享 {{ row.name }}（{{ row.scopeId }}）</option></select><button class="primary">创建接入凭据</button></form><p class="body-copy">仅在两个凭据确实属于同一接入方时选择共享；共享后，相同实体可在双方均已挂载的记忆库中跨智能体读取记忆。</p>
       <div v-if="issued" class="issued"><strong>请立即复制并妥善保存，关闭后无法再次查看：</strong><code>{{ issued }}</code><button class="subtle" @click="copyToken">复制</button><button class="subtle" @click="issued = ''">已保存</button></div>
-      <div class="table-wrap"><table><thead><tr><th>名称</th><th>智能体 ID</th><th>凭据前缀</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="row in keys" :key="row.id"><td>{{ row.name }}</td><td>{{ row.agentId }}</td><td>{{ row.prefix }}…</td><td>{{ row.enabled ? '启用' : '已停用' }}</td><td class="actions"><button v-if="row.enabled" class="danger-text" @click="revoke(row)">停用</button></td></tr></tbody></table></div>
+      <div class="table-wrap"><table><thead><tr><th>名称</th><th>智能体 ID</th><th>接入方空间</th><th>凭据前缀</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="row in keys" :key="row.id"><td>{{ row.name }}</td><td>{{ row.agentId }}</td><td>{{ row.scopeId }}</td><td>{{ row.prefix }}…</td><td>{{ row.enabled ? '启用' : '已停用' }}</td><td class="actions"><button v-if="row.enabled" @click="rotate(row)">轮换</button><button v-if="row.enabled" class="danger-text" @click="revoke(row)">停用</button></td></tr></tbody></table></div>
       <h2>调用接口</h2><p class="body-copy"><code>POST /api/open/v1/chat</code> · 请求头 <code>Authorization: Bearer &lt;接入凭据&gt;</code></p>
       <pre>{
   "agentId": 1,
@@ -68,7 +76,9 @@ export default {
   "message": "你好，请介绍一下知识库的用途。"
 }</pre>
       <p class="body-copy">请求的 <code>userId</code> 作为会话用户及 userId 挂载的默认实体；旧版 <code>userKey</code> 仍可使用，同时填写时两个值必须一致。<code>memoryEntities</code> 可为挂载的其他来源字段提供实际实体 ID，也可显式覆盖 userId 挂载的实体。接入方必须验证实体归属。响应中的 <code>response</code> 是回答，<code>nlu</code>、<code>dst</code>、<code>dpl</code>、<code>nlg</code> 和 <code>evidence</code> 可用于查看处理结果。</p>
+      <p class="body-copy">同一 sessionId 的记忆实体和挂载身份固定；切换实体时请创建新 sessionId，否则接口返回冲突。<code>retrieval</code> 说明检索问题、实际模式和降级原因；<code>memoryWrite.status</code> 为 QUEUED 时表示任务已提交，尚不代表长期记忆已经生效。</p>
       <h2>第三方语音与记忆</h2><p class="body-copy">启用三段式语音后，可调用 <code>POST /api/open/v1/agents/{agentId}/voice/asr</code> 上传 WAV，调用 <code>POST /api/open/v1/agents/{agentId}/voice/tts</code> 合成音频。两个接口均使用绑定该智能体的 Bearer 凭据；文字对话仍调用聊天接口。</p><p class="body-copy">第三方记忆接口位于 <code>/api/open/v1/agents/{agentId}/memory-libraries/{libraryId}</code>：支持条目搜索、添加、异步抽取、任务查询与重试、更新、删除和按实体清除。添加和异步抽取须提供 <code>Idempotency-Key</code>；服务端按智能体挂载、读写权限、规则及 <code>entityId</code> 限制操作。</p>
+      <p class="body-copy">对话结果 <code>memoryWrite.tasks</code> 中的 libraryId 与 taskId 可用于调用 <code>POST /api/open/v1/agents/{agentId}/memory-libraries/{libraryId}/tasks/{taskId}/query</code>，请求体填写实际实体 ID：<code>{ "entityId": "external-user-001" }</code>。如果挂载使用 customerId，填对应的 customerId。</p>
       <h2>部署与边界</h2><p class="body-copy">当前控制台默认只监听本机地址。对外部署时，应通过 HTTPS 网关只转发 <code>/api/open/v1</code>，限制管理接口的访问，并在网关实施访问频率控制、终端实体身份校验和审计。请保护主密钥文件、数据库和 Redis 的访问权限；当前版本没有完整租户隔离、流式语音和高可用部署能力。</p>
     </section>
   </div>

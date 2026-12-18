@@ -20,6 +20,10 @@ import org.apache.tika.Tika;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /** 管理独立知识库和可追溯的文档版本。 */
@@ -40,6 +44,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     private final ModelService models;
     private final RetrievalModelService retrieval;
     private final ToolModelService toolModels;
+    private final TransactionTemplate transactions;
 
     public KnowledgeManagementServiceImpl(
             KnowledgeMapper knowledge,
@@ -56,7 +61,8 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
             ObjectMapper json,
             ModelService models,
             RetrievalModelService retrieval,
-            ToolModelService toolModels) {
+            ToolModelService toolModels,
+            PlatformTransactionManager transactionManager) {
         this.knowledge = knowledge;
         this.settings = settings;
         this.documents = documents;
@@ -72,15 +78,21 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         this.models = models;
         this.retrieval = retrieval;
         this.toolModels = toolModels;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
-    /** 本项目按单实例运行，重启后重新排队被中断的索引任务。 */
+    /** 重启时只回收没有心跳的旧索引任务，不打断其他实例正在处理的任务。 */
     @PostConstruct
     public void recoverInterruptedTasks() {
         tasks.update(
                 null,
                 new UpdateWrapper<KnowledgeTask>()
                         .eq("status", "CLAIMED")
+                        .and(new java.util.function.Consumer<UpdateWrapper<KnowledgeTask>>() {
+                            public void accept(UpdateWrapper<KnowledgeTask> query) {
+                                query.isNull("available_at").or().lt("available_at", LocalDateTime.now().minusMinutes(10));
+                            }
+                        })
                         .set("status", "PENDING"));
     }
 
@@ -450,51 +462,52 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         return paged(result, page, size);
     }
 
+    /** 新版本索引完成前保留旧版本的向量检索；生效切换在索引任务中完成。 */
     @Transactional
     public Map<String, Object> versionAction(long id, String action, JsonNode body) {
+        if (!List.of("PUBLISHED", "OFFLINE").contains(action)) throw new IllegalArgumentException("版本操作无效");
         KnowledgeVersion item = requireVersion(id);
         Document document = requireDocument(item.documentId);
         documentMeta(document);
-        // 锁定同一文档的版本操作，重复提交不产生重复索引任务。
-        KnowledgeDocumentMeta meta =
-                metadata.selectOne(
-                        new QueryWrapper<KnowledgeDocumentMeta>()
-                                .eq("id", document.id)
-                                .last("FOR UPDATE"));
+        KnowledgeDocumentMeta meta = metadata.selectOne(new QueryWrapper<KnowledgeDocumentMeta>()
+                .eq("id", document.id).last("FOR UPDATE"));
         item = requireVersion(id);
         String reason = required(body, "reason", 500);
-        if ("PUBLISHED".equals(action)
-                && "PUBLISHED".equals(item.publishStatus)
+        if ("PUBLISHED".equals(action) && "PUBLISHED".equals(item.publishStatus)
                 && Objects.equals(meta.currentVersionId, id)) return viewVersion(item);
-        if ("OFFLINE".equals(action) && "OFFLINE".equals(item.publishStatus))
-            return viewVersion(item);
-        if ("OFFLINE".equals(action)
-                && (!"PUBLISHED".equals(item.publishStatus)
-                        || !Objects.equals(meta.currentVersionId, id)))
-            throw new IllegalArgumentException("只能下线当前已发布的版本");
+        if ("OFFLINE".equals(action) && "OFFLINE".equals(item.publishStatus)) return viewVersion(item);
+        List<KnowledgeVersion> published = versions.selectList(new QueryWrapper<KnowledgeVersion>()
+                .eq("document_id", document.id).eq("publish_status", "PUBLISHED").orderByDesc("id"));
         if ("PUBLISHED".equals(action)) {
-            for (KnowledgeVersion old :
-                    versions.selectList(
-                            new QueryWrapper<KnowledgeVersion>()
-                                    .eq("document_id", item.documentId)
-                                    .eq("publish_status", "PUBLISHED"))) {
-                old.publishStatus = "OFFLINE";
-                old.vectorStatus = "OFFLINE";
-                old.updatedAt = LocalDateTime.now();
-                versions.updateById(old);
+            boolean alreadyIndexed = "PUBLISHED".equals(item.publishStatus) && "INDEXED".equals(item.vectorStatus);
+            Long retained = null;
+            if (!alreadyIndexed) {
+                for (KnowledgeVersion old : published) {
+                    if (!Objects.equals(old.id, id) && "INDEXED".equals(old.vectorStatus)) { retained = old.id; break; }
+                }
             }
-            meta.currentVersionId = id;
-        } else if (Objects.equals(meta.currentVersionId, id)) meta.currentVersionId = null;
-        item.publishStatus = action;
-        item.actionReason = reason;
-        item.updatedAt = LocalDateTime.now();
-        if ("PUBLISHED".equals(action)) {
-            enqueueIndex(item);
-        } else item.vectorStatus = "OFFLINE";
-        versions.updateById(item);
-        meta.status = action;
-        meta.updatedAt = item.updatedAt;
-        metadata.updateById(meta);
+            for (KnowledgeVersion old : published) {
+                if (Objects.equals(old.id, id) || Objects.equals(old.id, retained)) continue;
+                old.publishStatus = "OFFLINE"; old.vectorStatus = "OFFLINE";
+                old.updatedAt = LocalDateTime.now(); versions.updateById(old);
+            }
+            item.publishStatus = "PUBLISHED"; item.actionReason = reason; item.updatedAt = LocalDateTime.now();
+            meta.currentVersionId = id; meta.status = "PUBLISHED";
+            if (!alreadyIndexed) enqueueIndex(item); else versions.updateById(item);
+        } else {
+            if (!"PUBLISHED".equals(item.publishStatus) || !Objects.equals(meta.currentVersionId, id))
+                throw new IllegalArgumentException("只能下线当前版本");
+            Long retained = null;
+            if (!"INDEXED".equals(item.vectorStatus)) {
+                for (KnowledgeVersion old : published) {
+                    if (!Objects.equals(old.id, id) && "INDEXED".equals(old.vectorStatus)) { retained = old.id; break; }
+                }
+            }
+            item.publishStatus = "OFFLINE"; item.vectorStatus = "OFFLINE"; item.actionReason = reason;
+            item.updatedAt = LocalDateTime.now(); versions.updateById(item);
+            meta.currentVersionId = retained; meta.status = retained == null ? "OFFLINE" : "PUBLISHED";
+        }
+        meta.updatedAt = LocalDateTime.now(); metadata.updateById(meta);
         return viewVersion(item);
     }
 
@@ -595,13 +608,18 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                         long rankStart = System.nanoTime();
                         try {
                             hits = reorder(config.rerankModelId, query, hits, topK);
+                            rerankTrace.put("status", "SUCCESS");
+                            if (debug) rerankTrace.put("results", new ArrayList<Map<String, Object>>(hits));
+                        } catch (IllegalStateException | IllegalArgumentException error) {
+                            // 重排序不可用时保留已经成功的向量候选，不将其替换成无关的文本结果。
+                            rerankTrace.put("status", "FAILED");
+                            rerankTrace.put("reason", error.getMessage());
+                            reason = "重排序不可用，已保留向量召回结果";
+                            if (hits.size() > topK) hits = new ArrayList<Map<String, Object>>(hits.subList(0, topK));
                         } finally {
                             stageMetrics.put("重排序", (System.nanoTime() - rankStart) / 1_000_000);
                         }
                         rerankTrace.put("latencyMs", System.currentTimeMillis() - rerankStart);
-                        rerankTrace.put("status", "SUCCESS");
-                        if (debug)
-                            rerankTrace.put("results", new ArrayList<Map<String, Object>>(hits));
                     } else {
                         rerankTrace.put(
                                 "status",
@@ -612,13 +630,8 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                     mode = "MILVUS";
                     status = hits.isEmpty() ? "NO_HIT" : "HIT";
                 } catch (IllegalStateException | IllegalArgumentException error) {
-                    if ("RUNNING".equals(rerankTrace.get("status"))) {
-                        rerankTrace.put("status", "FAILED");
-                        rerankTrace.put("reason", error.getMessage());
-                    } else {
-                        vectorTrace.put("status", "FAILED");
-                        vectorTrace.put("reason", error.getMessage());
-                    }
+                    vectorTrace.put("status", "FAILED");
+                    vectorTrace.put("reason", error.getMessage());
                     if (!fallback) {
                         status = "FAILED";
                         mode = "FAILED";
@@ -628,7 +641,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
             }
             if (textOnly || (status.isEmpty() && fallback)) {
                 long sqlStart = System.nanoTime();
-                // 重排序失败时丢弃向量候选，避免不同分数类型混入文本排序。
+                // 向量召回不可用时仅使用文本分数，不混用不同分数类型。
                 hits = new ArrayList<Map<String, Object>>();
                 List<KnowledgeVersion> published =
                         versions.selectList(
@@ -639,6 +652,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                     Document doc = documents.selectById(version.documentId);
                     if (doc == null) continue;
                     KnowledgeDocumentMeta meta = metadata.selectById(doc.id);
+                    if (!effectiveForText(version, meta)) continue;
                     for (KnowledgeChunk chunk :
                             chunks.selectList(
                                     new QueryWrapper<KnowledgeChunk>()
@@ -703,6 +717,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         result.put("resultStatus", status);
         result.put("recallMode", mode);
         result.put("degradeReason", reason);
+        result.put("rerankStatus", rerankTrace.get("status"));
         result.put("latencyMs", record.latencyMs);
         result.put("stageMetrics", stageMetrics);
         result.put("hits", hits);
@@ -795,6 +810,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     /** 定时处理发布索引；每次只操作本项目命名空间内的集合。 */
     @Scheduled(fixedDelay = 4000)
     public void processIndexTasks() {
+        recoverInterruptedTasks();
         for (KnowledgeTask task :
                 tasks.selectList(
                         new QueryWrapper<KnowledgeTask>()
@@ -802,13 +818,16 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                                 .orderByAsc("id")
                                 .last("LIMIT 2"))) {
             KnowledgeVersion version = versions.selectById(task.versionId);
-            if (version == null || !"PUBLISHED".equals(version.publishStatus)) {
+            if (version == null || !desiredIndex(task, version)) {
                 task.status = "SUPERSEDED";
                 tasks.updateById(task);
                 continue;
             }
-            task.status = "CLAIMED";
-            tasks.updateById(task);
+            LocalDateTime claimedAt = LocalDateTime.now();
+            int claimed = tasks.update(null, new UpdateWrapper<KnowledgeTask>().eq("id", task.id)
+                    .eq("status", "PENDING").set("status", "CLAIMED").set("available_at", claimedAt));
+            if (claimed != 1) continue;
+            task.status = "CLAIMED"; task.availableAt = claimedAt;
             try {
                 KnowledgeSettings config = config(task.knowledgeId);
                 if (config.embeddingModelId == null) throw new IllegalStateException("未配置向量模型");
@@ -836,6 +855,8 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                                         .eq("version_id", version.id)
                                         .orderByAsc("chunk_no"));
                 for (int offset = 0; offset < pieces.size(); offset += 10) {
+                    KnowledgeVersion latest = versions.selectById(task.versionId);
+                    if (latest == null || !desiredIndex(task, latest)) break;
                     List<KnowledgeChunk> batch =
                             pieces.subList(offset, Math.min(offset + 10, pieces.size()));
                     List<String> texts = new ArrayList<String>();
@@ -860,29 +881,69 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                         chunks.updateById(chunk);
                     }
                     task.done = offset + batch.size();
+                    task.availableAt = LocalDateTime.now();
                     tasks.updateById(task);
                 }
-                version = versions.selectById(task.versionId);
-                if (version != null && "PUBLISHED".equals(version.publishStatus)) {
-                    version.vectorStatus = "INDEXED";
-                    version.updatedAt = LocalDateTime.now();
-                    versions.updateById(version);
-                    task.status = "SUCCEEDED";
-                } else task.status = "SUPERSEDED";
-                task.lastErrorCode = "";
-                tasks.updateById(task);
+                finishIndex(task.id);
             } catch (Exception error) {
-                task.status = "QUARANTINED";
+                version = versions.selectById(task.versionId);
+                boolean desired = version != null && desiredIndex(task, version);
+                task.status = desired ? "QUARANTINED" : "SUPERSEDED";
                 task.retryCount = task.retryCount == null ? 1 : task.retryCount + 1;
-                task.lastErrorCode = "INDEX_FAILED";
+                task.lastErrorCode = desired ? "INDEX_FAILED" : "";
                 tasks.updateById(task);
-                if (version != null && "PUBLISHED".equals(version.publishStatus)) {
+                if (desired) {
                     version.vectorStatus = "FAILED";
                     version.updatedAt = LocalDateTime.now();
                     versions.updateById(version);
                 }
             }
         }
+    }
+
+    private boolean desiredIndex(KnowledgeTask task, KnowledgeVersion version) {
+        KnowledgeDocumentMeta meta = metadata.selectById(task.documentId);
+        return meta != null && Objects.equals(meta.currentVersionId, version.id)
+                && "PUBLISHED".equals(version.publishStatus);
+    }
+
+    /** 文本降级也优先使用仍在生效的旧版本，首个版本尚未索引时才使用新版本。 */
+    private boolean effectiveForText(KnowledgeVersion version, KnowledgeDocumentMeta meta) {
+        if (meta == null || meta.currentVersionId == null) return true;
+        KnowledgeVersion desired = versions.selectById(meta.currentVersionId);
+        if (desired != null && "PUBLISHED".equals(desired.publishStatus) && "INDEXED".equals(desired.vectorStatus))
+            return Objects.equals(version.id, desired.id);
+        KnowledgeVersion indexed = versions.selectOne(new QueryWrapper<KnowledgeVersion>()
+                .eq("document_id", version.documentId).eq("publish_status", "PUBLISHED")
+                .eq("vector_status", "INDEXED").orderByDesc("id").last("LIMIT 1"));
+        return indexed == null ? Objects.equals(version.id, meta.currentVersionId) : Objects.equals(version.id, indexed.id);
+    }
+
+    /** 在同一事务里切换检索生效版本，防止新旧索引之间出现空档。 */
+    private void finishIndex(final long taskId) {
+        transactions.execute(new TransactionCallback<Void>() {
+            public Void doInTransaction(TransactionStatus status) {
+                KnowledgeTask task = tasks.selectById(taskId);
+                if (task == null) return null;
+                KnowledgeDocumentMeta meta = metadata.selectOne(new QueryWrapper<KnowledgeDocumentMeta>()
+                        .eq("id", task.documentId).last("FOR UPDATE"));
+                KnowledgeVersion version = versions.selectById(task.versionId);
+                boolean complete = meta != null && version != null && Objects.equals(meta.currentVersionId, version.id)
+                        && "PUBLISHED".equals(version.publishStatus) && Objects.equals(task.done, task.total);
+                if (complete) {
+                    for (KnowledgeVersion old : versions.selectList(new QueryWrapper<KnowledgeVersion>()
+                            .eq("document_id", task.documentId).eq("publish_status", "PUBLISHED"))) {
+                        if (Objects.equals(old.id, version.id)) continue;
+                        old.publishStatus = "OFFLINE"; old.vectorStatus = "OFFLINE";
+                        old.updatedAt = LocalDateTime.now(); versions.updateById(old);
+                    }
+                    version.vectorStatus = "INDEXED"; version.updatedAt = LocalDateTime.now(); versions.updateById(version);
+                    task.status = "SUCCEEDED";
+                } else task.status = "SUPERSEDED";
+                task.lastErrorCode = ""; task.availableAt = LocalDateTime.now(); tasks.updateById(task);
+                return null;
+            }
+        });
     }
 
     private List<Map<String, Object>> vectorHits(

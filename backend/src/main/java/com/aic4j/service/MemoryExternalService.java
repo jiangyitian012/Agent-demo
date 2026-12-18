@@ -19,4 +19,6 @@ public interface MemoryExternalService {
     void delete(long agentId, long libraryId, long entryId, JsonNode input);
 
     int forget(long agentId, long libraryId, JsonNode input);
+
+    Map<String, Object> task(long agentId, long libraryId, long taskId, JsonNode input);
 }

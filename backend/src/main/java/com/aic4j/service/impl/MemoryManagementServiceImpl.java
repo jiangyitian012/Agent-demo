@@ -242,6 +242,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         for (Map<String, Object> row : rows) {
             Map<String, Object> item = new LinkedHashMap<String, Object>();
             item.put("userId", row.get("user_key"));
+            item.put("displayUserId", row.get("external_id") == null ? row.get("user_key") : row.get("external_id"));
+            item.put("sourceName", row.get("access_name") == null ? "本地或历史数据" : row.get("access_name"));
             item.put("entryCount", row.get("entry_count"));
             items.add(item);
         }
@@ -674,41 +676,39 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                                     .eq("user_key", entityId)
                                     .orderByDesc("id")
                                     .last("LIMIT 5000"));
-            int filtered = 0;
+            int inactiveOrExpired = 0;
+            int filteredByRule = 0;
+            int filteredByContext = 0;
             for (MemoryEntry item : found) {
                 MemoryDetail detail = details.selectById(item.id);
                 if (detail != null) {
                     if (!"ACTIVE".equals(detail.status)
-                            && !("DEFERRED".equals(detail.status) && "EVENT".equals(detail.type)))
-                        continue;
-                    if (detail.expiresAt != null && !detail.expiresAt.isAfter(LocalDateTime.now()))
-                        continue;
+                            && !("DEFERRED".equals(detail.status) && "EVENT".equals(detail.type))) {
+                        inactiveOrExpired++; continue;
+                    }
+                    if (detail.expiresAt != null && !detail.expiresAt.isAfter(LocalDateTime.now())) {
+                        inactiveOrExpired++; continue;
+                    }
                     boolean selected = ids.isEmpty();
                     for (JsonNode id : ids)
                         if (detail.ruleId != null && id.asLong() == detail.ruleId) selected = true;
-                    if (!selected) continue;
-                    if ("PROFILE".equals(detail.type) && !profileFieldExists(detail)) continue;
+                    if (!selected) { filteredByRule++; continue; }
+                    if ("PROFILE".equals(detail.type) && !profileFieldExists(detail)) { filteredByContext++; continue; }
                     if (!MemoryEventRecall.include(
                             detail,
                             eventMetadata.selectById(detail.id),
                             item.content,
                             query,
-                            LocalDateTime.now())) continue;
+                            LocalDateTime.now())) { filteredByContext++; continue; }
                     if ("DEFERRED".equals(detail.status)) {
                         unresolved.add(item);
                         continue;
                     }
-                } else if (!ids.isEmpty()) continue;
+                } else if (!ids.isEmpty()) { filteredByRule++; continue; }
                 candidates.add(item);
             }
-            filtered = found.size() - candidates.size() - unresolved.size();
-            for (MemoryEntry item : unresolved)
-                groups.get("DEFERRED")
-                        .add(
-                                MemoryEventRecall.label(
-                                        details.selectById(item.id),
-                                        eventMetadata.selectById(item.id),
-                                        item.content));
+            // 未关联事件也必须与问题相关，才作为不确定证据参与后续生成。
+            candidates.addAll(unresolved);
             Map<String, Object> ranking =
                     trace == null ? null : new LinkedHashMap<String, Object>();
             List<MemoryEntry> ranked =
@@ -718,7 +718,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             List<Map<String, Object>> selected = new ArrayList<Map<String, Object>>();
             for (MemoryEntry item : ranked) {
                 MemoryDetail detail = details.selectById(item.id);
-                String kind = detail == null ? "FACT" : detail.type;
+                String kind = detail == null ? "FACT" : "DEFERRED".equals(detail.status) ? "DEFERRED" : detail.type;
                 if (!groups.containsKey(kind)) continue;
                 String content =
                         detail == null
@@ -729,7 +729,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                     content = text(detail.fieldName) + "：" + content;
                 if (detail != null && "SKILL".equals(kind)) content = "可参考的历史方法：" + content;
                 groups.get(kind).add(content);
-                if (trace != null) {
+                if (trace != null && selected.size() < 20) {
                     Map<String, Object> view = new LinkedHashMap<String, Object>();
                     view.put("entryId", item.id);
                     view.put("content", content);
@@ -739,10 +739,13 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             if (trace != null) {
                 detailTrace.put("status", "READ");
                 detailTrace.put("found", found.size());
-                detailTrace.put("filtered", filtered);
+                detailTrace.put("inactiveOrExpired", inactiveOrExpired);
+                detailTrace.put("filteredByRule", filteredByRule);
+                detailTrace.put("filteredByContext", filteredByContext);
                 detailTrace.put("eligible", candidates.size());
                 detailTrace.put("unresolved", unresolved.size());
                 detailTrace.put("ranking", ranking);
+                detailTrace.put("rankedCount", ranked.size());
                 detailTrace.put("selected", selected);
             }
         }
@@ -765,7 +768,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     }
 
     /** 创建加密任务；实际模型调用由后台定时处理。 */
-    public void enqueue(
+    @Transactional
+    public List<Map<String, Object>> enqueue(
             long agentId,
             String userKey,
             String sessionId,
@@ -773,7 +777,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             Map<String, String> memoryEntities,
             List<String> previousUserMessages) {
         Agent agent = agents.selectById(agentId);
-        if (agent == null) return;
+        List<Map<String, Object>> created = new ArrayList<Map<String, Object>>();
+        if (agent == null) return created;
         List<MemoryMount> bindings =
                 mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId));
         if (bindings.isEmpty() && agent.memoryLibraryId != null) {
@@ -782,6 +787,11 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             implicit.ruleIdsJson = "[]";
             implicit.accessMode = "READ_WRITE";
             bindings.add(implicit);
+        }
+        Set<String> sessionEntities = new LinkedHashSet<String>();
+        for (MemoryMount binding : bindings) {
+            String bound = entityId(binding, userKey, memoryEntities);
+            if (bound != null) sessionEntities.add(bound);
         }
         for (MemoryMount binding : bindings) {
             if (!"READ_WRITE".equals(binding.accessMode)) continue;
@@ -808,7 +818,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                     task.updatedAt = task.createdAt;
                     task.expiresAt = task.createdAt.plusHours(24);
                     List<String> previous = new ArrayList<String>();
-                    if (Objects.equals(entityId, userKey) && previousUserMessages != null) {
+                    // 仅有一个明确实体时，才让该实体使用当前会话原话解析事件指代。
+                    if (sessionEntities.size() == 1 && sessionEntities.contains(entityId) && previousUserMessages != null) {
                         for (String text : previousUserMessages)
                             if (text != null && !text.isBlank() && text.length() <= 4000)
                                 previous.add(text);
@@ -829,9 +840,11 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                         throw new IllegalStateException("无法保存记忆抽取任务", error);
                     }
                     tasks.insert(task);
+                    created.add(Map.of("libraryId", task.libraryId, "taskId", task.id, "status", task.status));
                 }
             }
         }
+        return created;
     }
 
     /** 第三方已明确指定库、实体和规则时，创建同一来源的加密抽取任务。 */
@@ -944,24 +957,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                         .set("payload_cipher", null)
                         .in("status", "PENDING", "RUNNING", "RETRY", "FAILED")
                         .lt("expires_at", now));
-        List<MemoryTask> pending =
-                tasks.selectList(
-                        new QueryWrapper<MemoryTask>()
-                                .in("status", "PENDING", "RETRY")
-                                .orderByAsc("id")
-                                .last("LIMIT 4"));
-        for (MemoryTask task : pending) {
-            // 相同实体与规则按来源顺序处理，避免后续代词先于原事件入库。
-            long older =
-                    tasks.selectCount(
-                            new QueryWrapper<MemoryTask>()
-                                    .eq("library_id", task.libraryId)
-                                    .eq("user_key", task.userKey)
-                                    .eq("rule_id", task.ruleId)
-                                    .lt("id", task.id)
-                                    .in("status", "PENDING", "RETRY", "RUNNING"));
-            if (older == 0) processTask(task);
-        }
+        // 数据库先筛出每个实体与规则可运行的最早任务，避免被其他实体的等待任务占满队列。
+        for (MemoryTask task : tasks.selectReady()) processTask(task);
     }
 
     private void processTask(MemoryTask task) {
@@ -978,10 +975,13 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                             .set("updated_at", LocalDateTime.now()));
             return;
         }
-        task.status = "RUNNING";
-        task.attemptCount++;
-        task.updatedAt = LocalDateTime.now();
-        tasks.updateById(task);
+        // 条件更新保证多个实例不会同时领取同一个抽取任务。
+        int claimed = tasks.update(null, new UpdateWrapper<MemoryTask>().eq("id", task.id)
+                .in("status", "PENDING", "RETRY").set("status", "RUNNING")
+                .setSql("attempt_count = attempt_count + 1").set("updated_at", LocalDateTime.now()));
+        if (claimed != 1) return;
+        task = tasks.selectById(task.id);
+        if (task == null) return;
         try {
             JsonNode input = json.readTree(cipher.decrypt(task.payloadCipher));
             String userMessage = input.path("message").asText("");

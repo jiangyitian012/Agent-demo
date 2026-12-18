@@ -3,24 +3,27 @@
 <mapper namespace="com.aic4j.mapper.MemoryEntryMapper">
     <!-- 按用户标识聚合长期记忆条目，并在数据库侧完成分页。 -->
     <select id="selectSubjectCounts" resultType="map">
-        SELECT user_key, COUNT(*) AS entry_count
-        FROM ai_memory_entry
-        WHERE library_id = #{libraryId}
+        SELECT e.user_key, COUNT(*) AS entry_count, s.external_id, k.name AS access_name
+        FROM ai_memory_entry e
+        LEFT JOIN aic4j_external_subject s ON s.id = e.user_key
+        LEFT JOIN aic4j_access_key k ON k.id = s.access_key_id
+        WHERE e.library_id = #{libraryId}
         <if test="userId != null and userId != ''">
-            AND user_key LIKE CONCAT('%', #{userId}, '%')
+            AND (e.user_key LIKE CONCAT('%', #{userId}, '%') OR s.external_id LIKE CONCAT('%', #{userId}, '%'))
         </if>
-        GROUP BY user_key
-        ORDER BY user_key ASC
+        GROUP BY e.user_key, s.external_id, k.name
+        ORDER BY COALESCE(s.external_id, e.user_key) ASC, e.user_key ASC
         LIMIT #{size} OFFSET #{offset}
     </select>
 
     <!-- 统计符合筛选条件的用户标识数量，供记忆库分页使用。 -->
     <select id="countDistinctSubjects" resultType="long">
-        SELECT COUNT(DISTINCT user_key)
-        FROM ai_memory_entry
-        WHERE library_id = #{libraryId}
+        SELECT COUNT(DISTINCT e.user_key)
+        FROM ai_memory_entry e
+        LEFT JOIN aic4j_external_subject s ON s.id = e.user_key
+        WHERE e.library_id = #{libraryId}
         <if test="userId != null and userId != ''">
-            AND user_key LIKE CONCAT('%', #{userId}, '%')
+            AND (e.user_key LIKE CONCAT('%', #{userId}, '%') OR s.external_id LIKE CONCAT('%', #{userId}, '%'))
         </if>
     </select>
 </mapper>

@@ -125,7 +125,7 @@ function requestVersionAction(title: string, description: string): Promise<Knowl
   <div class="version-tab">
     <div class="tab-actions">
       <span>{{ selectedDocument ? `当前文档：${selectedDocument.title}` : '请先在原始文档列表选择文档' }}</span>
-      <span>新版本通过顶部“新增知识”上传文件后生成。</span>
+      <span>新版本通过顶部“新增知识”上传文件后生成；新索引完成前，已生效的旧版本继续用于检索。</span>
     </div>
     <a-table
       row-key="versionId"

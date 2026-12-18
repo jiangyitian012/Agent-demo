@@ -16,6 +16,12 @@ public class DplNode implements NodeAction<AgentState> {
                 number(state.data().get("memoryLibraryId")) > 0
                         || Boolean.TRUE.equals(state.data().get("hasMemoryMounts"));
         String mode = knowledge || memory ? "CONTEXT" : "DIRECT";
+        String query = state.<String>value("message").orElse("");
+        Object understanding = state.data().get("nlu");
+        if (understanding instanceof Map<?, ?>) {
+            Object rewritten = ((Map<?, ?>) understanding).get("searchQuery");
+            if (rewritten instanceof String && !((String) rewritten).isBlank()) query = (String) rewritten;
+        }
         Map<String, Object> plan =
                 Map.of(
                         "mode",
@@ -24,10 +30,15 @@ public class DplNode implements NodeAction<AgentState> {
                         knowledge,
                         "useMemory",
                         memory,
+                        "query",
+                        query,
+                        "reason",
+                        knowledge || memory ? "依据已绑定资源准备上下文" : "未绑定知识库或记忆库",
                         "retrieval",
                         "向量召回、重排序或文本召回");
         // 清空上一轮结果，避免直接回答时带入旧证据。
-        return Map.of("dpl", plan, "route", mode, "evidence", List.of(), "memories", List.of());
+        return Map.of("dpl", plan, "route", mode, "evidence", List.of(), "memories", List.of(),
+                "retrievalNotice", "", "retrieval", Map.of("knowledgeStatus", "NOT_CONFIGURED", "memoryStatus", "NOT_CONFIGURED"));
     }
 
     private long number(Object value) {

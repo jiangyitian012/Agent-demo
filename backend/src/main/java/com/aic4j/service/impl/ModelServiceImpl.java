@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /** 将统一模型请求分派到具体适配器。 */
@@ -17,6 +18,8 @@ public class ModelServiceImpl implements ModelService {
     private final List<ModelAdapter> adapters;
     private final ModelConfigMapper configs;
     private final SecretCipher cipher;
+    @Value("${app.models.max-output-tokens:2048}")
+    private int maxOutputTokens = 2048;
 
     public ModelServiceImpl(
             List<ModelAdapter> adapters, ModelConfigMapper configs, SecretCipher cipher) {
@@ -30,7 +33,7 @@ public class ModelServiceImpl implements ModelService {
         ModelConfig config = configs.findByProviderAndModel(provider, model);
         if (config == null) return adapter.chat(model, system, message);
         return adapter.chatWithKey(
-                model, system, message, cipher.decrypt(config.keyCiphertext), 512);
+                model, system, message, cipher.decrypt(config.keyCiphertext), Math.max(64, Math.min(8192, maxOutputTokens)));
     }
 
     public String test(String provider, String model, String apiKey) {

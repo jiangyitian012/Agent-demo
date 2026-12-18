@@ -33,7 +33,7 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
     }
 
     public String chat(String model, String system, String message) {
-        return chatWithKey(model, system, message, null, 512);
+        return chatWithKey(model, system, message, null, 2048);
     }
 
     public String chatWithKey(
@@ -66,15 +66,15 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
                 throw new IllegalStateException(
                         code() + " 返回 HTTP " + response.statusCode() + "，请检查模型、密钥、余额和权限");
             }
-            JsonNode content =
-                    json.readTree(response.body())
-                            .path("choices")
-                            .path(0)
-                            .path("message")
-                            .path("content");
+            JsonNode responseJson = json.readTree(response.body());
+            JsonNode choice = responseJson.path("choices").path(0);
+            JsonNode content = choice.path("message").path("content");
             if (!content.isTextual() || content.asText().isBlank())
                 throw new IllegalStateException(code() + " 未返回文本");
-            return content.asText();
+            String text = content.asText();
+            if ("length".equals(choice.path("finish_reason").asText()))
+                text += "\n（模型输出达到长度上限，内容可能尚未完成。）";
+            return text;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(code() + " 调用已中断", error);

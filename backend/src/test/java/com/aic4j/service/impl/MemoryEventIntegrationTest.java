@@ -2,12 +2,26 @@ package com.aic4j.service.impl;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 import com.aic4j.entity.Agent;
 import com.aic4j.entity.MemoryTask;
+import com.aic4j.entity.KnowledgeVersion;
+import com.aic4j.entity.KnowledgeSettings;
+import com.aic4j.entity.RetrievalModel;
+import com.aic4j.controller.open.OpenChatController;
+import com.aic4j.controller.open.OpenMemoryController;
 import com.aic4j.mapper.AgentMapper;
 import com.aic4j.mapper.MemoryTaskMapper;
+import com.aic4j.mapper.KnowledgeVersionMapper;
+import com.aic4j.mapper.KnowledgeSettingsMapper;
+import com.aic4j.service.AccessKeyService;
+import com.aic4j.service.ExternalSubjectService;
+import com.aic4j.service.RetrievalModelService;
 import com.aic4j.service.AgentOptionsService;
 import com.aic4j.service.GraphService;
 import com.aic4j.service.KnowledgeManagementService;
@@ -20,6 +34,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.*;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,7 +68,15 @@ class MemoryEventIntegrationTest {
     @Autowired private KnowledgeUploadPreviewService previews;
     @Autowired private AgentOptionsService agentOptions;
     @Autowired private MemoryExternalService externalMemory;
+    @Autowired private OpenChatController openChat;
+    @Autowired private OpenMemoryController openMemory;
+    @Autowired private AccessKeyService accessKeys;
+    @Autowired private ExternalSubjectService externalSubjects;
+    @Autowired private KnowledgeManagementServiceImpl knowledgeImpl;
+    @Autowired private KnowledgeVersionMapper knowledgeVersions;
+    @Autowired private KnowledgeSettingsMapper knowledgeSettings;
     @MockBean private ModelService models;
+    @MockBean private RetrievalModelService retrieval;
     @MockBean private TaskScheduler scheduler;
     private long libraryId;
     private long agentId;
@@ -64,6 +87,7 @@ class MemoryEventIntegrationTest {
     @BeforeEach
     void setup() {
         reset(models);
+        reset(retrieval);
         answers.failuresRemaining = 0;
         when(models.chat(anyString(), anyString(), anyString(), anyString())).thenAnswer(answers);
         Agent agent = new Agent();
@@ -96,6 +120,190 @@ class MemoryEventIntegrationTest {
     void cleanupCheckpoints() {
         for (String[] item : sessions) graph.clearHistory(agentId, item[0], item[1]);
         sessions.clear();
+        tasks.delete(new QueryWrapper<MemoryTask>().eq("library_id", libraryId));
+    }
+
+    @Test
+    void externalClientsAreIsolatedAndRotationKeepsTheirNamespace() {
+        Map<String, Object> firstKey = accessKeys.create("接入方甲", agentId);
+        Map<String, Object> secondKey = accessKeys.create("接入方乙", agentId);
+        String first = "Bearer " + firstKey.get("token");
+        String second = "Bearer " + secondKey.get("token");
+        ObjectNode input = json.createObjectNode(); input.put("entityId", "相同用户"); input.put("ruleId", ruleId);
+        input.put("type", "FACT"); input.put("content", "我喜欢茉莉花茶");
+        openMemory.add(agentId, libraryId, first, "same-request", input);
+        ObjectNode subject = json.createObjectNode(); subject.put("entityId", "相同用户");
+        assertEquals(1, ((List<?>) openMemory.search(agentId, libraryId, first, subject).get("items")).size());
+        assertEquals(0, ((List<?>) openMemory.search(agentId, libraryId, second, subject).get("items")).size());
+        Agent otherAgent = new Agent(); otherAgent.name = "同一接入方的另一个智能体";
+        otherAgent.provider = "DEMO"; otherAgent.model = "local-demo"; agents.insert(otherAgent);
+        ObjectNode sharedMount = json.createObjectNode(); sharedMount.put("accessMode", "READ_WRITE");
+        sharedMount.put("entityIdField", "userId"); sharedMount.putArray("ruleIds").add(ruleId);
+        memory.saveMount(otherAgent.id, libraryId, sharedMount);
+        Map<String, Object> sharedKey = accessKeys.create("同一接入方另一凭据", otherAgent.id, ((Number) firstKey.get("id")).longValue());
+        String shared = "Bearer " + sharedKey.get("token");
+        assertEquals(1, ((List<?>) openMemory.search(otherAgent.id, libraryId, shared, subject).get("items")).size());
+        String session = UUID.randomUUID().toString();
+        String firstInternal = externalSubjects.scoped(((Number) firstKey.get("id")).longValue(), "相同用户");
+        String secondInternal = externalSubjects.scoped(((Number) secondKey.get("id")).longValue(), "相同用户");
+        sessions.add(new String[] {firstInternal, session}); sessions.add(new String[] {secondInternal, session});
+        OpenChatController.ChatRequest request = new OpenChatController.ChatRequest(agentId, null, "相同用户", session, "我喜欢什么茶？", Map.of());
+        Map<String, Object> firstChat = openChat.chat(first, request);
+        Map<String, Object> secondChat = openChat.chat(second, request);
+        assertTrue(String.valueOf(firstChat.get("memories")).contains("茉莉花茶"));
+        assertTrue(((List<?>) secondChat.get("memories")).isEmpty());
+        Map<?, ?> write = (Map<?, ?>) firstChat.get("memoryWrite");
+        Map<?, ?> task = (Map<?, ?>) ((List<?>) write.get("tasks")).get(0);
+        long taskId = ((Number) task.get("taskId")).longValue();
+        assertEquals("PENDING", openMemory.task(agentId, libraryId, taskId, first, subject).get("status"));
+        assertThrows(MemoryAccessDeniedException.class, new org.junit.jupiter.api.function.Executable() {
+            public void execute() { openMemory.task(agentId, libraryId, taskId, second, subject); }
+        });
+        Map<String, Object> rotated = accessKeys.rotate(((Number) firstKey.get("id")).longValue());
+        String replacement = "Bearer " + rotated.get("token");
+        assertThrows(SecurityException.class, new org.junit.jupiter.api.function.Executable() {
+            public void execute() { accessKeys.authenticate(first, agentId); }
+        });
+        assertEquals(1, ((List<?>) openMemory.search(agentId, libraryId, replacement, subject).get("items")).size());
+        assertEquals("PENDING", openMemory.task(agentId, libraryId, taskId, replacement, subject).get("status"));
+        assertEquals(1L, ((Number) memory.subjects(libraryId, "相同用户", 1, 20).get("total")).longValue());
+    }
+
+    @Test
+    void switchingCustomEntityRequiresNewSession() {
+        ObjectNode mount = json.createObjectNode(); mount.put("accessMode", "READ_WRITE");
+        mount.put("entityIdField", "customerId"); mount.putArray("ruleIds").add(ruleId);
+        memory.saveMount(agentId, libraryId, mount);
+        String session = session("操作员");
+        graph.chat(agentId, "操作员", session, "我喜欢绿茶", Map.of("customerId", "客户甲"));
+        assertThrows(MemoryConflictException.class, new org.junit.jupiter.api.function.Executable() {
+            public void execute() { graph.chat(agentId, "操作员", session, "继续", Map.of("customerId", "客户乙")); }
+        });
+        String other = session("操作员");
+        Map<String, Object> result = graph.chat(agentId, "操作员", other, "继续", Map.of("customerId", "客户乙"));
+        assertTrue(((List<?>) result.get("memories")).isEmpty());
+    }
+
+    @Test
+    void unchangedEffectiveEntityCanOmitOptionalAlias() {
+        String session = session("甲");
+        graph.chat(agentId, "甲", session, "第一轮", Map.of("userId", "甲"));
+        Map<String, Object> result = graph.chat(agentId, "甲", session, "第二轮", Map.of());
+        assertEquals(2, ((Map<?, ?>) result.get("dst")).get("turn"));
+    }
+
+    @Test
+    void customEntityCanResolveRecentEventWhenSessionHasOneSubject() {
+        ObjectNode mount = json.createObjectNode(); mount.put("accessMode", "READ_WRITE");
+        mount.put("entityIdField", "customerId"); mount.putArray("ruleIds").add(ruleId);
+        memory.saveMount(agentId, libraryId, mount);
+        String session = session("操作员"); Map<String, String> entity = Map.of("customerId", "客户甲");
+        graph.chat(agentId, "操作员", session, "我计划下周三去杭州出差", entity);
+        for (int i = 0; i < 8; i++) memory.processTasks();
+        graph.chat(agentId, "操作员", session, "我计划下周四去北京出差", entity);
+        for (int i = 0; i < 8; i++) memory.processTasks();
+        graph.chat(agentId, "操作员", session, "那趟改到下周五", entity);
+        for (int i = 0; i < 8; i++) memory.processTasks();
+        List<Map<String, Object>> rows = entries("客户甲");
+        assertEquals(2, rows.size());
+        long beijing = idWith(rows, "content", "北京");
+        assertEquals("下周五", valueFor(rows, beijing, "eventTime"));
+    }
+
+    @Test
+    void unrelatedMemoryIsNotPassedIntoTheGraph() {
+        ObjectNode input = json.createObjectNode(); input.put("entityId", "甲"); input.put("ruleId", ruleId);
+        input.put("type", "FACT"); input.put("content", "我喜欢茉莉花茶");
+        externalMemory.add(agentId, libraryId, "memory-relevance", input, false);
+        assertTrue(memory.recall(agentId, "甲", Map.of(), "今天的天气如何").isEmpty());
+        assertTrue(memory.recall(agentId, "甲", Map.of(), "我喜欢什么茶").toString().contains("茉莉花茶"));
+    }
+
+    @Test
+    void waitingTasksForOneEntityDoNotBlockAnotherEntity() {
+        for (int index = 0; index < 6; index++) {
+            MemoryTask item = new MemoryTask(); item.agentId = agentId; item.libraryId = libraryId; item.ruleId = ruleId;
+            item.userKey = index == 5 ? "实体乙" : "实体甲"; item.sourceId = UUID.randomUUID().toString();
+            item.status = index == 0 ? "RUNNING" : "PENDING"; item.attemptCount = 0; item.resultCount = 0;
+            item.createdAt = LocalDateTime.now(); item.updatedAt = item.createdAt; item.expiresAt = item.createdAt.plusHours(1);
+            tasks.insert(item);
+        }
+        boolean foundOther = false;
+        for (MemoryTask ready : tasks.selectReady()) if ("实体乙".equals(ready.userKey)) foundOther = true;
+        assertTrue(foundOther);
+    }
+
+    @Test
+    void graphCombinesKnowledgeAndTheSameEntityMemory() throws Exception {
+        ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "联合调用知识库");
+        long kb = ((Number) knowledge.save(null, kbBody).get("knowledgeId")).longValue();
+        Map<String, Object> uploaded = uploadText(kb, "combined-doc", "Agent 核心组成包括模型、上下文和工具。");
+        long version = ((Number) ((Map<?, ?>) uploaded.get("version")).get("versionId")).longValue();
+        ObjectNode reason = json.createObjectNode(); reason.put("reason", "测试"); knowledge.versionAction(version, "PUBLISHED", reason);
+        Agent agent = agents.selectById(agentId); agent.knowledgeId = kb; agents.updateById(agent);
+        ObjectNode memoryInput = json.createObjectNode(); memoryInput.put("entityId", "甲"); memoryInput.put("ruleId", ruleId);
+        memoryInput.put("type", "FACT"); memoryInput.put("content", "我喜欢茉莉花茶");
+        externalMemory.add(agentId, libraryId, "combined-memory", memoryInput, false);
+        String session = session("甲");
+        Map<String, Object> result = graph.chat(agentId, "甲", session, "Agent 核心是什么？我喜欢什么茶？", Map.of());
+        assertFalse(((List<?>) result.get("evidence")).isEmpty());
+        assertTrue(result.get("memories").toString().contains("茉莉花茶"));
+        assertEquals("QUEUED", ((Map<?, ?>) result.get("memoryWrite")).get("status"));
+        assertEquals("CONTEXT", ((Map<?, ?>) result.get("dpl")).get("mode"));
+    }
+
+    @Test
+    void versionSwitchKeepsOldIndexAndRerankFailureKeepsVectorHits() throws Exception {
+        ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "无空档版本测试");
+        long kb = ((Number) knowledge.save(null, kbBody).get("knowledgeId")).longValue();
+        KnowledgeSettings config = knowledgeSettings.selectById(kb); config.embeddingModelId = 123L;
+        knowledgeSettings.updateById(config);
+        RetrievalModel model = new RetrievalModel(); model.id = 123L; model.dimension = 3;
+        when(retrieval.require(123L, "EMBEDDING")).thenReturn(model);
+        when(retrieval.vectorRequest(anyString(), any())).thenReturn(json.createObjectNode().put("has", true));
+        when(retrieval.embed(eq(123L), anyList(), eq(false))).thenAnswer(new Answer<List<List<Double>>>() {
+            public List<List<Double>> answer(InvocationOnMock call) {
+                List<?> texts = call.getArgument(1); List<List<Double>> vectors = new ArrayList<List<Double>>();
+                for (Object ignored : texts) vectors.add(List.of(0.1, 0.2, 0.3)); return vectors;
+            }
+        });
+        ObjectNode reason = json.createObjectNode(); reason.put("reason", "测试");
+        Map<String, Object> first = uploadText(kb, "versioned-doc", "旧版本：Agent 使用旧知识内容。");
+        long firstId = ((Number) ((Map<?, ?>) first.get("version")).get("versionId")).longValue();
+        knowledge.versionAction(firstId, "PUBLISHED", reason);
+        for (int i = 0; i < 20 && !"INDEXED".equals(knowledgeVersions.selectById(firstId).vectorStatus); i++) knowledgeImpl.processIndexTasks();
+        assertEquals("INDEXED", knowledgeVersions.selectById(firstId).vectorStatus);
+        Map<String, Object> second = uploadText(kb, "versioned-doc", "新版本：Agent 使用新知识内容。");
+        long secondId = ((Number) ((Map<?, ?>) second.get("version")).get("versionId")).longValue();
+        knowledge.versionAction(secondId, "PUBLISHED", reason);
+        KnowledgeVersion previous = knowledgeVersions.selectById(firstId);
+        assertEquals("PUBLISHED", previous.publishStatus); assertEquals("INDEXED", previous.vectorStatus);
+        ObjectNode textQuery = json.createObjectNode(); textQuery.put("knowledgeId", kb); textQuery.put("queryText", "Agent 使用旧知识");
+        textQuery.put("recallMode", "SQL_FALLBACK");
+        assertTrue(knowledge.recall(textQuery).get("hits").toString().contains("旧版本"));
+        for (int i = 0; i < 20 && !"INDEXED".equals(knowledgeVersions.selectById(secondId).vectorStatus); i++) knowledgeImpl.processIndexTasks();
+        assertEquals("INDEXED", knowledgeVersions.selectById(secondId).vectorStatus);
+        assertEquals("OFFLINE", knowledgeVersions.selectById(firstId).publishStatus);
+        @SuppressWarnings("unchecked") List<Map<String, Object>> chunks = (List<Map<String, Object>>) knowledge.chunks(secondId, 1, 20).get("list");
+        long chunkId = ((Number) chunks.get(0).get("chunkId")).longValue();
+        config = knowledgeSettings.selectById(kb); config.rerankModelId = 456L; knowledgeSettings.updateById(config);
+        when(retrieval.embed(eq(123L), anyList(), eq(true))).thenReturn(List.of(List.of(0.1, 0.2, 0.3)));
+        when(retrieval.vectorRequest(eq("/v2/vectordb/entities/search"), any())).thenReturn(
+                json.createArrayNode().add(json.createObjectNode().put("id", chunkId).put("distance", 0.9)));
+        when(retrieval.rerank(eq(456L), anyString(), anyList(), anyInt())).thenThrow(new IllegalStateException("模拟重排序故障"));
+        ObjectNode vectorQuery = json.createObjectNode(); vectorQuery.put("knowledgeId", kb); vectorQuery.put("queryText", "Agent 新知识");
+        vectorQuery.put("allowSqlFallback", true);
+        Map<String, Object> result = knowledge.recall(vectorQuery);
+        assertEquals("MILVUS", result.get("recallMode")); assertEquals("FAILED", result.get("rerankStatus"));
+        assertTrue(result.get("hits").toString().contains("新版本"));
+    }
+
+    private Map<String, Object> uploadText(long kb, String code, String text) throws Exception {
+        Map<String, String> params = new LinkedHashMap<String, String>(); params.put("knowledgeId", String.valueOf(kb));
+        params.put("title", "测试文档"); params.put("documentCode", code); params.put("chunkStrategy", "AUTO");
+        MockMultipartFile file = new MockMultipartFile("file", "test.txt", "text/plain", text.getBytes(StandardCharsets.UTF_8));
+        String token = String.valueOf(previews.submit(file, params).get("jobId")); awaitPreview(token);
+        return previews.commit(token);
     }
 
     @Test
@@ -425,6 +633,8 @@ class MemoryEventIntegrationTest {
                 }
                 return "[{\"type\":\"EVENT\",\"content\":\"下周三去杭州出差\",\"eventTime\":\"下周三\",\"eventState\":\"PLANNED\",\"operation\":\"ADD\"}]";
             }
+            if (message.equals("我计划下周四去北京出差"))
+                return "[{\"type\":\"EVENT\",\"content\":\"下周四去北京出差\",\"eventTime\":\"下周四\",\"eventState\":\"PLANNED\",\"operation\":\"ADD\"}]";
             if (message.equals("下周三去杭州出差，下周四去北京出差"))
                 return "[{\"type\":\"EVENT\",\"content\":\"下周三去杭州出差\","
                         + "\"eventTime\":\"下周三\",\"eventState\":\"PLANNED\"},"

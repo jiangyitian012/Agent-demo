@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,6 +26,8 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
     private final MemoryDetailMapper details;
     private final RetrievalModelService models;
     private final ObjectMapper json;
+    @Value("${app.memory.min-semantic-score:0.30}")
+    private double minSemanticScore = 0.30;
 
     public MemorySemanticServiceImpl(
             MemorySemanticConfigMapper configs,
@@ -135,22 +138,28 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
                             || vector.dimension != queryVector.size()) continue;
                     scores.put(item.id, cosine(queryVector, json.readTree(vector.vectorJson)));
                 }
-                if (scores.size() != result.size()) {
-                    scores.clear();
-                    reason = "部分记忆向量尚未就绪或维度不一致";
-                }
+                if (scores.size() != result.size()) reason = "部分记忆向量尚未就绪，其余条目使用文本匹配";
             } catch (Exception ignored) {
                 scores.clear();
                 reason = "向量模型不可用，使用文本排序";
             }
         }
         if (trace != null) {
-            trace.put("mode", scores.isEmpty() ? "LEXICAL" : "SEMANTIC");
+            trace.put("mode", scores.isEmpty() ? "LEXICAL" : scores.size() == result.size() ? "SEMANTIC" : "PARTIAL_SEMANTIC");
             trace.put("reason", reason);
             trace.put("embeddingModelId", config == null ? null : config.embeddingModelId);
             trace.put("semanticScores", new LinkedHashMap<Long, Double>(scores));
         }
         final String normalized = query.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
+        boolean broad = normalized.matches("(?s).*(记得我|了解我|知道我|我的信息|我的记忆|记住了什么|记住.*什么).*");
+        double threshold = Math.max(-1.0, Math.min(1.0, minSemanticScore));
+        Iterator<MemoryEntry> iterator = result.iterator();
+        while (iterator.hasNext()) {
+            MemoryEntry item = iterator.next();
+            Double semantic = scores.get(item.id);
+            if (!broad && lexical(normalized, item.content) == 0 && (semantic == null || semantic < threshold)) iterator.remove();
+        }
+        if (trace != null) { trace.put("minSemanticScore", threshold); trace.put("matchedCount", result.size()); }
         Collections.sort(
                 result,
                 new Comparator<MemoryEntry>() {

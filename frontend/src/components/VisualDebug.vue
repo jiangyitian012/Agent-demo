@@ -50,7 +50,7 @@ export default {
   methods: {
     name(id) { const node = this.nodes.find(function (item) { return item.id === id }); return node ? node.title : id },
     resultStatus(value) {
-      const names = { SUCCESS: '成功', FAILED: '失败', NOT_RUN: '未执行', NOT_CONFIGURED: '未配置', NO_CANDIDATES: '无候选', READ: '已读取', MISSING_ENTITY_ID: '缺少实体 ID', SEMANTIC: '语义排序', LEXICAL: '文本排序' }
+      const names = { SUCCESS: '成功', FAILED: '失败', NOT_RUN: '未执行', NOT_CONFIGURED: '未配置', NO_CANDIDATES: '无候选', READ: '已读取', MISSING_ENTITY_ID: '缺少实体 ID', SEMANTIC: '语义排序', PARTIAL_SEMANTIC: '部分语义及文本排序', LEXICAL: '文本排序' }
       return names[value] || value
     },
     nodeState(id) {
@@ -160,7 +160,7 @@ export default {
     <section class="card step-panel"><div class="card-head"><div><h2>{{ selectedNode ? selectedNode.title : '' }} · {{ selectedNode ? selectedNode.subtitle : '' }}</h2><p>{{ selectedNode ? selectedNode.purpose : '' }}</p></div><span class="pill">{{ nodeStateLabel(selected) }}</span></div>
       <div v-if="!selectedStep" class="empty">该节点尚未执行。开始调试后，点击“执行下一步”逐个推进。</div>
       <div v-else class="step-content"><div class="step-meta">实际执行耗时 {{ selectedStep.durationMs }} ms</div>
-        <div v-if="selected === 'nlu' && selectedStep.output.nlu" class="readable"><h3>本次理解结果</h3><p>意图：{{ selectedStep.output.nlu.intent }} · 情绪：{{ selectedStep.output.nlu.sentiment }} · 方式：{{ selectedStep.output.nlu.method }}</p><p>摘要：{{ selectedStep.output.nlu.summary }}</p><p>识别实体：{{ pretty(selectedStep.output.nlu.entities) }}</p><details v-if="selectedStep.output.nluDetail && selectedStep.output.nluDetail.mode === 'MODEL'"><summary>查看实际模型提示词与原始返回</summary><pre>{{ pretty(selectedStep.output.nluDetail) }}</pre></details><p v-else>当前使用本地演示规则，没有调用 NLU 模型。</p></div>
+        <div v-if="selected === 'nlu' && selectedStep.output.nlu" class="readable"><h3>本次理解结果</h3><p>意图：{{ selectedStep.output.nlu.intent }} · 情绪：{{ selectedStep.output.nlu.sentiment }} · 方式：{{ selectedStep.output.nlu.method }}</p><p>摘要：{{ selectedStep.output.nlu.summary }}</p><p>检索问题：{{ selectedStep.output.nlu.searchQuery }}</p><p>识别实体：{{ pretty(selectedStep.output.nlu.entities) }}</p><details v-if="selectedStep.output.nluDetail && selectedStep.output.nluDetail.mode === 'MODEL'"><summary>查看实际模型提示词与原始返回</summary><pre>{{ pretty(selectedStep.output.nluDetail) }}</pre></details><p v-else>当前使用本地演示规则，没有调用 NLU 模型。</p></div>
         <div v-else-if="selected === 'dst' && selectedStep.output.dst" class="readable"><h3>会话状态更新</h3><p>第 {{ selectedStep.output.dst.turn }} 轮 · 近期历史 {{ selectedStep.output.dst.historySize }} 条</p><p>合并后的槽位：{{ pretty(selectedStep.output.dst.slots) }}</p></div>
         <div v-else-if="selected === 'dpl' && selectedStep.output.dpl" class="readable"><h3>本次路由决定</h3><p>知识库：{{ selectedStep.output.dpl.useKnowledge ? '使用' : '未使用' }} · 记忆库：{{ selectedStep.output.dpl.useMemory ? '使用' : '未使用' }}</p><p>选择 {{ selectedStep.output.dpl.mode }}：{{ selectedStep.output.dpl.mode === 'CONTEXT' ? '先读取知识与记忆，再进入 NLG' : '直接进入 NLG' }}。</p></div>
         <div v-else-if="selected === 'nlg' && selectedStep.output.nlg" class="readable"><h3>模型生成结果</h3><p>调用 {{ selectedStep.output.nlg.provider }} / {{ selectedStep.output.nlg.model }}</p><p>{{ selectedStep.output.nlg.response }}</p><details v-if="selectedStep.output.nlgDetail"><summary>查看发给模型的完整输入与返回</summary><pre>{{ pretty(selectedStep.output.nlgDetail) }}</pre></details></div>
@@ -180,7 +180,7 @@ export default {
             <div v-for="hit in context.knowledge.rerank.results || []" :key="'r' + hit.chunkId" class="hit"><b>{{ hit.title }} · 分片 {{ hit.chunkId }}</b><span>重排序分数 {{ hit.score }} · 原向量分数 {{ hit.vectorScore }}</span><p>{{ hit.quoteText }}</p></div>
             <template v-if="context.knowledge.textFallback.status === 'SUCCESS'"><p>文本降级：匹配 {{ context.knowledge.textFallback.matchedCount }} 条</p><div v-for="hit in context.knowledge.textFallback.candidates || []" :key="'t' + hit.chunkId" class="hit"><b>{{ hit.title }} · 分片 {{ hit.chunkId }}</b><span>文本分数 {{ hit.score }}</span><p>{{ hit.quoteText }}</p></div></template>
           </template><p v-else>{{ context.knowledge ? context.knowledge.reason : '本次未配置知识库。' }}</p>
-          <h3>长期记忆读取</h3><p v-if="!context.memory.libraries.length">智能体没有可读取的记忆挂载。</p>
+          <h3>长期记忆读取</h3><p v-if="context.memory.status === 'FAILED'">{{ context.memory.reason }}</p><p v-else-if="!context.memory.libraries.length">智能体没有可读取的记忆挂载。</p><p>最终传入生成节点的记忆：{{ pretty(context.memory.memories) }}</p>
           <div v-for="lib in context.memory.libraries" :key="lib.libraryId" class="memory-detail"><b>记忆库 {{ lib.libraryId }} · {{ resultStatus(lib.status) }}</b><p>实体来源字段：{{ lib.entityIdField }} · 实际实体 ID：{{ lib.entityId || '缺失' }} · 权限：{{ lib.accessMode || '默认' }}</p><p v-if="lib.status === 'READ'">读取 {{ lib.found }} 条；状态或有效期过滤 {{ lib.inactiveOrExpired }} 条；规则过滤 {{ lib.filteredByRule }} 条；参与排序 {{ lib.eligible }} 条。排序方式：{{ resultStatus(lib.ranking.mode) }}<span v-if="lib.ranking.reason">（{{ lib.ranking.reason }}）</span></p><div v-for="item in lib.selected || []" :key="item.entryId" class="hit"><b>记忆 {{ item.entryId }}</b><span v-if="lib.ranking.semanticScores && lib.ranking.semanticScores[item.entryId] !== undefined">语义分数 {{ lib.ranking.semanticScores[item.entryId] }}</span><p>{{ item.content }}</p></div></div>
         </div>
       </div>

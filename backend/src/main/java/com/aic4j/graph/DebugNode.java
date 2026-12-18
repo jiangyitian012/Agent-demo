@@ -51,12 +51,12 @@ public class DebugNode implements NodeAction<AgentState> {
 
     private Map<String, Object> selectedInput(Map<String, Object> state) {
         List<String> keys;
-        if ("nlu".equals(name)) keys = List.of("message", "provider", "model");
+        if ("nlu".equals(name)) keys = List.of("message", "provider", "model", "history", "historyTurns");
         else if ("dst".equals(name)) keys = List.of("message", "nlu", "history", "slots", "turn");
         else if ("dpl".equals(name))
             keys = List.of("knowledgeId", "memoryLibraryId", "hasMemoryMounts", "nlu", "dst");
         else if ("context".equals(name))
-            keys = List.of("message", "knowledgeId", "agentId", "userKey", "memoryEntities");
+            keys = List.of("message", "nlu", "knowledgeId", "agentId", "userKey", "memoryEntities");
         else
             keys =
                     List.of(
@@ -66,7 +66,7 @@ public class DebugNode implements NodeAction<AgentState> {
                             "history",
                             "slots",
                             "evidence",
-                            "memories");
+                            "memories", "retrieval");
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         for (String key : keys) if (state.containsKey(key)) result.put(key, state.get(key));
         return result;

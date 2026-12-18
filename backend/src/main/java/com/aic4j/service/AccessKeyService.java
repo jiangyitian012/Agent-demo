@@ -9,7 +9,11 @@ public interface AccessKeyService {
 
     Map<String, Object> create(String name, long agentId);
 
+    Map<String, Object> create(String name, long agentId, Long scopeKeyId);
+
     void revoke(long id);
 
-    void authenticate(String authorization, long agentId);
+    long authenticate(String authorization, long agentId);
+
+    Map<String, Object> rotate(long id);
 }

@@ -9,10 +9,11 @@ const props = defineProps<{ libraryId: string; rules: MemoryRule[] }>();
 const keyword = ref('');
 const page = ref(1);
 const total = ref(0);
-const rows = ref<Array<{ userId: string; entryCount: number }>>([]);
+const rows = ref<Array<{ userId: string; displayUserId?: string; sourceName?: string; entryCount: number }>>([]);
 const loading = ref(false);
 const error = ref('');
 const selectedUser = ref('');
+const selectedLabel = ref('');
 const detailOpen = ref(false);
 const columns = [
     { title: '实体 ID / userId', dataIndex: 'userId', key: 'userId' },
@@ -31,7 +32,7 @@ async function load(nextPage = 1) {
     catch (cause) { error.value = getRequestErrorMessage(cause, '实体列表加载失败'); }
     finally { loading.value = false; }
 }
-function openUser(id: string) { selectedUser.value = id; detailOpen.value = true; }
+function openUser(record: { userId: string; displayUserId?: string; sourceName?: string }) { selectedUser.value = record.userId; selectedLabel.value = (record.displayUserId || record.userId) + ' · ' + (record.sourceName || '本地'); detailOpen.value = true; }
 function closeDetails() { detailOpen.value = false; void load(page.value); }
 onMounted(function () { void load(); });
 </script>
@@ -48,13 +49,13 @@ onMounted(function () { void load(); });
     :scroll="{ x: 720 }" :pagination="{ current: page, pageSize: 20, total, showSizeChanger: false, onChange: load }">
     <template #bodyCell="{ column, record }">
       <template v-if="column.key === 'userId'">
-        <a-tooltip :title="record.userId"><a class="subject-id" @click="openUser(record.userId)">{{ record.userId }}</a></a-tooltip>
+        <a-tooltip :title="record.displayUserId || record.userId"><a class="subject-id" @click="openUser(record)">{{ record.displayUserId || record.userId }}</a></a-tooltip><div>{{ record.sourceName || '本地' }}</div>
       </template>
       <template v-else-if="column.key === 'entryCount'"><a-tag color="blue">{{ record.entryCount }} 条记忆</a-tag></template>
-      <template v-else-if="column.key === 'action'"><a-button type="link" size="small" @click="openUser(record.userId)">查看长期记忆</a-button></template>
+      <template v-else-if="column.key === 'action'"><a-button type="link" size="small" @click="openUser(record)">查看长期记忆</a-button></template>
     </template>
   </a-table>
-  <a-drawer :open="detailOpen" :width="1080" :title="`实体 ${selectedUser} 的长期记忆`" destroy-on-close @close="closeDetails">
+  <a-drawer :open="detailOpen" :width="1080" :title="`实体 ${selectedLabel} 的长期记忆`" destroy-on-close @close="closeDetails">
     <MemoryEntries v-if="detailOpen" :library-id="libraryId" :rules="rules" :initial-user-id="selectedUser" />
   </a-drawer>
 </template>
