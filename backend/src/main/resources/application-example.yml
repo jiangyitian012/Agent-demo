@@ -1,0 +1,42 @@
+# 首次运行时复制为 application.yml；数据库密码由 DB_PASSWORD 环境变量提供。
+server:
+  port: ${SERVER_PORT:28092}
+  address: ${SERVER_ADDRESS:127.0.0.1}
+spring:
+  application:
+    name: ai-center-langgraph4j
+  datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3307}/ai-lg4j?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD}
+  servlet:
+    multipart:
+      max-file-size: 32MB
+      max-request-size: 34MB
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:database/mysql/schema.sql
+      encoding: UTF-8
+mybatis-plus:
+  mapper-locations: classpath*:/database/mysql/mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+app:
+  security:
+    master-key-file: ${AIC4J_MASTER_KEY_FILE:./data/master.key}
+  redis:
+    host: ${REDIS_HOST:127.0.0.1}
+    port: ${REDIS_PORT:6380}
+    password: ${REDIS_PASSWORD:}
+    database: ${REDIS_DATABASE:0}
+  models:
+    deepseek:
+      url: ${DEEPSEEK_URL:https://api.deepseek.com/chat/completions}
+      key: ${DEEPSEEK_API_KEY:}
+    glm:
+      url: ${GLM_URL:https://open.bigmodel.cn/api/paas/v4/chat/completions}
+      key: ${GLM_API_KEY:}
+    bailian:
+      url: ${BAILIAN_URL:https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions}
+      key: ${DASHSCOPE_API_KEY:}

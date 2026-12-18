@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aic4j.mapper.KnowledgeRecallMapper">
+    <!-- 查询知识库召回审计记录，最新记录排在前面。 -->
+    <select id="selectRecentByKnowledgeId" resultType="com.aic4j.entity.KnowledgeRecall">
+        SELECT id, knowledge_id, request_id, query_text, top_k, hit_count,
+               latency_ms, result_status, recall_mode, degrade_reason, created_at
+        FROM aic4j_kb_recall
+        WHERE knowledge_id = #{knowledgeId}
+        ORDER BY id DESC
+    </select>
+</mapper>

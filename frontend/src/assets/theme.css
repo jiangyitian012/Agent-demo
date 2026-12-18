@@ -1,0 +1,180 @@
+:root {
+  --aic-primary: #1d4ed8;
+  --aic-primary-hover: #2563eb;
+  --aic-primary-active: #1e40af;
+  --aic-primary-soft: #eaf1ff;
+  --aic-primary-border: #bfdbfe;
+  --aic-accent: #22c7d8;
+  --aic-bg: #f4f7fb;
+  --aic-surface: #ffffff;
+  --aic-surface-muted: #f7f9fc;
+  --aic-border: #dfe7f2;
+  --aic-border-soft: #e8edf5;
+  --aic-text: #0f172a;
+  --aic-text-secondary: #475569;
+  --aic-text-muted: #64748b;
+  --aic-success: #16a34a;
+  --aic-warning: #d97706;
+  --aic-danger: #d92d20;
+  --aic-shadow-subtle: 0 8px 24px rgba(15, 23, 42, 0.06);
+  --aic-color-primary: var(--aic-primary);
+  --aic-color-primary-strong: var(--aic-primary-active);
+  --aic-color-primary-hover: var(--aic-primary-hover);
+  --aic-color-primary-soft: var(--aic-primary-soft);
+  --aic-color-signal: var(--aic-accent);
+  --aic-color-text: var(--aic-text);
+  --aic-color-text-secondary: var(--aic-text-secondary);
+  --aic-color-text-tertiary: var(--aic-text-muted);
+  --aic-color-border: var(--aic-border);
+  --aic-color-border-muted: var(--aic-border-soft);
+  --aic-bg-canvas: var(--aic-bg);
+  --aic-bg-container: var(--aic-surface);
+  --aic-bg-sidebar: #f5f8fc;
+  --aic-sidebar-gradient: linear-gradient(180deg, #fbfdff 0%, #f6f9ff 48%, #f4f8fb 100%);
+  --aic-header-bg: rgba(255, 255, 255, 0.9);
+  --aic-header-shadow: 0 8px 22px rgba(17, 35, 75, 0.05);
+  --aic-color-error-bg: #fff1f0;
+  --aic-color-warning-bg: #fef3c7;
+}
+
+/* 暗色模式覆盖：useAntdTheme 会在 <html data-theme='dark'> 时激活，
+   与 antd darkAlgorithm 的 token 色板对齐（--aic-* 是全局设计变量，此前只有亮色值导致深浅不一致） */
+:root[data-theme='dark'] {
+  --aic-primary: #4f7cff;
+  --aic-primary-hover: #6d8fff;
+  --aic-primary-active: #3b6ae8;
+  --aic-primary-soft: #132144;
+  --aic-primary-border: #2b364c;
+  --aic-bg: #0b1220;
+  --aic-surface: #111827;
+  --aic-surface-muted: #1e293b;
+  --aic-border: #2b364c;
+  --aic-border-soft: #1e293b;
+  --aic-text: #f8fafc;
+  --aic-text-secondary: #cbd5e1;
+  --aic-text-muted: #94a3b8;
+  --aic-shadow-subtle: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --aic-bg-sidebar: #0f172a;
+  --aic-sidebar-gradient: linear-gradient(180deg, #0f172a 0%, #101a2e 48%, #0b1220 100%);
+  --aic-header-bg: rgba(17, 24, 39, 0.92);
+  --aic-header-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  --aic-color-error-bg: #2c1618;
+  --aic-color-warning-bg: #2e2414;
+}
+
+body {
+  background: var(--aic-bg);
+  color: var(--aic-text);
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+#app {
+  background: var(--aic-bg);
+  min-height: 100vh;
+}
+
+.main-layout[data-console='ai-center'] .main-content-layout {
+  background: var(--aic-bg);
+}
+
+.main-layout[data-console='ai-center'] .layout-content {
+  padding: 20px 24px 24px;
+}
+
+.search-form {
+  background-color: var(--aic-surface);
+  border: 1px solid var(--aic-border);
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.main-layout[data-console='ai-center'] .ant-card,
+.main-layout[data-console='ai-center'] .ant-table-wrapper,
+.main-layout[data-console='ai-center'] .ant-list,
+.main-layout[data-console='ai-center'] .ant-descriptions {
+  border-radius: 8px;
+}
+
+.main-layout[data-console='ai-center'] .ant-input,
+.main-layout[data-console='ai-center'] .ant-input-affix-wrapper,
+.main-layout[data-console='ai-center'] .ant-select-selector,
+.main-layout[data-console='ai-center'] .ant-input-number,
+.main-layout[data-console='ai-center'] .ant-picker {
+  border-radius: 6px;
+}
+
+.main-layout[data-console='ai-center'] .ant-card {
+  border: 1px solid var(--aic-border);
+  box-shadow: none;
+}
+
+.main-layout[data-console='ai-center'] .ant-card-head {
+  min-height: 50px;
+  border-bottom-color: var(--aic-border-soft);
+}
+
+.main-layout[data-console='ai-center'] .ant-table-thead > tr > th {
+  background: var(--aic-surface-muted);
+  color: var(--aic-text);
+  font-weight: 650;
+}
+
+.main-layout[data-console='ai-center'] .ant-table-tbody > tr:hover > td {
+  background: var(--aic-primary-soft);
+}
+
+.main-layout[data-console='ai-center'] .ant-btn-primary:not(.ant-btn-background-ghost) {
+  background: var(--aic-primary);
+  border-color: var(--aic-primary);
+  box-shadow: none;
+}
+
+.main-layout[data-console='ai-center'] .ant-btn-primary:not(.ant-btn-background-ghost):hover,
+.main-layout[data-console='ai-center'] .ant-btn-primary:not(.ant-btn-background-ghost):focus {
+  background: var(--aic-primary-hover);
+  border-color: var(--aic-primary-hover);
+}
+
+.main-layout[data-console='ai-center'] .ant-btn-primary:not(.ant-btn-background-ghost):active {
+  background: var(--aic-primary-active);
+  border-color: var(--aic-primary-active);
+}
+
+.main-layout[data-console='ai-center'] .ant-btn-primary.ant-btn-background-ghost {
+  color: var(--aic-primary);
+  background: var(--aic-surface);
+  border-color: var(--aic-primary);
+  box-shadow: none;
+}
+
+.main-layout[data-console='ai-center'] .ant-btn-primary.ant-btn-background-ghost:hover,
+.main-layout[data-console='ai-center'] .ant-btn-primary.ant-btn-background-ghost:focus {
+  color: var(--aic-primary-hover);
+  background: var(--aic-surface);
+  border-color: var(--aic-primary-hover);
+}
+
+.login-card {
+  background: var(--ant-color-bg-elevated);
+  border: 1px solid var(--ant-color-border);
+}
+
+
+/* 删除按钮统一样式 */
+.danger-link,
+.delete-link {
+  color: var(--aic-danger) !important;
+  text-decoration: none;
+  transition: color 0.3s ease;
+}
+
+.danger-link:hover,
+.delete-link:hover {
+  color: #f04438 !important;
+  text-decoration: none;
+}
+
+/* 平滑过渡 */
+* {
+  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
+}

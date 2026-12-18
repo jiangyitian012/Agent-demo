@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aic4j.mapper.AgentMapper">
+    <!-- 统计智能体是否仍绑定该服务商和模型，供模型配置删除保护使用。 -->
+    <select id="countByProviderAndModel" resultType="long">
+        SELECT COUNT(*)
+        FROM ai_agent
+        WHERE provider = #{provider}
+          AND model = #{model}
+    </select>
+</mapper>

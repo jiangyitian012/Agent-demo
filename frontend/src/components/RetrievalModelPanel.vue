@@ -1,0 +1,92 @@
+<script>
+import { request, jsonRequest } from '../api'
+
+/** 向量、重排序模型以及 Milvus 的独立配置。 */
+export default {
+  data() {
+    return { rows: [], store: { name: '本地 Milvus', baseUrl: 'http://127.0.0.1:19530', token: '' }, form: {}, editing: false, error: '', notice: '', testing: null }
+  },
+  async mounted() { await this.refresh() },
+  methods: {
+    async refresh() {
+      try {
+        const values = await Promise.all([request('/retrieval-models'), request('/retrieval-models/vector-store')])
+        this.rows = values[0]; this.store = { ...values[1], token: '' }
+      } catch (error) { this.error = error.message }
+    },
+    open(row, type) {
+      this.error = ''; this.notice = ''
+      this.form = row ? { ...row, apiKey: '' } : {
+        name: type === 'EMBEDDING' ? '百炼向量模型' : '百炼重排序模型', modelType: type, provider: 'BAILIAN',
+        model: type === 'EMBEDDING' ? 'text-embedding-v4' : 'qwen3-rerank',
+        baseUrl: 'https://dashscope.aliyuncs.com/api/v1', dimension: 1024, apiKey: ''
+      }
+      this.editing = true
+    },
+    async save() {
+      try {
+        const id = this.form.id
+        await request('/retrieval-models' + (id ? '/' + id : ''), jsonRequest(id ? 'PUT' : 'POST', this.form))
+        this.form.apiKey = ''; this.editing = false; await this.refresh(); this.notice = '模型已保存，请测试连接。'
+      } catch (error) { this.error = error.message }
+    },
+    async test(row) {
+      this.testing = row.id; this.error = ''; this.notice = ''
+      try { const result = await request('/retrieval-models/' + row.id + '/test', { method: 'POST' }); this.notice = result.message }
+      catch (error) { this.error = error.message } finally { this.testing = null }
+    },
+    async remove(row) {
+      if (!window.confirm('确定删除该检索模型配置吗？')) return
+      try { await request('/retrieval-models/' + row.id, { method: 'DELETE' }); await this.refresh(); this.notice = '模型配置已删除' }
+      catch (error) { this.error = error.message }
+    },
+    async saveStore() {
+      try { await request('/retrieval-models/vector-store', jsonRequest('PUT', this.store)); this.store.token = ''; await this.refresh(); this.notice = '向量数据库配置已保存。' }
+      catch (error) { this.error = error.message }
+    },
+    async testStore() {
+      try { const result = await request('/retrieval-models/vector-store/test', { method: 'POST' }); this.notice = result.message; this.error = '' }
+      catch (error) { this.error = error.message }
+    }
+  }
+}
+</script>
+
+<template>
+  <div v-if="error && !editing" class="error retrieval-message">{{ error }}</div>
+  <div v-if="notice" class="success retrieval-message">{{ notice }}</div>
+  <section class="card retrieval-section">
+    <div class="card-head"><div><h2>向量与重排序模型</h2><p>知识检索默认召回 20 条候选，再排序保留 5 条。</p></div><div><button class="subtle" @click="open(null, 'EMBEDDING')">添加向量模型</button> <button class="subtle" @click="open(null, 'RERANK')">添加重排序模型</button></div></div>
+    <div class="table-wrap"><table><thead><tr><th>配置名称</th><th>类型</th><th>模型</th><th>向量维度</th><th>操作</th></tr></thead><tbody>
+      <tr v-for="row in rows" :key="row.id"><td>{{ row.name }}</td><td>{{ row.modelType === 'EMBEDDING' ? '向量模型' : '重排序模型' }}</td><td>{{ row.model }}</td><td>{{ row.modelType === 'EMBEDDING' ? row.dimension : '—' }}</td><td class="actions"><button :disabled="testing !== null" @click="test(row)">{{ testing === row.id ? '测试中…' : '测试连接' }}</button><button @click="open(row)">编辑</button><button class="danger-text" @click="remove(row)">删除</button></td></tr>
+    </tbody></table><div v-if="!rows.length" class="empty compact">暂无检索模型配置</div></div>
+  </section>
+  <section class="card retrieval-section">
+    <div class="card-head"><div><h2>向量数据库</h2><p>连接 Milvus，索引使用本项目独立集合。</p></div></div>
+    <form class="vector-form" @submit.prevent="saveStore">
+      <label>名称<input v-model="store.name" required></label><label>服务地址<input v-model="store.baseUrl" required></label>
+      <label>用户名:密码<input v-model="store.token" type="password" autocomplete="new-password" :required="!store.configured" :placeholder="store.configured ? '留空保留原凭据' : '请输入凭据'"></label>
+      <div><button type="submit" class="primary">保存</button> <button type="button" class="subtle" @click="testStore">测试连接</button></div>
+    </form>
+  </section>
+  <div v-if="editing" class="overlay" @click.self="editing = false">
+    <form class="modal" @submit.prevent="save">
+      <div class="modal-head"><div><h2>{{ form.id ? '编辑' : '添加' }}{{ form.modelType === 'EMBEDDING' ? '向量模型' : '重排序模型' }}</h2><p>通过百炼 DashScope SDK 调用。</p></div><button type="button" class="close" @click="editing = false">×</button></div>
+      <div class="form-field"><label>配置名称</label><input v-model="form.name" required></div>
+      <div class="form-field"><label>服务商</label><input value="阿里云百炼" disabled></div>
+      <div class="form-field"><label>模型名称</label><input v-model="form.model" required></div>
+      <div class="form-field"><label>DashScope 服务地址</label><input v-model="form.baseUrl" required><p>业务空间专用密钥请填写对应地域和业务空间的 API 地址。</p></div>
+      <div v-if="form.modelType === 'EMBEDDING'" class="form-field"><label>向量维度</label><input v-model.number="form.dimension" type="number" min="64" max="4096" required></div>
+      <div class="form-field"><label>API Key</label><input v-model="form.apiKey" type="password" autocomplete="new-password" :required="!form.id" :placeholder="form.id ? '留空保留原密钥' : '请输入 API Key'"></div>
+      <div v-if="error" class="error">{{ error }}</div>
+      <div class="modal-actions"><button type="button" class="subtle" @click="editing = false">取消</button><button type="submit" class="primary">保存</button></div>
+    </form>
+  </div>
+</template>
+
+<style scoped>
+.retrieval-section { margin-top: 20px; }.retrieval-message { margin-top: 16px; }
+.vector-form { display: grid; grid-template-columns: 1fr 1.5fr 1fr auto; gap: 14px; align-items: end; padding: 0 22px 22px; }
+.vector-form label { color: #71849d; font-size: 12px; }.vector-form input { margin-top: 6px; }
+@media(max-width: 1000px) { .vector-form { grid-template-columns: 1fr 1fr; } }
+</style>

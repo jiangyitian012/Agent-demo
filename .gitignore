@@ -1,0 +1,15 @@
+/.run/
+*.log
+/backend/target/
+/backend/data/
+/backend/src/main/resources/application.yml
+/frontend/node_modules/
+/frontend/dist/
+/.idea/
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.jks
+**/.idea/
