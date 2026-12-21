@@ -19,6 +19,7 @@ const selected = ref<string>();
 const access = ref<MemoryMount['accessMode']>('READ_WRITE');
 const hint = ref('');
 const entityIdField = ref('userId');
+const defaultEntityId = ref('');
 const ids = ref<string[]>([]);
 let version = 0;
 const choices = computed(function () {
@@ -83,6 +84,7 @@ async function configure(mount?: MemoryMount) {
     selected.value = mount?.libraryId;
     hint.value = mount?.usageHint ?? '';
     entityIdField.value = mount ? (mount.entityIdField || 'external_user_id') : 'userId';
+    defaultEntityId.value = mount?.defaultEntityId ?? '';
     access.value = mount?.accessMode ?? 'READ_WRITE';
     rules.value = [];
     ids.value = [];
@@ -115,9 +117,13 @@ async function save() {
         error.value = '字段名须以字母开头，只能包含字母、数字或下划线';
         return;
     }
+    if (defaultEntityId.value && (Array.from(defaultEntityId.value).length < 4 || Array.from(defaultEntityId.value).length > 64)) {
+        error.value = '默认实体 ID 须为 4 至 64 个字符';
+        return;
+    }
     busy.value = true;
     try {
-        await bindMemoryLibrary(props.agentId, selected.value, { accessMode: access.value, usageHint: hint.value, ruleIds: [...ids.value], entityIdField: entityIdField.value.trim() });
+        await bindMemoryLibrary(props.agentId, selected.value, { accessMode: access.value, usageHint: hint.value, ruleIds: [...ids.value], entityIdField: entityIdField.value.trim(), defaultEntityId: defaultEntityId.value });
         open.value = false;
         message.success('挂载已保存');
         await refresh();
@@ -175,6 +181,9 @@ onMounted(refresh);
           extra="这里填写字段名，不是具体的用户 ID。使用 userId 时直接读取请求中的 userId；自定义字段须在 memoryEntities 中传入。相同库和实体 ID 跨会话共享记忆。">
           <a-input v-model:value="entityIdField" :maxlength="64" placeholder="例如 userId、bzCustomId" />
           <router-link to="/docs#entity" target="_blank">查看字段填写与调用示例</router-link>
+        </a-form-item>
+        <a-form-item label="默认实体 ID（百炼兼容接口）" extra="仅当请求未指定该记忆库的实体 ID 时使用；多人应用建议按请求传入各自实体 ID。">
+          <a-input v-model:value="defaultEntityId" :maxlength="120" placeholder="可留空；留空时不读取或写入该库" />
         </a-form-item>
         <a-form-item label="使用说明"><a-textarea v-model:value="hint" :maxlength="512" :rows="2" placeholder="说明该库的抽取用途" /></a-form-item>
         <a-form-item label="启用规则（1–10 条）" required>

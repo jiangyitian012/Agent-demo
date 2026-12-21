@@ -25,7 +25,7 @@ async function load(nextPage = 1) {
     loading.value = true;
     error.value = '';
     try {
-        const response = await listMemorySubjects(props.libraryId, keyword.value.trim(), page.value, 20);
+        const response = await listMemorySubjects(props.libraryId, keyword.value, page.value, 20);
         rows.value = response.data.items;
         total.value = response.data.total;
     }
@@ -38,7 +38,7 @@ onMounted(function () { void load(); });
 </script>
 
 <template>
-  <a-alert type="info" show-icon class="subject-notice" message="同一记忆库中，相同实体 ID 跨会话共享长期记忆；不同实体 ID 的记忆彼此隔离。实体 ID 由接入方提供，可对应 userId 或其他稳定标识。" />
+  <a-alert type="info" show-icon class="subject-notice" message="同一记忆库中，相同实体 ID 跨会话共享长期记忆；实体 ID 区分大小写和首尾空格。实体 ID 由接入方提供，可对应 userId 或其他稳定标识。" />
   <a-space wrap class="subject-toolbar">
     <a-input v-model:value="keyword" allow-clear class="subject-search" placeholder="搜索实体 ID / userId" @press-enter="load()" />
     <a-button type="primary" :loading="loading" @click="load()">搜索</a-button>

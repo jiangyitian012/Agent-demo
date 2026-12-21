@@ -2,11 +2,16 @@ package com.aic4j.model;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +43,11 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
 
     public String chatWithKey(
             String model, String system, String message, String apiKey, int maxTokens) {
+        return chatMessagesWithKey(model, system, List.of(Map.of("role", "user", "content", message)), apiKey, maxTokens);
+    }
+
+    public String chatMessagesWithKey(
+            String model, String system, List<Map<String, String>> messages, String apiKey, int maxTokens) {
         String activeKey = apiKey == null || apiKey.isBlank() ? key : apiKey;
         if (activeKey == null || activeKey.isBlank())
             throw new IllegalStateException(code() + " 未配置 API Key，请在模型配置中填写");
@@ -46,12 +56,10 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
             payload.put("model", model);
             payload.put("stream", false);
             payload.put("max_tokens", maxTokens);
-            payload.put(
-                    "messages",
-                    List.of(
-                            Map.of("role", "system", "content", system),
-                            Map.of("role", "user", "content", message)));
+            List<Map<String, Object>> requestMessages = requestMessages(system, messages);
+            payload.put("messages", requestMessages);
             customize(payload);
+            customizeThinking(payload);
             String body = json.writeValueAsString(payload);
             HttpRequest request =
                     HttpRequest.newBuilder(URI.create(url))
@@ -67,7 +75,10 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
                         code() + " 返回 HTTP " + response.statusCode() + "，请检查模型、密钥、余额和权限");
             }
             JsonNode responseJson = json.readTree(response.body());
+            ModelCallContext.record(model, responseJson.path("usage"));
             JsonNode choice = responseJson.path("choices").path(0);
+            ModelCallContext.finish(choice.path("finish_reason").asText(""));
+            ModelCallContext.recordThought(choice.path("message").path("reasoning_content").asText(""));
             JsonNode content = choice.path("message").path("content");
             if (!content.isTextual() || content.asText().isBlank())
                 throw new IllegalStateException(code() + " 未返回文本");
@@ -92,6 +103,115 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
         }
     }
 
+    /** 逐条读取上游 SSE；网络错误不会将半截文本伪装为完整回复。 */
+    public String streamMessagesWithKey(
+            String model, String system, List<Map<String, String>> messages, String apiKey, int maxTokens) {
+        String activeKey = apiKey == null || apiKey.isBlank() ? key : apiKey;
+        if (activeKey == null || activeKey.isBlank()) throw new IllegalStateException(code() + " 未配置 API Key");
+        try {
+            Map<String, Object> payload = new LinkedHashMap<String, Object>();
+            payload.put("model", model); payload.put("stream", true); payload.put("max_tokens", maxTokens);
+            if (!"GLM".equals(code())) payload.put("stream_options", Map.of("include_usage", true));
+            List<Map<String, Object>> requestMessages = requestMessages(system, messages);
+            payload.put("messages", requestMessages); customize(payload); customizeThinking(payload);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(120))
+                    .header("Content-Type", "application/json").header("Authorization", "Bearer " + activeKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                response.body().close();
+                throw new IllegalStateException(code() + " 返回 HTTP " + response.statusCode());
+            }
+            StringBuilder result = new StringBuilder(); boolean ended = false;
+            try (InputStream body = response.body(); BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("data:")) continue;
+                    String data = line.substring(5).trim();
+                    if ("[DONE]".equals(data)) { ended = true; break; }
+                    if (data.isEmpty()) continue;
+                    JsonNode event = json.readTree(data);
+                    if (event.hasNonNull("error")) throw new IllegalStateException(code() + " 流式调用失败");
+                    ModelCallContext.record(model, event.path("usage"));
+                    JsonNode choice = event.path("choices").path(0);
+                    String finish = choice.path("finish_reason").asText("");
+                    if (!finish.isBlank() && !"null".equals(finish)) ModelCallContext.finish(finish);
+                    ModelCallContext.recordThought(choice.path("delta").path("reasoning_content").asText(""));
+                    JsonNode part = choice.path("delta").path("content");
+                    if (part.isTextual() && !part.asText().isEmpty()) {
+                        result.append(part.asText()); ModelCallContext.emit(part.asText());
+                    }
+                }
+            }
+            if (!ended || result.length() == 0) throw new IllegalStateException(code() + " 流式回复未完整结束");
+            return result.toString();
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt(); throw new IllegalStateException(code() + " 调用已中断", error);
+        } catch (IllegalArgumentException | IllegalStateException error) { throw error; }
+        catch (Exception error) {
+            LOGGER.warn("{} 流式调用失败，异常类型：{}", code(), error.getClass().getSimpleName());
+            throw new IllegalStateException(code() + " 流式调用失败，请检查网络与服务地址", error);
+        }
+    }
+
+    /** 非流式工具规划；最终回答仍由独立的真实流式请求生成。 */
+    public Map<String, Object> toolStepWithKey(String model, List<Map<String, Object>> messages,
+            List<Map<String, Object>> tools, String apiKey, int maxTokens) {
+        String activeKey = apiKey == null || apiKey.isBlank() ? key : apiKey;
+        if (activeKey == null || activeKey.isBlank()) throw new IllegalStateException(code() + " 未配置 API Key");
+        try {
+            Map<String, Object> payload = new LinkedHashMap<String, Object>();
+            payload.put("model", model); payload.put("stream", false); payload.put("max_tokens", maxTokens);
+            payload.put("messages", messages); payload.put("tools", tools); payload.put("tool_choice", "auto");
+            customize(payload);
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(120))
+                    .header("Content-Type", "application/json").header("Authorization", "Bearer " + activeKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300)
+                throw new IllegalStateException(code() + " 工具规划返回 HTTP " + response.statusCode());
+            JsonNode body = json.readTree(response.body());
+            ModelCallContext.record(model, body.path("usage"));
+            JsonNode message = body.path("choices").path(0).path("message");
+            if (!message.isObject()) throw new IllegalStateException(code() + " 未返回工具规划结果");
+            return json.convertValue(message, Map.class);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt(); throw new IllegalStateException("工具规划已中断", error);
+        } catch (IllegalArgumentException | IllegalStateException error) { throw error; }
+        catch (Exception error) { throw new IllegalStateException("工具规划调用失败，请检查模型和网络"); }
+    }
+
     /** 子类只添加厂商明确支持的请求字段。 */
     protected void customize(Map<String, Object> payload) {}
+
+    /** 图像仅随最终生成和证据校对发送，不参与结构化 NLU。 */
+    private List<Map<String, Object>> requestMessages(String system, List<Map<String, String>> messages) {
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        result.add(Map.of("role", "system", "content", system));
+        List<String> images = ModelCallContext.attachmentImages();
+        for (int index = 0; index < messages.size(); index++) {
+            Map<String, String> message = messages.get(index);
+            String role = message.get("role"); String content = message.get("content");
+            if (!List.of("user", "assistant").contains(role) || content == null)
+                throw new IllegalArgumentException("对话消息格式无效");
+            Object body = content;
+            if (!images.isEmpty() && index == messages.size() - 1 && "user".equals(role)) {
+                List<Map<String, Object>> parts = new ArrayList<Map<String, Object>>();
+                parts.add(Map.of("type", "text", "text", content));
+                for (String image : images) parts.add(Map.of("type", "image_url", "image_url", Map.of("url", image)));
+                body = parts;
+            }
+            result.add(Map.of("role", role, "content", body));
+        }
+        return result;
+    }
+
+    /** 最终回答的思考开关按厂商协议转换，不影响结构化 NLU。 */
+    private void customizeThinking(Map<String, Object> payload) {
+        Boolean enabled = ModelCallContext.thinkingOverride();
+        if (enabled == null) return;
+        if ("DEEPSEEK".equals(code())) payload.put("thinking", Map.of("type", enabled ? "enabled" : "disabled"));
+        else if ("BAILIAN".equals(code())) payload.put("enable_thinking", enabled);
+        else if (enabled) throw new IllegalArgumentException("当前模型暂不支持指定思考模式");
+    }
 }

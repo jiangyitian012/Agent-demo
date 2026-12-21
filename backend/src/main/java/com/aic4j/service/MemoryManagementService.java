@@ -41,6 +41,8 @@ public interface MemoryManagementService {
 
     Map<String, Object> tasks(long libraryId, int page);
 
+    Map<String, Object> task(long libraryId, long taskId);
+
     void retryTask(long libraryId, long taskId);
 
     List<Map<String, Object>> mounts(long agentId);

@@ -1,8 +1,7 @@
 package com.aic4j.controller.open;
 
-import com.aic4j.service.AccessKeyService;
+import com.aic4j.service.UserTokenService;
 import com.aic4j.service.MemoryExternalService;
-import com.aic4j.service.ExternalSubjectService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Map;
@@ -13,14 +12,11 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/open/v1/agents/{agentId}/memory-libraries/{libraryId}")
 public class OpenMemoryController {
-    private final AccessKeyService keys;
+    private final UserTokenService tokens;
     private final MemoryExternalService memory;
-    private final ExternalSubjectService subjects;
-
-    public OpenMemoryController(AccessKeyService keys, MemoryExternalService memory, ExternalSubjectService subjects) {
-        this.keys = keys;
+    public OpenMemoryController(UserTokenService tokens, MemoryExternalService memory) {
+        this.tokens = tokens;
         this.memory = memory;
-        this.subjects = subjects;
     }
 
     /** 通过开放接口向指定用户的长期记忆写入内容。 */
@@ -31,8 +27,8 @@ public class OpenMemoryController {
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        return memory.add(agentId, libraryId, key, scopedInput(scope, input), false);
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        return memory.add(agentId, libraryId, key, scopedInput(identity, input), false);
     }
 
     /** 通过模型从用户提供的文本中提取记忆。 */
@@ -44,8 +40,8 @@ public class OpenMemoryController {
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestHeader(value = "Idempotency-Key", required = false) String key,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        return memory.add(agentId, libraryId, key, scopedInput(scope, input), true);
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        return memory.add(agentId, libraryId, key, scopedInput(identity, input), true);
     }
 
     /** 按智能体和用户标识读取长期记忆。 */
@@ -55,8 +51,8 @@ public class OpenMemoryController {
             @PathVariable long libraryId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        return Map.of("items", memory.search(agentId, libraryId, scopedInput(scope, input)));
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        return Map.of("items", memory.search(agentId, libraryId, scopedInput(identity, input)));
     }
 
     /** 向长期记忆提交一条结构化事件。 */
@@ -67,8 +63,8 @@ public class OpenMemoryController {
             @PathVariable String eventId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        return memory.event(agentId, libraryId, eventId, scopedInput(scope, input), false);
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        return memory.event(agentId, libraryId, eventId, scopedInput(identity, input), false);
     }
 
     /** 查询对话触发的长期记忆抽取任务。 */
@@ -76,8 +72,8 @@ public class OpenMemoryController {
     public Map<String, Object> task(@PathVariable long agentId, @PathVariable long libraryId,
             @PathVariable long taskId, @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        return memory.task(agentId, libraryId, taskId, scopedInput(scope, input));
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        return memory.task(agentId, libraryId, taskId, scopedInput(identity, input));
     }
 
     /** 通过开放接口重试失败的记忆任务。 */
@@ -88,8 +84,8 @@ public class OpenMemoryController {
             @PathVariable String eventId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        return memory.event(agentId, libraryId, eventId, scopedInput(scope, input), true);
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        return memory.event(agentId, libraryId, eventId, scopedInput(identity, input), true);
     }
 
     /** 通过开放接口更新用户的长期记忆。 */
@@ -100,8 +96,8 @@ public class OpenMemoryController {
             @PathVariable long entryId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        memory.update(agentId, libraryId, entryId, scopedInput(scope, input));
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        memory.update(agentId, libraryId, entryId, scopedInput(identity, input));
     }
 
     /** 通过开放接口删除指定长期记忆。 */
@@ -112,8 +108,8 @@ public class OpenMemoryController {
             @PathVariable long entryId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        memory.delete(agentId, libraryId, entryId, scopedInput(scope, input));
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        memory.delete(agentId, libraryId, entryId, scopedInput(identity, input));
     }
 
     /** 通过开放接口删除用户在指定记忆库中的长期记忆。 */
@@ -123,16 +119,18 @@ public class OpenMemoryController {
             @PathVariable long libraryId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode input) {
-        long scope = keys.authenticate(auth, agentId);
-        return Map.of("deletedCount", memory.forget(agentId, libraryId, scopedInput(scope, input)));
+        UserTokenService.Identity identity = tokens.authenticate(auth, agentId);
+        return Map.of("deletedCount", memory.forget(agentId, libraryId, scopedInput(identity, input)));
     }
 
-    /** 同一接入方在对话和记忆接口中使用同一实体映射。 */
-    private JsonNode scopedInput(long scope, JsonNode input) {
-        if (input == null || !input.isObject() || !input.path("entityId").isTextual())
-            throw new IllegalArgumentException("请提供实体 ID");
+    /** 实体由已验证的令牌决定，拒绝请求中不一致的实体 ID。 */
+    private JsonNode scopedInput(UserTokenService.Identity identity, JsonNode input) {
+        if (input == null || !input.isObject()) throw new IllegalArgumentException("请求参数格式无效");
+        JsonNode requested = input.get("entityId");
+        if (requested != null && (!requested.isTextual() || !identity.externalId().equals(requested.asText())))
+            throw new SecurityException("请求实体与用户令牌不一致");
         ObjectNode copy = ((ObjectNode) input).deepCopy();
-        copy.put("entityId", subjects.scoped(scope, input.path("entityId").asText()));
+        copy.put("entityId", identity.subjectId());
         return copy;
     }
 }

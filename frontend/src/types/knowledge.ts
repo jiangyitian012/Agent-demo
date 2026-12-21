@@ -61,6 +61,7 @@ export interface KnowledgeDocument {
   chunkCount?: number
   contentHash?: string
   metadataJson?: string
+  tags?: string[]
   remark?: string
   createdAt?: string
   updatedAt?: string
@@ -83,6 +84,7 @@ export interface KnowledgeDocumentPayload {
   status?: string
   contentHash?: string
   metadataJson?: string
+  tags?: string[]
   remark?: string
 }
 

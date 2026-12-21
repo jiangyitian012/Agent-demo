@@ -20,6 +20,10 @@ public interface KnowledgeManagementService {
 
     Map<String, Object> saveDocument(Long id, JsonNode body);
 
+    Map<String, Object> previewRechunk(long documentId, JsonNode body);
+
+    Map<String, Object> createRechunkVersion(long documentId, JsonNode body);
+
     void deleteDocument(long id);
 
     Map<String, Object> preview(MultipartFile file, Map<String, String> params);

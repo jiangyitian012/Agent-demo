@@ -1,6 +1,7 @@
 <script>
 import { request, jsonRequest } from '../api'
 import VisualDebug from './VisualDebug.vue'
+import { hasPermission } from '../permissions'
 
 export default {
   components: { VisualDebug },
@@ -19,7 +20,7 @@ export default {
   },
   async mounted() {
     try {
-      const values = await Promise.all([request('/catalog/agents'), request('/models/providers')])
+      const values = await Promise.all([request('/catalog/agents'), hasPermission('tenant.models.read') ? request('/models/providers') : Promise.resolve([])])
       this.agents = values[0]; this.providers = values[1]
       if (this.agents.length) this.agentId = this.agents[0].id
     } catch (error) { this.error = error.message }

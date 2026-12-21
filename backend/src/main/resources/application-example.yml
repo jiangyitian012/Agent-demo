@@ -23,8 +23,28 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 app:
+  attachments:
+    # 默认禁止内网；确需授权时填写逗号分隔的主机:端口。
+    trusted-private-hosts: ${APP_ATTACHMENTS_TRUSTED_PRIVATE_HOSTS:}
+  plugins:
+    # 插件内网白名单与附件白名单相互独立。
+    trusted-private-hosts: ${APP_PLUGINS_TRUSTED_PRIVATE_HOSTS:}
+  knowledge:
+    min-vector-score: ${APP_KNOWLEDGE_MIN_VECTOR_SCORE:0.25}
+    min-rerank-score: ${APP_KNOWLEDGE_MIN_RERANK_SCORE:0.40}
+    rerank-relative-gap: ${APP_KNOWLEDGE_RERANK_RELATIVE_GAP:0.25}
+  memory:
+    min-semantic-score: ${APP_MEMORY_MIN_SEMANTIC_SCORE:0.30}
+    min-rerank-score: ${APP_MEMORY_MIN_RERANK_SCORE:0.50}
+    rerank-relative-gap: ${APP_MEMORY_RERANK_RELATIVE_GAP:0.22}
+  graph:
+    max-context-estimated-tokens: ${APP_GRAPH_MAX_CONTEXT_ESTIMATED_TOKENS:12000}
   security:
     master-key-file: ${AIC4J_MASTER_KEY_FILE:./data/master.key}
+    initial-admin-file: ${APP_SECURITY_INITIAL_ADMIN_FILE:./data/initial-admin.txt}
+    # 租户只能配置平台允许的模型和向量服务主机；修改后重启服务。
+    allowed-retrieval-hosts: ${APP_SECURITY_ALLOWED_RETRIEVAL_HOSTS:dashscope.aliyuncs.com:443,dashscope-intl.aliyuncs.com:443,dashscope-us.aliyuncs.com:443}
+    allowed-vector-hosts: ${APP_SECURITY_ALLOWED_VECTOR_HOSTS:127.0.0.1:19530,localhost:19530}
   redis:
     host: ${REDIS_HOST:127.0.0.1}
     port: ${REDIS_PORT:6380}

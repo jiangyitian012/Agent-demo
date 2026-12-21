@@ -18,6 +18,8 @@ public class KnowledgeDocumentMeta {
     public String sourceUri;
     public String language;
     public String status;
+    /** 当前文档的检索标签，JSON 数组；历史文档为空时不影响旧行为。 */
+    public String tagsJson;
 
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long currentVersionId;

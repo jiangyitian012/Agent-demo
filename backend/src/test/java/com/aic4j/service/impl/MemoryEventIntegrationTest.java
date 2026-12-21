@@ -30,6 +30,9 @@ import com.aic4j.service.MemoryAccessDeniedException;
 import com.aic4j.service.MemoryConflictException;
 import com.aic4j.service.MemoryExternalService;
 import com.aic4j.service.ModelService;
+import com.aic4j.security.TenantContext;
+import com.aic4j.security.ConsoleContext;
+import com.aic4j.security.ConsoleIdentity;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -86,6 +89,7 @@ class MemoryEventIntegrationTest {
 
     @BeforeEach
     void setup() {
+        TenantContext.set(1);
         reset(models);
         reset(retrieval);
         answers.failuresRemaining = 0;
@@ -118,9 +122,11 @@ class MemoryEventIntegrationTest {
 
     @AfterEach
     void cleanupCheckpoints() {
-        for (String[] item : sessions) graph.clearHistory(agentId, item[0], item[1]);
-        sessions.clear();
-        tasks.delete(new QueryWrapper<MemoryTask>().eq("library_id", libraryId));
+        try {
+            for (String[] item : sessions) graph.clearHistory(agentId, item[0], item[1]);
+            sessions.clear();
+            tasks.delete(new QueryWrapper<MemoryTask>().eq("library_id", libraryId));
+        } finally { TenantContext.clear(); ConsoleContext.clear(); }
     }
 
     @Test
@@ -211,12 +217,45 @@ class MemoryEventIntegrationTest {
     }
 
     @Test
+    void consoleConversationCannotWriteMemoryWithoutPermission() {
+        String sessionId = session("只读用户");
+        ConsoleContext.set(new ConsoleIdentity(-1, 1, 1, "readonly", "TENANT_MEMBER", false, "", ""));
+        Map<String, Object> result = graph.chat(agentId, "只读用户", sessionId, "我喜欢茉莉花茶", Map.of());
+        Map<?, ?> write = (Map<?, ?>) result.get("memoryWrite");
+        assertEquals("NO_PERMISSION", write.get("status"));
+        assertEquals(0L, tasks.selectCount(new QueryWrapper<MemoryTask>().eq("library_id", libraryId)));
+    }
+
+    @Test
     void unrelatedMemoryIsNotPassedIntoTheGraph() {
         ObjectNode input = json.createObjectNode(); input.put("entityId", "甲"); input.put("ruleId", ruleId);
         input.put("type", "FACT"); input.put("content", "我喜欢茉莉花茶");
         externalMemory.add(agentId, libraryId, "memory-relevance", input, false);
         assertTrue(memory.recall(agentId, "甲", Map.of(), "今天的天气如何").isEmpty());
         assertTrue(memory.recall(agentId, "甲", Map.of(), "我喜欢什么茶").toString().contains("茉莉花茶"));
+    }
+
+    @Test
+    void historicalProfileRequiresExplicitHistoryQuestionAndRemainsIsolated() {
+        ObjectNode rule = json.createObjectNode();
+        rule.put("name", "讲解偏好"); rule.put("type", "PROFILE"); rule.put("autoUpdate", true);
+        ObjectNode field = rule.putArray("fields").addObject();
+        field.put("code", "language"); field.put("name", "讲解语言"); field.put("cardinality", "SINGLE");
+        long profile = Long.parseLong(String.valueOf(memory.saveRule(libraryId, null, rule).get("ruleId")));
+        ObjectNode mount = json.createObjectNode(); mount.put("accessMode", "READ_WRITE");
+        mount.put("entityIdField", "userId"); mount.putArray("ruleIds").add(profile);
+        memory.saveMount(agentId, libraryId, mount);
+        ObjectNode value = json.createObjectNode(); value.put("entityId", "甲"); value.put("ruleId", profile);
+        value.put("type", "PROFILE"); value.put("fieldCode", "language"); value.put("content", "我喜欢中文讲解");
+        assertEquals(1, externalMemory.add(agentId, libraryId, "profile-first", value, false).get("createdCount"));
+        value.put("content", "我喜欢英文讲解");
+        assertEquals(1, externalMemory.add(agentId, libraryId, "profile-second", value, false).get("createdCount"));
+        String current = memory.recall(agentId, "甲", Map.of(), "我喜欢什么讲解语言").toString();
+        assertTrue(current.contains("英文"), "当前召回=" + current + "；条目=" + entries("甲")); assertFalse(current.contains("中文"));
+        String history = memory.recall(agentId, "甲", Map.of(), "我以前和现在喜欢什么讲解语言").toString();
+        assertTrue(history.contains("中文")); assertTrue(history.contains("英文"));
+        assertTrue(history.contains("已替代"));
+        assertTrue(memory.recall(agentId, "乙", Map.of(), "我以前喜欢什么讲解语言").isEmpty());
     }
 
     @Test
@@ -294,8 +333,41 @@ class MemoryEventIntegrationTest {
         ObjectNode vectorQuery = json.createObjectNode(); vectorQuery.put("knowledgeId", kb); vectorQuery.put("queryText", "Agent 新知识");
         vectorQuery.put("allowSqlFallback", true);
         Map<String, Object> result = knowledge.recall(vectorQuery);
-        assertEquals("MILVUS", result.get("recallMode")); assertEquals("FAILED", result.get("rerankStatus"));
+        assertEquals("HYBRID", result.get("recallMode")); assertEquals("FAILED", result.get("rerankStatus"));
         assertTrue(result.get("hits").toString().contains("新版本"));
+        doReturn(List.of(Map.of("index", 0, "score", 0.339))).when(retrieval)
+                .rerank(eq(456L), anyString(), anyList(), anyInt());
+        Map<String, Object> lowScore = knowledge.recall(vectorQuery);
+        assertEquals("NO_HIT", lowScore.get("resultStatus"));
+        assertTrue(((List<?>) lowScore.get("hits")).isEmpty());
+        doReturn(List.of(Map.of("index", 0, "score", 0.40))).when(retrieval)
+                .rerank(eq(456L), anyString(), anyList(), anyInt());
+        assertEquals("HIT", knowledge.recall(vectorQuery).get("resultStatus"));
+    }
+
+    @Test
+    void rechunkCreatesDraftWithoutReplacingPublishedVersion() throws Exception {
+        ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "安全分片测试");
+        long kb = ((Number) knowledge.save(null, kbBody).get("knowledgeId")).longValue();
+        Map<String, Object> uploaded = uploadText(kb, "rechunk-doc",
+                "## 第 60 页\n\n# 工具示例\n\n示例正文。\n\n## 第 82 页\n\n3.1 用户记忆\n\n3.1.3 记忆格式\n\n记忆包含事实与来源。");
+        long docId = ((Number) ((Map<?, ?>) uploaded.get("document")).get("documentId")).longValue();
+        long firstVersion = ((Number) ((Map<?, ?>) uploaded.get("version")).get("versionId")).longValue();
+        ObjectNode reason = json.createObjectNode(); reason.put("reason", "测试");
+        knowledge.versionAction(firstVersion, "PUBLISHED", reason);
+        ObjectNode params = json.createObjectNode(); params.put("chunkStrategy", "AUTO");
+        Map<String, Object> preview = knowledge.previewRechunk(docId, params);
+        params.put("previewHash", String.valueOf(preview.get("previewHash")));
+        Map<String, Object> created = knowledge.createRechunkVersion(docId, params);
+        Map<?, ?> next = (Map<?, ?>) created.get("version");
+        assertEquals("DRAFT", next.get("publishStatus"));
+        assertEquals("PUBLISHED", knowledgeVersions.selectById(firstVersion).publishStatus);
+        assertEquals(2L, ((Number) knowledge.versions(docId, 1, 20).get("total")).longValue());
+        params.put("previewHash", "invalid");
+        assertThrows(IllegalArgumentException.class, new org.junit.jupiter.api.function.Executable() {
+            public void execute() { knowledge.createRechunkVersion(docId, params); }
+        });
+        assertEquals(2L, ((Number) knowledge.versions(docId, 1, 20).get("total")).longValue());
     }
 
     private Map<String, Object> uploadText(long kb, String code, String text) throws Exception {
@@ -412,6 +484,37 @@ class MemoryEventIntegrationTest {
         Map<String, String> latestSlots = (Map<String, String>) latest.get("slots");
         assertEquals(1, latest.get("historySize"));
         assertEquals(Map.of("新值", "测试"), latestSlots);
+    }
+
+    @Test
+    void earlierConversationExcerptsAreEnabledPerAgentAndCanBeTurnedOff() {
+        ObjectNode options = json.createObjectNode();
+        options.put("historyTurns", 1); options.put("voiceMode", "TEXT"); options.put("voiceId", "stella");
+        options.put("historyArchiveEnabled", true);
+        assertEquals(true, agentOptions.save(agentId, options).get("historyArchiveEnabled"));
+        String session = session("摘录用户");
+        graph.chat(agentId, "摘录用户", session, "第一轮原话", Map.of());
+        graph.chat(agentId, "摘录用户", session, "第二轮原话", Map.of());
+        Map<String, Object> third = graph.chat(agentId, "摘录用户", session, "第三轮原话", Map.of());
+        assertEquals(2, ((Map<?, ?>) third.get("dst")).get("archiveCount"));
+        options.put("historyArchiveEnabled", false); agentOptions.save(agentId, options);
+        Map<String, Object> fourth = graph.chat(agentId, "摘录用户", session, "第四轮原话", Map.of());
+        assertEquals(0, ((Map<?, ?>) fourth.get("dst")).get("archiveCount"));
+    }
+
+    @Test
+    void oneMessageSharesSourceAcrossRulesAndTaskCanBeQueried() {
+        ObjectNode rule = json.createObjectNode(); rule.put("name", "第二条事实规则");
+        rule.put("type", "FACT"); rule.put("autoUpdate", true); rule.putArray("fields");
+        long second = Long.parseLong(String.valueOf(memory.saveRule(libraryId, null, rule).get("ruleId")));
+        ObjectNode mount = json.createObjectNode(); mount.put("accessMode", "READ_WRITE");
+        mount.put("entityIdField", "userId"); mount.putArray("ruleIds").add(ruleId).add(second);
+        memory.saveMount(agentId, libraryId, mount);
+        List<Map<String, Object>> created = memory.enqueue(agentId, "甲", "会话", "我喜欢茶", Map.of(), List.of());
+        assertEquals(2, created.size());
+        assertEquals(created.get(0).get("sourceId"), created.get(1).get("sourceId"));
+        long taskId = ((Number) created.get(0).get("taskId")).longValue();
+        assertEquals("PENDING", memory.task(libraryId, taskId).get("status"));
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.aic4j.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.LocalDateTime;
@@ -12,6 +14,8 @@ public class MemorySemanticConfig {
     public Long id;
 
     public Long embeddingModelId;
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long rerankModelId;
     public Boolean enabled;
     public LocalDateTime updatedAt;
 }

@@ -24,10 +24,15 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
     private final MemoryLibraryMapper libraries;
     private final MemoryEntryMapper entries;
     private final MemoryDetailMapper details;
+    private final RetrievalModelMapper retrievalModels;
     private final RetrievalModelService models;
     private final ObjectMapper json;
     @Value("${app.memory.min-semantic-score:0.30}")
     private double minSemanticScore = 0.30;
+    @Value("${app.memory.min-rerank-score:0.50}")
+    private double minRerankScore = 0.50;
+    @Value("${app.memory.rerank-relative-gap:0.22}")
+    private double rerankRelativeGap = 0.22;
 
     public MemorySemanticServiceImpl(
             MemorySemanticConfigMapper configs,
@@ -35,6 +40,7 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
             MemoryLibraryMapper libraries,
             MemoryEntryMapper entries,
             MemoryDetailMapper details,
+            RetrievalModelMapper retrievalModels,
             RetrievalModelService models,
             ObjectMapper json) {
         this.configs = configs;
@@ -42,6 +48,7 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
         this.libraries = libraries;
         this.entries = entries;
         this.details = details;
+        this.retrievalModels = retrievalModels;
         this.models = models;
         this.json = json;
     }
@@ -52,6 +59,8 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("enabled", config != null && Boolean.TRUE.equals(config.enabled));
         result.put("embeddingModelId", config == null ? null : config.embeddingModelId);
+        result.put("rerankModelId", config == null ? null : config.rerankModelId);
+        result.put("effectiveRerankModelId", config == null ? null : rerankModel(config));
         long indexed = 0;
         long eligible = 0;
         if (config != null) {
@@ -72,6 +81,12 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
 
     @Transactional
     public void saveConfig(long libraryId, Long modelId, boolean enabled) {
+        MemorySemanticConfig previous = configs.selectById(libraryId);
+        saveConfig(libraryId, modelId, previous == null ? null : previous.rerankModelId, enabled);
+    }
+
+    @Transactional
+    public void saveConfig(long libraryId, Long modelId, Long rerankId, boolean enabled) {
         requireLibrary(libraryId);
         if (!enabled) {
             removeLibrary(libraryId);
@@ -79,16 +94,19 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
         }
         if (modelId == null) throw new IllegalArgumentException("请选择向量模型");
         models.require(modelId, "EMBEDDING");
+        if (rerankId != null) models.require(rerankId, "RERANK");
         MemorySemanticConfig config = configs.selectById(libraryId);
         if (config == null) {
             config = new MemorySemanticConfig();
             config.id = libraryId;
             config.embeddingModelId = modelId;
+            config.rerankModelId = rerankId;
             config.enabled = true;
             config.updatedAt = LocalDateTime.now();
             configs.insert(config);
         } else {
             config.embeddingModelId = modelId;
+            config.rerankModelId = rerankId;
             config.enabled = true;
             config.updatedAt = LocalDateTime.now();
             configs.updateById(config);
@@ -113,6 +131,12 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
     /** 调试信息记录实际排序模式，不改变原来的召回与降级结果。 */
     public List<MemoryEntry> rankForDebug(
             long libraryId, String query, List<MemoryEntry> candidates, Map<String, Object> trace) {
+        return rankForDebug(libraryId, query, candidates, trace, Map.of());
+    }
+
+    public List<MemoryEntry> rankForDebug(
+            long libraryId, String query, List<MemoryEntry> candidates,
+            Map<String, Object> trace, Map<Long, String> fieldNames) {
         List<MemoryEntry> result = new ArrayList<MemoryEntry>(candidates);
         if (result.isEmpty() || query == null || query.isBlank()) {
             if (trace != null) {
@@ -148,18 +172,15 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
             trace.put("mode", scores.isEmpty() ? "LEXICAL" : scores.size() == result.size() ? "SEMANTIC" : "PARTIAL_SEMANTIC");
             trace.put("reason", reason);
             trace.put("embeddingModelId", config == null ? null : config.embeddingModelId);
-            trace.put("semanticScores", new LinkedHashMap<Long, Double>(scores));
+            // LangGraph4j 检查点只接受字符串形式的 Map 键。
+            Map<String, Double> serializableScores = new LinkedHashMap<String, Double>();
+            for (Map.Entry<Long, Double> score : scores.entrySet())
+                serializableScores.put(String.valueOf(score.getKey()), score.getValue());
+            trace.put("semanticScores", serializableScores);
         }
         final String normalized = query.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
-        boolean broad = normalized.matches("(?s).*(记得我|了解我|知道我|我的信息|我的记忆|记住了什么|记住.*什么).*");
-        double threshold = Math.max(-1.0, Math.min(1.0, minSemanticScore));
-        Iterator<MemoryEntry> iterator = result.iterator();
-        while (iterator.hasNext()) {
-            MemoryEntry item = iterator.next();
-            Double semantic = scores.get(item.id);
-            if (!broad && lexical(normalized, item.content) == 0 && (semantic == null || semantic < threshold)) iterator.remove();
-        }
-        if (trace != null) { trace.put("minSemanticScore", threshold); trace.put("matchedCount", result.size()); }
+        boolean broad = MemoryRelevance.broad(query);
+        // 先按向量粗排，限制送往重排序模型的候选数量。
         Collections.sort(
                 result,
                 new Comparator<MemoryEntry>() {
@@ -170,16 +191,82 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
                         if (semantic != 0) return semantic;
                         int lexical =
                                 Integer.compare(
-                                        lexical(normalized, second.content),
-                                        lexical(normalized, first.content));
+                                        lexical(normalized, second.content + " " + fieldNames.getOrDefault(second.id, "")),
+                                        lexical(normalized, first.content + " " + fieldNames.getOrDefault(first.id, "")));
                         return lexical != 0 ? lexical : Long.compare(second.id, first.id);
                     }
                 });
+        if (result.size() > 20) result = new ArrayList<MemoryEntry>(result.subList(0, 20));
+        final Map<Long, Double> rerankScores = new HashMap<Long, Double>();
+        Long rerankId = config == null || !Boolean.TRUE.equals(config.enabled) ? null : rerankModel(config);
+        String rerankStatus = rerankId == null ? "NOT_CONFIGURED" : "SUCCESS";
+        if (rerankId != null) {
+            try {
+                List<String> documents = new ArrayList<String>();
+                for (MemoryEntry item : result)
+                    documents.add(fieldNames.getOrDefault(item.id, "") + "\n" + item.content);
+                for (Map<String, Object> hit : models.rerank(rerankId, query, documents, documents.size())) {
+                    Object indexValue = hit.get("index"); Object scoreValue = hit.get("score");
+                    if (!(indexValue instanceof Number) || !(scoreValue instanceof Number))
+                        throw new IllegalStateException("重排序结果格式无效");
+                    int index = ((Number) indexValue).intValue();
+                    double value = ((Number) scoreValue).doubleValue();
+                    if (index < 0 || index >= result.size() || !Double.isFinite(value) || value < 0 || value > 1)
+                        throw new IllegalStateException("重排序结果无效");
+                    rerankScores.put(result.get(index).id, value);
+                }
+                if (rerankScores.size() != result.size()) throw new IllegalStateException("重排序结果不完整");
+            } catch (RuntimeException error) {
+                rerankScores.clear();
+                rerankStatus = "FAILED";
+                reason = reason.isEmpty() ? "记忆重排序不可用，使用向量或文本排序" : reason + "；记忆重排序不可用";
+            }
+        }
+        List<Double> shortlistedScores = new ArrayList<Double>();
+        for (MemoryEntry item : result) if (scores.containsKey(item.id)) shortlistedScores.add(scores.get(item.id));
+        double threshold = rerankScores.isEmpty()
+                ? MemoryRelevance.cutoff(shortlistedScores, minSemanticScore, 0.10)
+                : MemoryRelevance.cutoff(rerankScores.values(), minRerankScore, rerankRelativeGap);
+        Iterator<MemoryEntry> iterator = result.iterator();
+        while (iterator.hasNext() && !broad) {
+            MemoryEntry item = iterator.next();
+            Double reranked = rerankScores.get(item.id);
+            Double semantic = scores.get(item.id);
+            if (reranked != null ? reranked < threshold
+                    : semantic != null ? semantic < threshold
+                    : lexical(normalized, item.content + " " + fieldNames.getOrDefault(item.id, "")) == 0)
+                iterator.remove();
+        }
+        if (!rerankScores.isEmpty()) {
+            Collections.sort(result, new Comparator<MemoryEntry>() {
+                public int compare(MemoryEntry first, MemoryEntry second) {
+                    int order = Double.compare(rerankScores.get(second.id), rerankScores.get(first.id));
+                    return order != 0 ? order : Long.compare(second.id, first.id);
+                }
+            });
+        }
+        if (!broad && result.size() > 5) result = new ArrayList<MemoryEntry>(result.subList(0, 5));
+        if (trace != null) {
+            Map<String, Double> serializable = new LinkedHashMap<String, Double>();
+            for (Map.Entry<Long, Double> score : rerankScores.entrySet())
+                serializable.put(String.valueOf(score.getKey()), score.getValue());
+            trace.put("rerankStatus", rerankStatus); trace.put("rerankModelId", rerankId);
+            trace.put("rerankScores", serializable); trace.put("relevanceThreshold", threshold);
+            trace.put("minSemanticScore", minSemanticScore); trace.put("matchedCount", result.size());
+            trace.put("reason", reason);
+        }
         return result;
     }
 
+    /** 未指定时只在当前租户恰有一个重排序模型时自动选用。 */
+    private Long rerankModel(MemorySemanticConfig config) {
+        if (config.rerankModelId != null) return config.rerankModelId;
+        List<RetrievalModel> available = retrievalModels.selectList(new QueryWrapper<RetrievalModel>()
+                .select("id", "model_type").eq("model_type", "RERANK").orderByAsc("id").last("LIMIT 2"));
+        return available.size() == 1 ? available.get(0).id : null;
+    }
+
     /** 每次只处理少量条目，失败后保留原记忆并在下一轮重试。 */
-    @Scheduled(fixedDelay = 12000)
     public void indexMemories() {
         for (MemorySemanticConfig config :
                 configs.selectList(new QueryWrapper<MemorySemanticConfig>().eq("enabled", true))) {

@@ -29,6 +29,12 @@ const uploadStep = ref(0);
 const uploadFile = ref<File | null>(null);
 const uploadPreviewLoading = ref(false);
 const uploadSubmitting = ref(false);
+const rechunkOpen = ref(false);
+const rechunkLoading = ref(false);
+const rechunkDocument = ref<KnowledgeDocument | null>(null);
+const rechunkResult = ref<{ chunkCount: number; chunkSamples: KnowledgeChunk[]; previewHash: string } | null>(null);
+const rechunkSampleStart = ref(1);
+const rechunkForm = reactive({ chunkStrategy: 'AUTO', maxChunkLength: 500, overlapLength: 20, normalizeWhitespace: false, removeUrlAndEmail: false });
 let currentPreview: KnowledgeDocumentChunkPreviewResult | undefined;
 let previewSettings = '';
 function uploadSettings() {
@@ -54,6 +60,7 @@ const documentForm = reactive({
     language: 'zh-CN',
     status: '',
     remark: '',
+    tags: [] as string[],
 });
 const uploadForm = reactive({
     title: '',
@@ -131,11 +138,43 @@ const documentColumns: TableColumnsType = [
     { title: '文档', dataIndex: 'title', width: 240, fixed: 'left' },
     { title: '编码', dataIndex: 'documentCode', width: 180 },
     { title: '来源', dataIndex: 'sourceType', width: 120 },
+    { title: '检索标签', dataIndex: 'tags', width: 180 },
     { title: '状态', dataIndex: 'status', width: 110 },
     { title: '分片数', dataIndex: 'chunkCount', width: 100 },
     { title: '更新时间', dataIndex: 'updatedAt', width: 180 },
-    { title: '操作', key: 'operation', width: 210, fixed: 'right', align: 'right' },
+    { title: '操作', key: 'operation', width: 290, fixed: 'right', align: 'right' },
 ];
+
+/** 基于已有解析文本生成草稿，避免重新上传和覆盖当前版本。 */
+async function previewRechunk(record: KnowledgeDocument) {
+    if (!record.documentId) return;
+    rechunkDocument.value = record; rechunkOpen.value = true; rechunkResult.value = null; rechunkSampleStart.value = 1;
+    await refreshRechunk();
+}
+async function refreshRechunk() {
+    if (!rechunkDocument.value?.documentId) return;
+    rechunkLoading.value = true; rechunkResult.value = null;
+    try {
+        const result = await http.post<{ chunkCount: number; chunkSamples: KnowledgeChunk[]; previewHash: string }>(
+            '/knowledge/documents/' + rechunkDocument.value.documentId + '/rechunk/preview',
+            { ...rechunkForm, sampleStart: rechunkSampleStart.value });
+        rechunkResult.value = result.data;
+    } catch (error) { message.error(getRequestErrorMessage(error, '分片预览失败')); }
+    finally { rechunkLoading.value = false; }
+}
+async function createRechunk() {
+    if (!rechunkDocument.value?.documentId || !rechunkResult.value || rechunkLoading.value) return;
+    rechunkLoading.value = true;
+    try {
+        await http.post('/knowledge/documents/' + rechunkDocument.value.documentId + '/rechunk',
+            { ...rechunkForm, previewHash: rechunkResult.value.previewHash });
+        const record = rechunkDocument.value;
+        rechunkOpen.value = false;
+        message.success('已创建草稿版本，请检查后发布。');
+        await selectDocument(record);
+    } catch (error) { message.error(getRequestErrorMessage(error, '创建草稿失败')); }
+    finally { rechunkLoading.value = false; }
+}
 function resetDocumentForm() {
     Object.assign(documentForm, {
         documentCode: '',
@@ -145,6 +184,7 @@ function resetDocumentForm() {
         language: 'zh-CN',
         status: documentStatusOptions.value[0]?.value || '',
         remark: '',
+        tags: [],
     });
 }
 function resetUploadForm() {
@@ -506,6 +546,7 @@ function openEditDocument(record: KnowledgeDocument) {
         language: record.language || 'zh-CN',
         status: record.status || '',
         remark: record.remark || '',
+        tags: [...(record.tags || [])],
     });
     documentModalVisible.value = true;
 }
@@ -514,6 +555,10 @@ async function saveDocument() {
         return;
     if (!documentForm.title.trim()) {
         message.warning('请输入文档标题');
+        return;
+    }
+    if (documentForm.tags.length > 30 || documentForm.tags.some(function (tag) { return !tag.trim() || Array.from(tag).length > 100; })) {
+        message.warning('标签最多 30 个，每个标签须为 1 至 100 个字符');
         return;
     }
     if (!editingDocument.value && !documentForm.documentCode.trim()) {
@@ -531,6 +576,7 @@ async function saveDocument() {
             language: documentForm.language.trim() || undefined,
             status: documentForm.status || undefined,
             remark: documentForm.remark.trim() || undefined,
+            tags: documentForm.tags,
         };
         const res = editingDocument.value?.documentId
             ? await updateKnowledgeDocument(editingDocument.value.documentId, payload)
@@ -606,7 +652,7 @@ defineExpose({
       :data-source="documents"
       :loading="docLoading"
       :pagination="{ pageSize: 6, showSizeChanger: false }"
-      :scroll="{ x: 1180 }"
+      :scroll="{ x: 1260 }"
       @row="documentRow"
     >
       <template #emptyText>
@@ -622,6 +668,10 @@ defineExpose({
         <template v-else-if="column.dataIndex === 'sourceType'">
           {{ knowledgeStatusLabel(KNOWLEDGE_DICT.sourceType, record.sourceType) }}
         </template>
+        <template v-else-if="column.dataIndex === 'tags'">
+          <a-space v-if="record.tags?.length" wrap><a-tag v-for="tag in record.tags" :key="tag" color="blue">{{ tag }}</a-tag></a-space>
+          <span v-else>—</span>
+        </template>
         <template v-else-if="column.dataIndex === 'status'">
           <a-tag :color="knowledgeStatusColor(KNOWLEDGE_DICT.documentStatus, record.status)">
             {{ knowledgeStatusLabel(KNOWLEDGE_DICT.documentStatus, record.status) }}
@@ -635,6 +685,7 @@ defineExpose({
             <a-button size="small" @click="selectDocument(record)">
               版本
             </a-button>
+            <a-button v-if="allowed('ai:knowledge:api:update')" size="small" @click="previewRechunk(record)">重新分片</a-button>
             <a-button v-if="allowed('ai:knowledge:api:update')" size="small" @click="openEditDocument(record)">
               编辑
             </a-button>
@@ -645,6 +696,23 @@ defineExpose({
         </template>
       </template>
     </a-table>
+
+    <a-modal v-model:open="rechunkOpen" title="重新分片" ok-text="创建草稿版本" cancel-text="取消"
+      :confirm-loading="rechunkLoading" :ok-button-props="{ disabled: !rechunkResult || rechunkLoading }" @ok="createRechunk">
+      <a-alert type="info" show-icon message="使用已保存的解析文本生成新草稿。原文和当前生效版本保留；确认发布并完成索引后新版本才生效。" style="margin-bottom: 16px" />
+      <a-space wrap>
+        <span>分片长度</span><a-input-number v-model:value="rechunkForm.maxChunkLength" :min="100" :max="4000" @change="rechunkResult = null" />
+        <span>重叠长度</span><a-input-number v-model:value="rechunkForm.overlapLength" :min="0" :max="2000" @change="rechunkResult = null" />
+        <span>从第</span><a-input-number v-model:value="rechunkSampleStart" :min="1" :max="rechunkResult?.chunkCount || undefined" /><span>片查看</span>
+        <a-button :loading="rechunkLoading" @click="refreshRechunk">重新预览</a-button>
+      </a-space>
+      <p v-if="rechunkResult">预计 {{ rechunkResult.chunkCount }} 个分片，以下最多展示 50 个：</p>
+      <div v-if="rechunkResult" style="max-height: 360px; overflow: auto">
+        <article v-for="chunk in rechunkResult.chunkSamples" :key="chunk.chunkNo" class="chunk-preview-card">
+          <span>分片 {{ chunk.chunkNo }} · {{ describeChunkMetadata(chunk.metadataJson) }}</span><p>{{ chunk.chunkText }}</p>
+        </article>
+      </div>
+    </a-modal>
 
     <a-modal
       class="knowledge-upload-modal"
@@ -872,6 +940,9 @@ defineExpose({
         </div>
         <a-form-item label="来源地址">
           <a-input v-model:value="documentForm.sourceUri" placeholder="请输入文件地址、网页地址或来源说明" />
+        </a-form-item>
+        <a-form-item label="检索标签" extra="输入标签并按回车；第三方调用可按文档标签过滤。">
+          <a-select v-model:value="documentForm.tags" mode="tags" :max-tag-count="5" placeholder="例如：产品、技术文档" />
         </a-form-item>
         <div class="two-col">
           <a-form-item label="状态">

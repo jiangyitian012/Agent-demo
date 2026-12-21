@@ -4,6 +4,7 @@ import com.aic4j.entity.ModelConfig;
 import com.aic4j.mapper.ModelConfigMapper;
 import com.aic4j.model.ModelAdapter;
 import com.aic4j.security.SecretCipher;
+import com.aic4j.security.TenantContext;
 import com.aic4j.service.ModelService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import java.util.ArrayList;
@@ -31,9 +32,36 @@ public class ModelServiceImpl implements ModelService {
     public String chat(String provider, String model, String system, String message) {
         ModelAdapter adapter = requireAdapter(provider);
         ModelConfig config = configs.findByProviderAndModel(provider, model);
+        requireTenantKey(provider, config);
         if (config == null) return adapter.chat(model, system, message);
         return adapter.chatWithKey(
                 model, system, message, cipher.decrypt(config.keyCiphertext), Math.max(64, Math.min(8192, maxOutputTokens)));
+    }
+
+    public String chatMessages(String provider, String model, String system, List<Map<String, String>> messages) {
+        ModelAdapter adapter = requireAdapter(provider);
+        ModelConfig config = configs.findByProviderAndModel(provider, model);
+        requireTenantKey(provider, config);
+        String key = config == null ? null : cipher.decrypt(config.keyCiphertext);
+        return adapter.chatMessagesWithKey(
+                model, system, messages, key, Math.max(64, Math.min(8192, maxOutputTokens)));
+    }
+
+    public String streamMessages(String provider, String model, String system, List<Map<String, String>> messages) {
+        ModelAdapter adapter = requireAdapter(provider);
+        ModelConfig config = configs.findByProviderAndModel(provider, model);
+        requireTenantKey(provider, config);
+        String key = config == null ? null : cipher.decrypt(config.keyCiphertext);
+        return adapter.streamMessagesWithKey(model, system, messages, key, Math.max(64, Math.min(8192, maxOutputTokens)));
+    }
+
+    public Map<String, Object> toolStep(String provider, String model, List<Map<String, Object>> messages,
+            List<Map<String, Object>> tools) {
+        ModelAdapter adapter = requireAdapter(provider);
+        ModelConfig config = configs.findByProviderAndModel(provider, model);
+        requireTenantKey(provider, config);
+        String key = config == null ? null : cipher.decrypt(config.keyCiphertext);
+        return adapter.toolStepWithKey(model, messages, tools, key, Math.max(64, Math.min(8192, maxOutputTokens)));
     }
 
     public String test(String provider, String model, String apiKey) {
@@ -48,9 +76,16 @@ public class ModelServiceImpl implements ModelService {
                                     new QueryWrapper<ModelConfig>().eq("provider", adapter.code()))
                             > 0;
             result.add(
-                    Map.of("code", adapter.code(), "configured", adapter.configured() || stored));
+                    Map.of("code", adapter.code(), "configured", stored || "DEMO".equals(adapter.code())
+                            || (TenantContext.require() == 0 && adapter.configured())));
         }
         return result;
+    }
+
+    /** 租户只能使用自己配置的模型密钥，不能借用平台环境变量中的凭据。 */
+    private void requireTenantKey(String provider, ModelConfig config) {
+        if (TenantContext.require() != 0 && config == null && !"DEMO".equals(provider))
+            throw new IllegalArgumentException("请先为当前租户配置模型密钥");
     }
 
     private ModelAdapter requireAdapter(String provider) {

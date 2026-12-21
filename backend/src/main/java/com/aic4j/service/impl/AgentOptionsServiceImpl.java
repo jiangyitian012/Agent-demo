@@ -1,8 +1,10 @@
 package com.aic4j.service.impl;
 
 import com.aic4j.entity.AgentOptions;
+import com.aic4j.entity.AgentContextOptions;
 import com.aic4j.mapper.AgentMapper;
 import com.aic4j.mapper.AgentOptionsMapper;
+import com.aic4j.mapper.AgentContextOptionsMapper;
 import com.aic4j.service.AgentOptionsService;
 import com.aic4j.service.CatalogService;
 import com.aic4j.service.ToolModelService;
@@ -16,16 +18,19 @@ import org.springframework.transaction.annotation.Transactional;
 public class AgentOptionsServiceImpl implements AgentOptionsService {
     private final AgentMapper agents;
     private final AgentOptionsMapper options;
+    private final AgentContextOptionsMapper contextOptions;
     private final ToolModelService tools;
     private final CatalogService catalog;
 
     public AgentOptionsServiceImpl(
             AgentMapper agents,
             AgentOptionsMapper options,
+            AgentContextOptionsMapper contextOptions,
             ToolModelService tools,
             CatalogService catalog) {
         this.agents = agents;
         this.options = options;
+        this.contextOptions = contextOptions;
         this.tools = tools;
         this.catalog = catalog;
     }
@@ -33,6 +38,7 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
     public Map<String, Object> get(long id) {
         if (agents.selectById(id) == null) throw new IllegalArgumentException("智能体不存在");
         AgentOptions item = options.selectById(id);
+        AgentContextOptions context = contextOptions.selectById(id);
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put(
                 "historyTurns", item == null || item.historyTurns == null ? 6 : item.historyTurns);
@@ -40,6 +46,7 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
         result.put("asrConfigId", item == null ? null : item.asrConfigId);
         result.put("ttsConfigId", item == null ? null : item.ttsConfigId);
         result.put("voiceId", item == null ? "stella" : item.voiceId);
+        result.put("historyArchiveEnabled", context != null && Boolean.TRUE.equals(context.archiveEnabled));
         return result;
     }
 
@@ -73,6 +80,15 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
         item.voiceId = voice;
         if (create) options.insert(item);
         else options.updateById(item);
+        if (body.has("historyArchiveEnabled")) {
+            if (!body.path("historyArchiveEnabled").isBoolean())
+                throw new IllegalArgumentException("对话摘录开关无效");
+            AgentContextOptions context = contextOptions.selectById(id);
+            boolean createContext = context == null;
+            if (createContext) { context = new AgentContextOptions(); context.id = id; }
+            context.archiveEnabled = body.path("historyArchiveEnabled").asBoolean(false);
+            if (createContext) contextOptions.insert(context); else contextOptions.updateById(context);
+        }
         return get(id);
     }
 

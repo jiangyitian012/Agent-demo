@@ -88,8 +88,8 @@ async function change(row: MemoryEntry, confirm: boolean) {
     }
 }
 async function forgetSubject() {
-    const entityId = filter.externalUserId.trim();
-    if (!entityId || forgetting.value)
+    const entityId = filter.externalUserId;
+    if (!entityId.trim() || forgetting.value)
         return;
     forgetting.value = true;
     error.value = '';

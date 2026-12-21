@@ -2,10 +2,10 @@ import { http } from './request';
 
 /** 配置当前记忆库的可选语义索引。 */
 export function getMemorySemantic(id: string) {
-    return http.get<{ enabled: boolean; embeddingModelId: number | null; eligibleCount: number; indexedCount: number }>(`/memory-libraries/${encodeURIComponent(id)}/semantic`);
+    return http.get<{ enabled: boolean; embeddingModelId: number | null; rerankModelId: number | null; effectiveRerankModelId: number | null; eligibleCount: number; indexedCount: number }>(`/memory-libraries/${encodeURIComponent(id)}/semantic`);
 }
-export function saveMemorySemantic(id: string, enabled: boolean, embeddingModelId: number | null) {
-    return http.put(`/memory-libraries/${encodeURIComponent(id)}/semantic`, { enabled, embeddingModelId });
+export function saveMemorySemantic(id: string, enabled: boolean, embeddingModelId: number | null, rerankModelId: number | null) {
+    return http.put(`/memory-libraries/${encodeURIComponent(id)}/semantic`, { enabled, embeddingModelId, rerankModelId: rerankModelId ?? null });
 }
 /** 按实体 ID 列出当前库内已有长期记忆的对象。 */
 export function listMemorySubjects(id: string, userId: string, page: number, pageSize: number) {
@@ -81,6 +81,7 @@ export interface MemoryMount {
     usageHint: string;
     ruleIds: string[];
     entityIdField: string;
+    defaultEntityId: string;
 }
 export interface MemoryEntry {
     entryId: string;

@@ -10,10 +10,18 @@ public interface MemorySemanticService {
 
     void saveConfig(long libraryId, Long embeddingModelId, boolean enabled);
 
+    /** 显式配置记忆重排序模型；空值表示自动选择唯一可用模型。 */
+    void saveConfig(long libraryId, Long embeddingModelId, Long rerankModelId, boolean enabled);
+
     List<MemoryEntry> rank(long libraryId, String query, List<MemoryEntry> candidates);
 
     List<MemoryEntry> rankForDebug(
             long libraryId, String query, List<MemoryEntry> candidates, Map<String, Object> trace);
+
+    /** 可附带画像字段名称参与文本匹配，向量仍对应原始记忆内容。 */
+    List<MemoryEntry> rankForDebug(
+            long libraryId, String query, List<MemoryEntry> candidates,
+            Map<String, Object> trace, Map<Long, String> fieldNames);
 
     void remove(long entryId);
 

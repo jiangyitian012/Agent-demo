@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class CatalogServiceImpl implements CatalogService {
     private final AgentMapper agents;
     private final AgentOptionsMapper agentOptions;
+    private final AgentContextOptionsMapper agentContextOptions;
     private final PromptMapper prompts;
     private final KnowledgeMapper knowledge;
     private final DocumentMapper documents;
@@ -29,10 +30,12 @@ public class CatalogServiceImpl implements CatalogService {
     private final MemoryManagementService memoryService;
     private final MemoryMountMapper mounts;
     private final AccessKeyMapper accessKeys;
+    private final AgentPluginMapper agentPlugins;
 
     public CatalogServiceImpl(
             AgentMapper agents,
             AgentOptionsMapper agentOptions,
+            AgentContextOptionsMapper agentContextOptions,
             PromptMapper prompts,
             KnowledgeMapper knowledge,
             DocumentMapper documents,
@@ -42,9 +45,11 @@ public class CatalogServiceImpl implements CatalogService {
             KnowledgeManagementService knowledgeService,
             MemoryManagementService memoryService,
             MemoryMountMapper mounts,
-            AccessKeyMapper accessKeys) {
+            AccessKeyMapper accessKeys,
+            AgentPluginMapper agentPlugins) {
         this.agents = agents;
         this.agentOptions = agentOptions;
+        this.agentContextOptions = agentContextOptions;
         this.prompts = prompts;
         this.knowledge = knowledge;
         this.documents = documents;
@@ -55,6 +60,7 @@ public class CatalogServiceImpl implements CatalogService {
         this.memoryService = memoryService;
         this.mounts = mounts;
         this.accessKeys = accessKeys;
+        this.agentPlugins = agentPlugins;
     }
 
     public List<?> list(String type, Long parentId) {
@@ -124,7 +130,7 @@ public class CatalogServiceImpl implements CatalogService {
         }
         if ("memory-entries".equals(type)) {
             MemoryEntry item = json.convertValue(input, MemoryEntry.class);
-            require(item.userKey, "用户标识");
+            MemoryEntityId.require(item.userKey);
             require(item.content, "记忆内容");
             if (item.libraryId == null || libraries.selectById(item.libraryId) == null)
                 throw new IllegalArgumentException("记忆库不存在");
@@ -137,8 +143,10 @@ public class CatalogServiceImpl implements CatalogService {
     @Transactional
     public void delete(String type, Long id) {
         if ("agents".equals(type)) {
+            agentPlugins.delete(new QueryWrapper<AgentPlugin>().eq("agent_id", id));
             mounts.delete(new QueryWrapper<MemoryMount>().eq("agent_id", id));
             agentOptions.deleteById(id);
+            agentContextOptions.deleteById(id);
             accessKeys.update(
                     null, new UpdateWrapper<AccessKey>().eq("agent_id", id).set("enabled", false));
             agents.deleteById(id);

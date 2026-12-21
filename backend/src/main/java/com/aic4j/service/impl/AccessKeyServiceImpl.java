@@ -5,6 +5,9 @@ import com.aic4j.entity.AccessKeyScope;
 import com.aic4j.mapper.AccessKeyMapper;
 import com.aic4j.mapper.AccessKeyScopeMapper;
 import com.aic4j.mapper.AgentMapper;
+import com.aic4j.mapper.TenantMapper;
+import com.aic4j.entity.Tenant;
+import com.aic4j.security.TenantContext;
 import com.aic4j.service.AccessKeyService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import java.nio.charset.StandardCharsets;
@@ -21,12 +24,14 @@ public class AccessKeyServiceImpl implements AccessKeyService {
     private final AccessKeyMapper keys;
     private final AgentMapper agents;
     private final AccessKeyScopeMapper scopes;
+    private final TenantMapper tenants;
     private final SecureRandom random = new SecureRandom();
 
-    public AccessKeyServiceImpl(AccessKeyMapper keys, AgentMapper agents, AccessKeyScopeMapper scopes) {
+    public AccessKeyServiceImpl(AccessKeyMapper keys, AgentMapper agents, AccessKeyScopeMapper scopes, TenantMapper tenants) {
         this.keys = keys;
         this.agents = agents;
         this.scopes = scopes;
+        this.tenants = tenants;
     }
 
     public List<Map<String, Object>> list() {
@@ -57,6 +62,7 @@ public class AccessKeyServiceImpl implements AccessKeyService {
         String token = "aic4j_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         AccessKey item = new AccessKey();
         item.name = name.trim();
+        item.tenantId = TenantContext.require();
         item.agentId = agentId;
         item.tokenHash = hash(token);
         item.prefix = token.substring(0, 14);
@@ -79,19 +85,26 @@ public class AccessKeyServiceImpl implements AccessKeyService {
     }
 
     public long authenticate(String authorization, long agentId) {
+        return authenticateCredential(authorization, agentId).scopeId();
+    }
+
+    public Credential authenticateCredential(String authorization, long agentId) {
         if (authorization == null || !authorization.startsWith("Bearer "))
             throw new SecurityException("接入凭据无效");
         String token = authorization.substring(7);
         if (!token.startsWith("aic4j_") || token.length() > 200)
             throw new SecurityException("接入凭据无效");
-        AccessKey item =
-                keys.selectOne(
-                        new QueryWrapper<AccessKey>()
-                                .eq("token_hash", hash(token))
-                                .eq("enabled", true));
+        AccessKey item = keys.selectForAuthentication(hash(token));
         if (item == null || !Objects.equals(item.agentId, agentId))
             throw new SecurityException("接入凭据无效或无权调用此智能体");
-        return scopeOf(item.id);
+        if (item.tenantId == null || item.tenantId < 0) throw new SecurityException("接入凭据归属无效");
+        if (item.tenantId != 0) {
+            Tenant tenant = tenants.selectById(item.tenantId);
+            if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw new SecurityException("接入租户不可用");
+        }
+        TenantContext.set(item.tenantId);
+        if (agents.selectById(agentId) == null) throw new SecurityException("接入凭据无权调用此智能体");
+        return new Credential(item.id, item.tenantId, scopeOf(item.id), item.tokenHash);
     }
 
     /** 原位轮换令牌，保留接入方身份和历史实体映射。 */

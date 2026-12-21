@@ -1,2 +1,3 @@
-/** 本机独立控制台可操作自己的资源。 */
-export function useProductAccess() { return function (_permission: string) { return true } }
+import { useUserStore } from '../store/user'
+/** 按当前角色展示菜单；服务端执行最终鉴权。 */
+export function useProductAccess() { return function (permission: string) { return useUserStore().hasPermission(permission) } }

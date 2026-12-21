@@ -62,4 +62,33 @@ class KnowledgeChunkerTest {
             assertNotNull(expected.getMessage());
         }
     }
+
+    @Test
+    void pdfPagesDropContentsAndKeepSectionWithItsText() {
+        String text =
+                "## 第 2 页\n\n目录\n\n1.1 引言 1\n\n1.2 记忆 2\n\n1.3 检索 3\n\n"
+                        + "## 第 60 页\n\n# 工具使用规范\n\n这是一段示例。\n\n"
+                        + "## 第 82 页\n\n3.1 用户记忆系统\n\n"
+                        + "3.1.3 用户记忆的四种存储格式\n\n记忆可以保留事实及来源。\n\n"
+                        + "## 第 83 页\n\n3.1 用户记忆系统\n\n下一页继续介绍用户记忆。";
+        List<KnowledgeChunkDraft> chunks = KnowledgeChunker.split(text, Map.of());
+        boolean foundSection = false;
+        boolean continuedSection = false;
+        for (KnowledgeChunkDraft item : chunks) {
+            assertFalse(item.text().contains("1.1 引言 1"));
+            if (item.text().contains("记忆可以保留事实及来源")) {
+                foundSection = true;
+                assertTrue(item.headingPath().contains("第 82 页"));
+                assertTrue(item.headingPath().contains("3.1.3 用户记忆的四种存储格式"));
+                assertFalse(item.headingPath().contains("工具使用规范"));
+            }
+            if (item.text().contains("下一页继续介绍用户记忆")) {
+                continuedSection = true;
+                assertTrue(item.headingPath().contains("第 83 页"));
+                assertTrue(item.headingPath().contains("3.1.3 用户记忆的四种存储格式"));
+            }
+        }
+        assertTrue(foundSection);
+        assertTrue(continuedSection);
+    }
 }

@@ -44,8 +44,9 @@ const semanticOpen = ref(false);
 const semanticLoading = ref(false);
 const semanticSaving = ref(false);
 const semanticError = ref('');
-const semanticForm = reactive<{ enabled: boolean; embeddingModelId: number | null; eligibleCount: number; indexedCount: number }>({ enabled: false, embeddingModelId: null, eligibleCount: 0, indexedCount: 0 });
+const semanticForm = reactive<{ enabled: boolean; embeddingModelId: number | null; rerankModelId: number | null; effectiveRerankModelId: number | null; eligibleCount: number; indexedCount: number }>({ enabled: false, embeddingModelId: null, rerankModelId: null, effectiveRerankModelId: null, eligibleCount: 0, indexedCount: 0 });
 const semanticModels = ref<{ label: string; value: number }[]>([]);
+const rerankModels = ref<{ label: string; value: number }[]>([]);
 const libraryModal = ref(false);
 const editingLibrary = ref<MemoryLibrary | null>(null);
 const libraryForm = reactive({ name: '', description: '' });
@@ -128,6 +129,7 @@ async function openSemantic() {
         const [config, models] = await Promise.all([getMemorySemantic(selected.value.libraryId), http.get<any[]>('/retrieval-models')]);
         Object.assign(semanticForm, config.data);
         semanticModels.value = models.data.filter(function (item) { return item.modelType === 'EMBEDDING'; }).map(function (item) { return { label: item.name + ' · ' + item.dimension + ' 维', value: item.id }; });
+        rerankModels.value = models.data.filter(function (item) { return item.modelType === 'RERANK'; }).map(function (item) { return { label: item.name, value: item.id }; });
     } catch (error) { semanticError.value = getRequestErrorMessage(error, '语义配置读取失败'); }
     finally { semanticLoading.value = false; }
 }
@@ -136,7 +138,7 @@ async function persistSemantic() {
     if (semanticForm.enabled && !semanticForm.embeddingModelId) { semanticError.value = '请选择向量模型'; return; }
     semanticSaving.value = true; semanticError.value = '';
     try {
-        await saveMemorySemantic(selected.value.libraryId, semanticForm.enabled, semanticForm.embeddingModelId);
+        await saveMemorySemantic(selected.value.libraryId, semanticForm.enabled, semanticForm.embeddingModelId, semanticForm.rerankModelId);
         semanticOpen.value = false; message.success('语义检索配置已保存');
     } catch (error) { semanticError.value = getRequestErrorMessage(error, '语义配置保存失败'); }
     finally { semanticSaving.value = false; }
@@ -317,6 +319,7 @@ onMounted(function () { void loadPage(); });
           <a-form layout="vertical">
             <a-form-item label="启用语义检索"><a-switch v-model:checked="semanticForm.enabled" /></a-form-item>
             <a-form-item v-if="semanticForm.enabled" label="向量模型" required><a-select v-model:value="semanticForm.embeddingModelId" :options="semanticModels" placeholder="请先在模型配置中添加" /></a-form-item>
+            <a-form-item v-if="semanticForm.enabled" label="记忆重排序模型"><a-select v-model:value="semanticForm.rerankModelId" :options="rerankModels" allow-clear placeholder="自动选择唯一可用的重排序模型" /><p>未指定时，如果当前租户恰有一个重排序模型则自动使用；模型不可用时降级为向量或文本排序。</p></a-form-item>
           </a-form>
           <p v-if="semanticForm.enabled">已索引 {{ semanticForm.indexedCount }} / {{ semanticForm.eligibleCount }} 条有效记忆；索引尚未就绪时使用文本匹配。</p>
         </a-spin>

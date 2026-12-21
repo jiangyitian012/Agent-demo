@@ -1,5 +1,7 @@
 """验证资源管理、条件分支、会话恢复和记忆隔离。需要先启动前后端依赖。"""
 import json
+import getpass
+import http.cookiejar
 import sys
 import urllib.error
 import urllib.parse
@@ -10,14 +12,20 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:28092"
 created = []
 threads = []
 model_configs = []
+csrf = ""
+client = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
 
-def api(method, path, data=None):
+def api(method, path, data=None, headers=None):
     body = None if data is None else json.dumps(data, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(BASE + "/api" + path, data=body, method=method)
     if body is not None:
         req.add_header("Content-Type", "application/json; charset=utf-8")
-    with urllib.request.urlopen(req, timeout=25) as response:
+    if csrf and method not in ("GET", "HEAD", "OPTIONS"):
+        req.add_header("X-AIC4J-CSRF", csrf)
+    for key, value in (headers or {}).items():
+        req.add_header(key, value)
+    with client.open(req, timeout=25) as response:
         text = response.read().decode("utf-8")
         return json.loads(text) if text else None
 
@@ -36,6 +44,17 @@ def chat(agent, user, session, message):
 
 
 def main():
+    global csrf
+    tenant = input("租户编码（平台账号留空）: ").strip()
+    username = input("管理账号: ").strip()
+    password = getpass.getpass("密码: ")
+    identity = api("POST", "/auth/login", {"tenantCode": tenant, "username": username, "password": password},
+                   {"X-AIC4J-Request": "1"})
+    password = None
+    if identity["mustChangePassword"]:
+        raise RuntimeError("请先在控制台修改初始密码后再运行验证")
+    csrf = identity["csrfToken"]
+    print("测试会在当前工作区创建并清理带随机标识的临时数据：" + identity["workspaceName"])
     marker = uuid.uuid4().hex
     fake_key = "test-only-" + marker
     model_config = api("POST", "/model-configs", {"name": "smoke-" + marker, "provider": "DEEPSEEK",

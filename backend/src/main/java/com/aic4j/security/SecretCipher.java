@@ -67,7 +67,8 @@ public class SecretCipher {
     }
 
     /** 新建主密钥时限制文件权限，现有文件由部署方维护权限。 */
-    private void restrictAccess(Path path) throws IOException {
+    /** 在写入敏感初始凭据前限制文件访问，仅允许文件所有者和系统账号。 */
+    public static void restrictAccess(Path path) throws IOException {
         PosixFileAttributeView posix =
                 Files.getFileAttributeView(path, PosixFileAttributeView.class);
         if (posix != null) {
@@ -96,10 +97,12 @@ public class SecretCipher {
                 // 非 Windows 文件系统可能没有 SYSTEM 账户。
             }
             acl.setAcl(entries);
+            return;
         }
+        throw new IOException("无法限制敏感文件的访问权限");
     }
 
-    private AclEntry fullControl(UserPrincipal principal) {
+    private static AclEntry fullControl(UserPrincipal principal) {
         return AclEntry.newBuilder()
                 .setType(AclEntryType.ALLOW)
                 .setPrincipal(principal)

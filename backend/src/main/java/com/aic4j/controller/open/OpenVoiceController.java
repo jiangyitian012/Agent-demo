@@ -1,6 +1,6 @@
 package com.aic4j.controller.open;
 
-import com.aic4j.service.AccessKeyService;
+import com.aic4j.service.UserTokenService;
 import com.aic4j.service.AgentOptionsService;
 import com.aic4j.service.ToolModelService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -15,13 +15,13 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/open/v1/agents/{agentId}/voice")
 public class OpenVoiceController {
-    private final AccessKeyService keys;
+    private final UserTokenService tokens;
     private final AgentOptionsService options;
     private final ToolModelService tools;
 
     public OpenVoiceController(
-            AccessKeyService keys, AgentOptionsService options, ToolModelService tools) {
-        this.keys = keys;
+            UserTokenService tokens, AgentOptionsService options, ToolModelService tools) {
+        this.tokens = tokens;
         this.options = options;
         this.tools = tools;
     }
@@ -32,7 +32,7 @@ public class OpenVoiceController {
             @PathVariable long agentId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestPart("file") MultipartFile file) {
-        keys.authenticate(auth, agentId);
+        tokens.authenticate(auth, agentId);
         Map<String, Object> config = enabled(agentId);
         try {
             return tools.asr(
@@ -50,7 +50,7 @@ public class OpenVoiceController {
             @PathVariable long agentId,
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody JsonNode body) {
-        keys.authenticate(auth, agentId);
+        tokens.authenticate(auth, agentId);
         Map<String, Object> config = enabled(agentId);
         byte[] result =
                 tools.tts(

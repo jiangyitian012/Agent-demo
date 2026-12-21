@@ -1,4 +1,5 @@
 <script>
+import { secureOptions } from '../api'
 /** 浏览器录制单声道 PCM WAV，通过识别、对话、合成完成语音调试。 */
 export default {
   props: { agentId: { type: Number, required: true }, userId: { type: String, required: true }, sessionId: { type: String, required: true }, settings: { type: Object, required: true }, entitiesText: { type: String, default: '{}' } },
@@ -47,14 +48,14 @@ export default {
         const memoryEntities = JSON.parse(this.entitiesText || '{}')
         if (!memoryEntities || Array.isArray(memoryEntities) || typeof memoryEntities !== 'object') throw new Error('记忆实体字段须为 JSON 对象')
         const result = await this.jsonFetch('/api/graph/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: this.aborter.signal,
-          body: JSON.stringify({ agentId: this.agentId, userId: this.userId.trim(), sessionId: this.sessionId, message: asr.text, memoryEntities }) })
+          body: JSON.stringify({ agentId: this.agentId, userId: this.userId, sessionId: this.sessionId, message: asr.text, memoryEntities }) })
         if (run !== this.runId) return
         if (result.retrieval && result.retrieval.knowledgeReason) this.notice = result.retrieval.knowledgeReason
         if (result.memoryWrite && result.memoryWrite.status === 'FAILED') this.notice += ' 长期记忆任务创建失败。'
         if (result.memoryWrite && result.memoryWrite.status === 'QUEUED') this.notice += ' 长期记忆正在异步抽取。'
         this.items.push({ role: '智能体', text: result.response }); this.message = '正在合成语音…'
-        const response = await fetch('/api/voice/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: this.aborter.signal,
-          body: JSON.stringify({ configId: this.settings.ttsConfigId, voiceId: this.settings.voiceId, text: result.response }) })
+        const response = await fetch('/api/voice/tts', secureOptions({ method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: this.aborter.signal,
+          body: JSON.stringify({ configId: this.settings.ttsConfigId, voiceId: this.settings.voiceId, text: result.response }) }))
         if (!response.ok) { let detail = ''; try { detail = (await response.json()).message } catch (ignored) {} throw new Error(detail || '语音合成失败') }
         if (this.audioUrl) URL.revokeObjectURL(this.audioUrl)
         const audio = await response.blob(); if (run !== this.runId) return
@@ -65,7 +66,7 @@ export default {
       finally { if (run === this.runId) { this.aborter = null; this.state = 'idle' } }
     },
     async jsonFetch(url, options) {
-      const response = await fetch(url, options); let result = {}
+      const response = await fetch(url, secureOptions(options)); let result = {}
       try { result = await response.json() } catch (ignored) {}
       if (!response.ok) throw new Error(result.message || '请求失败（' + response.status + '）')
       return result

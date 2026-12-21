@@ -74,7 +74,7 @@ export default {
         const memoryEntities = JSON.parse(this.entitiesText || '{}')
         if (!memoryEntities || Array.isArray(memoryEntities) || typeof memoryEntities !== 'object') throw new Error('自定义实体字段必须是 JSON 对象')
         this.run = await request('/graph/debug', jsonRequest('POST', {
-          agentId: this.agentId, userId: this.userId.trim(), message: this.question.trim(), memoryEntities
+          agentId: this.agentId, userId: this.userId, message: this.question.trim(), memoryEntities
         }))
         sessionStorage.setItem('aic4j-debug-run', this.run.runId)
         this.selected = this.run.nextNode
@@ -172,6 +172,7 @@ export default {
           <template v-if="context.knowledge && context.knowledge.vector">
             <p>实际模式：{{ context.knowledge.actualMode }}<span v-if="context.knowledge.degradeReason"> · {{ context.knowledge.degradeReason }}</span></p>
             <p>向量召回：{{ resultStatus(context.knowledge.vector.status) }} · 模型 ID {{ context.knowledge.vector.modelId || '未配置' }} · 维度 {{ context.knowledge.vector.dimension || '—' }} · 候选上限 {{ context.knowledge.vector.limit }}</p>
+            <p v-if="context.knowledge.text">文本召回：{{ resultStatus(context.knowledge.text.status) }} · 候选 {{ context.knowledge.text.matchedCount || 0 }} 条；两路结果按排名融合。</p>
             <p v-if="context.knowledge.vector.embeddingLatencyMs !== undefined">问题向量化 {{ context.knowledge.vector.embeddingLatencyMs }} ms<span v-if="context.knowledge.vector.searchLatencyMs !== undefined"> · 向量库查询 {{ context.knowledge.vector.searchLatencyMs }} ms</span></p>
             <p v-if="context.knowledge.vector.reason">{{ context.knowledge.vector.reason }}</p>
             <div v-for="hit in context.knowledge.vector.candidates || []" :key="'v' + hit.chunkId" class="hit"><b>{{ hit.title }} · 分片 {{ hit.chunkId }}</b><span>向量分数 {{ hit.score }}</span><p>{{ hit.quoteText }}</p></div>
@@ -181,7 +182,7 @@ export default {
             <template v-if="context.knowledge.textFallback.status === 'SUCCESS'"><p>文本降级：匹配 {{ context.knowledge.textFallback.matchedCount }} 条</p><div v-for="hit in context.knowledge.textFallback.candidates || []" :key="'t' + hit.chunkId" class="hit"><b>{{ hit.title }} · 分片 {{ hit.chunkId }}</b><span>文本分数 {{ hit.score }}</span><p>{{ hit.quoteText }}</p></div></template>
           </template><p v-else>{{ context.knowledge ? context.knowledge.reason : '本次未配置知识库。' }}</p>
           <h3>长期记忆读取</h3><p v-if="context.memory.status === 'FAILED'">{{ context.memory.reason }}</p><p v-else-if="!context.memory.libraries.length">智能体没有可读取的记忆挂载。</p><p>最终传入生成节点的记忆：{{ pretty(context.memory.memories) }}</p>
-          <div v-for="lib in context.memory.libraries" :key="lib.libraryId" class="memory-detail"><b>记忆库 {{ lib.libraryId }} · {{ resultStatus(lib.status) }}</b><p>实体来源字段：{{ lib.entityIdField }} · 实际实体 ID：{{ lib.entityId || '缺失' }} · 权限：{{ lib.accessMode || '默认' }}</p><p v-if="lib.status === 'READ'">读取 {{ lib.found }} 条；状态或有效期过滤 {{ lib.inactiveOrExpired }} 条；规则过滤 {{ lib.filteredByRule }} 条；参与排序 {{ lib.eligible }} 条。排序方式：{{ resultStatus(lib.ranking.mode) }}<span v-if="lib.ranking.reason">（{{ lib.ranking.reason }}）</span></p><div v-for="item in lib.selected || []" :key="item.entryId" class="hit"><b>记忆 {{ item.entryId }}</b><span v-if="lib.ranking.semanticScores && lib.ranking.semanticScores[item.entryId] !== undefined">语义分数 {{ lib.ranking.semanticScores[item.entryId] }}</span><p>{{ item.content }}</p></div></div>
+          <div v-for="lib in context.memory.libraries" :key="lib.libraryId" class="memory-detail"><b>记忆库 {{ lib.libraryId }} · {{ resultStatus(lib.status) }}</b><p>实体来源字段：{{ lib.entityIdField }} · 实际实体 ID：{{ lib.entityId || '缺失' }} · 权限：{{ lib.accessMode || '默认' }}</p><p v-if="lib.status === 'READ'">读取 {{ lib.found }} 条；状态或有效期过滤 {{ lib.inactiveOrExpired }} 条；规则过滤 {{ lib.filteredByRule }} 条；参与排序 {{ lib.eligible }} 条。排序方式：{{ resultStatus(lib.ranking.mode) }}<span v-if="lib.ranking.reason">（{{ lib.ranking.reason }}）</span><br>重排序：{{ resultStatus(lib.ranking.rerankStatus) }}<span v-if="lib.ranking.relevanceThreshold !== undefined"> · 相关性阈值 {{ lib.ranking.relevanceThreshold }}</span></p><div v-for="item in lib.selected || []" :key="item.entryId" class="hit"><b>记忆 {{ item.entryId }}</b><span v-if="lib.ranking.semanticScores && lib.ranking.semanticScores[item.entryId] !== undefined">语义分数 {{ lib.ranking.semanticScores[item.entryId] }}</span><span v-if="lib.ranking.rerankScores && lib.ranking.rerankScores[item.entryId] !== undefined">重排序分数 {{ lib.ranking.rerankScores[item.entryId] }}</span><p>{{ item.content }}</p></div></div>
         </div>
       </div>
     </section>

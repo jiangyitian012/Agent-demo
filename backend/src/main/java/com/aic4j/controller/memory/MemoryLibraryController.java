@@ -65,7 +65,10 @@ public class MemoryLibraryController {
                 body.path("embeddingModelId").isNumber()
                         ? body.path("embeddingModelId").asLong()
                         : null;
-        semantic.saveConfig(id, modelId, body.path("enabled").asBoolean(false));
+        if (body.has("rerankModelId")) {
+            Long rerankId = body.path("rerankModelId").isNumber() ? body.path("rerankModelId").asLong() : null;
+            semantic.saveConfig(id, modelId, rerankId, body.path("enabled").asBoolean(false));
+        } else semantic.saveConfig(id, modelId, body.path("enabled").asBoolean(false));
         return semantic.config(id);
     }
 
@@ -167,6 +170,12 @@ public class MemoryLibraryController {
     public Map<String, Object> tasks(
             @PathVariable long id, @RequestParam(defaultValue = "1") int page) {
         return service.tasks(id, page);
+    }
+
+    /** 读取单个抽取任务的处理状态，不返回用户原话。 */
+    @GetMapping("/{id}/tasks/{taskId}")
+    public Map<String, Object> task(@PathVariable long id, @PathVariable long taskId) {
+        return service.task(id, taskId);
     }
 
     /** 重新处理失败的记忆抽取任务。 */

@@ -7,7 +7,7 @@
         WHERE t.status IN ('PENDING', 'RETRY')
           AND NOT EXISTS (
             SELECT 1 FROM aic4j_memory_task prior_task
-            WHERE prior_task.library_id = t.library_id AND prior_task.user_key = t.user_key AND prior_task.rule_id = t.rule_id
+            WHERE prior_task.library_id = t.library_id AND CAST(prior_task.user_key AS BINARY) = CAST(t.user_key AS BINARY) AND prior_task.rule_id = t.rule_id
               AND prior_task.id &lt; t.id AND prior_task.status IN ('PENDING', 'RETRY', 'RUNNING')
           )
         ORDER BY t.id ASC LIMIT 4

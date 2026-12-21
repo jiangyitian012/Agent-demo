@@ -149,7 +149,7 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
                 entries.selectList(
                         new QueryWrapper<MemoryEntry>()
                                 .eq("library_id", libraryId)
-                                .eq("user_key", entity)
+                                .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", entity)
                                 .orderByDesc("id")
                                 .last("LIMIT 5000"))) {
             MemoryDetail detail = details.selectById(item.id);
@@ -330,7 +330,7 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
                                 .eq("source_id", request.id)
                                 .eq("agent_id", request.agentId)
                                 .eq("library_id", request.libraryId)
-                                .eq("user_key", entity));
+                                .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", entity));
         for (MemoryTask task : result) if (!allowed.contains(task.ruleId)) throw denied();
         return result;
     }
@@ -418,7 +418,7 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
     }
 
     private String entity(JsonNode input) {
-        return required(input, "entityId", 120);
+        return MemoryEntityId.require(input.path("entityId").asText(""));
     }
 
     private String required(JsonNode input, String name, int max) {

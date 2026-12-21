@@ -1,8 +1,10 @@
 package com.aic4j.controller.open;
 
-import com.aic4j.service.AccessKeyService;
+import com.aic4j.entity.MemoryMount;
+import com.aic4j.mapper.MemoryMountMapper;
+import com.aic4j.service.UserTokenService;
 import com.aic4j.service.GraphService;
-import com.aic4j.service.ExternalSubjectService;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.web.bind.annotation.*;
@@ -11,14 +13,14 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/open/v1")
 public class OpenChatController {
-    private final AccessKeyService keys;
+    private final UserTokenService tokens;
     private final GraphService graph;
-    private final ExternalSubjectService subjects;
+    private final MemoryMountMapper mounts;
 
-    public OpenChatController(AccessKeyService keys, GraphService graph, ExternalSubjectService subjects) {
-        this.keys = keys;
+    public OpenChatController(UserTokenService tokens, GraphService graph, MemoryMountMapper mounts) {
+        this.tokens = tokens;
         this.graph = graph;
-        this.subjects = subjects;
+        this.mounts = mounts;
     }
 
     public record ChatRequest(
@@ -35,33 +37,35 @@ public class OpenChatController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @RequestBody ChatRequest input) {
         if (input.agentId() == null) throw new IllegalArgumentException("请选择智能体");
-        long scopeId = keys.authenticate(authorization, input.agentId());
-        if (input.userId() != null
-                && !input.userId().isBlank()
-                && input.userKey() != null
-                && !input.userKey().isBlank()
-                && !input.userId().equals(input.userKey()))
-            throw new IllegalArgumentException("userId 与 userKey 必须一致");
-        String userId =
-                input.userId() != null && !input.userId().isBlank()
-                        ? input.userId()
-                        : input.userKey();
-        String scopedUserId = subjects.scoped(scopeId, userId);
+        UserTokenService.Identity identity = tokens.authenticate(authorization, input.agentId());
+        validateUser(input.userId(), identity.externalId());
+        validateUser(input.userKey(), identity.externalId());
         Map<String, String> entities = new LinkedHashMap<String, String>();
         if (input.memoryEntities() != null) {
             if (input.memoryEntities().size() > 30) throw new IllegalArgumentException("记忆实体字段不能超过 30 个");
             for (Map.Entry<String, String> entry : input.memoryEntities().entrySet()) {
                 if (entry.getKey() == null || !entry.getKey().matches("[A-Za-z][A-Za-z0-9_]{0,63}"))
                     throw new IllegalArgumentException("记忆实体字段格式无效");
-                entities.put(entry.getKey(), subjects.scoped(scopeId, entry.getValue()));
+                validateUser(entry.getValue(), identity.externalId());
+                if (entry.getValue() == null || entry.getValue().isBlank()) throw new SecurityException("记忆实体必须与用户令牌一致");
+                entities.put(entry.getKey(), identity.subjectId());
             }
         }
+        // 自定义实体字段也绑定当前用户，不能用其他人的标识覆盖。
+        for (MemoryMount mount : mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", input.agentId())))
+            if (mount.entityIdField != null && !mount.entityIdField.isBlank())
+                entities.put(mount.entityIdField, identity.subjectId());
         return graph.chatExternal(
                 input.agentId(),
-                scopedUserId,
+                identity.subjectId(),
                 input.sessionId(),
                 input.message(),
                 entities,
-                userId.trim());
+                identity.externalId());
+    }
+
+    private void validateUser(String supplied, String expected) {
+        if (supplied != null && !supplied.isBlank() && !supplied.equals(expected))
+            throw new SecurityException("请求用户与用户令牌不一致");
     }
 }

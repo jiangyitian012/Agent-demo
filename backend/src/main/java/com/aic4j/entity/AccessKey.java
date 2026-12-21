@@ -11,6 +11,7 @@ public class AccessKey {
     @TableId(type = IdType.AUTO)
     public Long id;
 
+    public Long tenantId;
     public String name;
     public Long agentId;
     public String tokenHash;

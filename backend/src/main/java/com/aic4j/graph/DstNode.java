@@ -29,7 +29,23 @@ public class DstNode implements NodeAction<AgentState> {
             }
         }
         int turns = Math.max(0, Math.min(30, state.<Integer>value("historyTurns").orElse(6)));
-        while (history.size() > turns * 2) history.remove(0);
+        boolean archiveEnabled = turns > 0 && Boolean.TRUE.equals(state.data().get("historyArchiveEnabled"));
+        List<Map<String, String>> archive = new ArrayList<Map<String, String>>();
+        Object previousArchive = state.data().get("historyArchive");
+        if (archiveEnabled && previousArchive instanceof List<?>) {
+            for (Object entry : (List<?>) previousArchive) {
+                if (entry instanceof Map<?, ?>) {
+                    Map<?, ?> item = (Map<?, ?>) entry;
+                    if (item.get("role") instanceof String && item.get("content") instanceof String)
+                        archive.add(Map.of("role", (String) item.get("role"), "content", (String) item.get("content")));
+                }
+            }
+        }
+        while (history.size() > turns * 2) {
+            Map<String, String> old = history.remove(0);
+            if (archiveEnabled) archive.add(Map.of("role", old.get("role"), "content", excerpt(old.get("content"))));
+        }
+        while (archive.size() > 10) archive.remove(0);
         history.add(Map.of("role", "user", "content", state.<String>value("message").orElse("")));
         Map<String, String> slots = new LinkedHashMap<String, String>();
         List<Map<String, String>> slotTurns = new ArrayList<Map<String, String>>();
@@ -53,6 +69,8 @@ public class DstNode implements NodeAction<AgentState> {
         return Map.of(
                 "history",
                 history,
+                "historyArchive",
+                archive,
                 "turn",
                 turn + 1,
                 "slots",
@@ -67,6 +85,8 @@ public class DstNode implements NodeAction<AgentState> {
                         history.size(),
                         "historyTurns",
                         turns,
+                        "archiveCount",
+                        archive.size(),
                         "slots",
                         slots,
                         "description",
@@ -79,5 +99,14 @@ public class DstNode implements NodeAction<AgentState> {
             if (item.getKey() instanceof String && item.getValue() instanceof String)
                 target.put((String) item.getKey(), (String) item.getValue());
         }
+    }
+
+    /** 摘录只保留原文片段，不让模型自行补充事实。 */
+    private String excerpt(String text) {
+        if (text.length() <= 300) return text;
+        int head = Character.isHighSurrogate(text.charAt(199)) ? 199 : 200;
+        int tail = text.length() - 99;
+        if (Character.isLowSurrogate(text.charAt(tail))) tail--;
+        return text.substring(0, head) + "…" + text.substring(tail);
     }
 }

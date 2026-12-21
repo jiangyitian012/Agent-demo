@@ -57,6 +57,7 @@ export const RECALL_LABEL_FALLBACK: Record<string, Record<string, string>> = {
         FAILED: '失败',
     },
     [KNOWLEDGE_DICT.recallMode]: {
+        HYBRID: '向量与文本混合召回',
         MILVUS: 'Milvus 向量召回',
         SQL_FALLBACK: 'SQL 降级召回',
         FAILED: '召回失败',

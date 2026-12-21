@@ -18,10 +18,9 @@ public class ExternalSubjectServiceImpl implements ExternalSubjectService {
     public ExternalSubjectServiceImpl(ExternalSubjectMapper subjects) { this.subjects = subjects; }
 
     public String scoped(long accessKeyId, String externalId) {
-        if (accessKeyId <= 0 || externalId == null || externalId.isBlank() || externalId.trim().length() > 120)
-            throw new IllegalArgumentException("实体 ID 不能为空且不能超过 120 字符");
-        String value = externalId.trim();
-        String internalId = internalId(accessKeyId, value);
+        String internalId = preview(accessKeyId, externalId);
+        // 保留实体 ID 原文，避免将带空格的不同实体合并。
+        String value = MemoryEntityId.require(externalId);
         if (subjects.selectById(internalId) == null) {
             ExternalSubject item = new ExternalSubject();
             item.id = internalId; item.accessKeyId = accessKeyId; item.externalId = value;
@@ -30,6 +29,13 @@ public class ExternalSubjectServiceImpl implements ExternalSubjectService {
             catch (DuplicateKeyException concurrent) { /* 相同实体并发首次访问时使用已有映射。 */ }
         }
         return internalId;
+    }
+
+    /** 预览不得创建映射或修改已有记忆。 */
+    public String preview(long accessKeyId, String externalId) {
+        if (accessKeyId <= 0) throw new IllegalArgumentException("接入方标识无效");
+        String value = MemoryEntityId.require(externalId);
+        return internalId(accessKeyId, value);
     }
 
     private String internalId(long accessKeyId, String value) {

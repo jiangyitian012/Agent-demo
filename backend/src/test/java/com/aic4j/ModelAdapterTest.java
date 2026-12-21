@@ -72,6 +72,19 @@ class ModelAdapterTest {
     }
 
     @Test
+    void adapterPreservesNativeHistoryRoles() {
+        ModelAdapter adapter = new DeepSeekAdapter(url, "test-key", json);
+        assertEquals("test reply", adapter.chatMessagesWithKey("test-model", "system text",
+                java.util.List.of(
+                        java.util.Map.of("role", "user", "content", "first question"),
+                        java.util.Map.of("role", "assistant", "content", "first reply"),
+                        java.util.Map.of("role", "user", "content", "follow up")), null, 64));
+        assertEquals(4, received.path("messages").size());
+        assertEquals("assistant", received.path("messages").path(2).path("role").asText());
+        assertEquals("follow up", received.path("messages").path(3).path("content").asText());
+    }
+
+    @Test
     void missingKeyFailsExplicitly() {
         ModelAdapter adapter = new DeepSeekAdapter(url, "", json);
         assertFalse(adapter.configured());

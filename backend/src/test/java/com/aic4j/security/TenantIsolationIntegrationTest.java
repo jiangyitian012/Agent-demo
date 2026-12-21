@@ -1,0 +1,173 @@
+package com.aic4j.security;
+
+import static org.junit.jupiter.api.Assertions.*;
+import com.aic4j.controller.open.OpenMemoryController;
+import com.aic4j.entity.*;
+import com.aic4j.mapper.*;
+import com.aic4j.service.AccessKeyService;
+import com.aic4j.service.ConsoleAuthService;
+import com.aic4j.service.MemoryMigrationService;
+import com.aic4j.service.ModelService;
+import com.aic4j.service.RetrievalModelService;
+import com.aic4j.service.TenantManagementService;
+import com.aic4j.service.PermissionService;
+import com.aic4j.service.ConsoleAccessDeniedException;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.scheduling.TaskScheduler;
+
+/** 只允许随机隔离库，验证行级隔离、会话撤销和历史记忆迁移。 */
+@EnabledIfEnvironmentVariable(named = "AIC4J_IT_DB",
+        matches = "jdbc:mysql://127\\.0\\.0\\.1:3307/aic4j_it_[a-f0-9]{16}.*")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = {"spring.datasource.url=${AIC4J_IT_DB}", "app.security.master-key-file=${AIC4J_IT_KEY}"})
+class TenantIsolationIntegrationTest {
+    @Autowired private TenantMapper tenants;
+    @Autowired private PromptMapper prompts;
+    @Autowired private MemoryLibraryMapper libraries;
+    @Autowired private MemoryRuleMapper rules;
+    @Autowired private MemoryEntryMapper entries;
+    @Autowired private MemoryDetailMapper details;
+    @Autowired private MemoryHistoryMapper histories;
+    @Autowired private AgentMapper agents;
+    @Autowired private MemoryMountMapper mounts;
+    @Autowired private MemoryMigrationService migration;
+    @Autowired private AccessKeyService keys;
+    @Autowired private ConsoleAuthService auth;
+    @Autowired private TenantManagementService management;
+    @Autowired private PermissionService permissions;
+    @Autowired private OpenMemoryController external;
+    @Autowired private ObjectMapper json;
+    @MockBean private ModelService models;
+    @MockBean private RetrievalModelService retrieval;
+    @MockBean private TaskScheduler scheduler;
+
+    @BeforeEach void begin() {
+        TenantContext.set(0);
+        ConsoleContext.set(new ConsoleIdentity(1, 0, 0, "admin", "PLATFORM_ADMIN", false, "", ""));
+    }
+    @AfterEach void clear() { TenantContext.clear(); ConsoleContext.clear(); }
+
+    @Test void resourceReadsAndWritesAreRestrictedByTenant() {
+        long destination = newTenant();
+        TenantContext.set(1);
+        Prompt item = new Prompt(); item.name = "原租户提示词"; item.content = "原内容"; prompts.insert(item);
+        TenantContext.set(destination);
+        assertNull(prompts.selectById(item.id));
+        Prompt attack = new Prompt(); attack.id = item.id; attack.name = "越权修改"; attack.content = "其他内容";
+        assertEquals(0, prompts.updateById(attack));
+        assertEquals(0L, prompts.selectCount(new QueryWrapper<Prompt>().eq("id", item.id)));
+        TenantContext.set(1);
+        assertEquals("原内容", prompts.selectById(item.id).content);
+    }
+
+    @Test void passwordChangeAndTenantDisableInvalidateSessions() {
+        String code = "t" + UUID.randomUUID().toString().replace("-", "");
+        Map<String, Object> created = management.createTenant(code, "验证租户", "tenantadmin", "Temporary-Pass-2026");
+        long id = ((Number) created.get("id")).longValue();
+        ConsoleAuthService.LoginResult first = auth.login(code, "tenantadmin", "Temporary-Pass-2026");
+        assertNotNull(first); assertTrue(first.identity().mustChangePassword());
+        auth.changePassword(first.identity(), "Temporary-Pass-2026", "Changed-Password-2026");
+        assertNull(auth.authenticate(first.token()));
+        ConsoleAuthService.LoginResult second = auth.login(code, "tenantadmin", "Changed-Password-2026");
+        assertNotNull(second); assertEquals(id, second.identity().workspaceTenantId());
+        management.setTenantEnabled(id, false);
+        assertNull(auth.authenticate(second.token()));
+    }
+
+    @Test void customRolesRespectTenantBoundariesAndRevocationAppliesToExistingIdentity() {
+        ConsoleIdentity platform = ConsoleContext.require();
+        String code = "t" + UUID.randomUUID().toString().replace("-", "");
+        long tenant = ((Number) management.createTenant(code, "权限租户", "tenantadmin", "Temporary-Pass-2026").get("id")).longValue();
+        ConsoleIdentity admin = auth.login(code, "tenantadmin", "Temporary-Pass-2026", "TENANT_ADMIN").identity();
+        assertThrows(ConsoleAccessDeniedException.class, new org.junit.jupiter.api.function.Executable() {
+            public void execute() { auth.selectWorkspace(platform, tenant); }
+        });
+        TenantContext.set(tenant); ConsoleContext.set(admin);
+        long role = ((Number) permissions.createRole(new PermissionService.RoleInput("只读提示词", "测试")).get("id")).longValue();
+        permissions.setRolePermissions(role, List.of("menu.tenant.prompts", "tenant.prompts.read"));
+        long memberId = ((Number) management.createMember("member", "Temporary-Pass-2026", "TENANT_MEMBER").get("id")).longValue();
+        permissions.setUserRoles(memberId, List.of(role));
+        ConsoleIdentity member = auth.login(code, "member", "Temporary-Pass-2026", "TENANT_MEMBER").identity();
+        assertTrue(permissions.effective(member).contains("tenant.prompts.read"));
+        assertFalse(permissions.effective(member).contains("tenant.prompts.write"));
+        String otherCode = "t" + UUID.randomUUID().toString().replace("-", "");
+        TenantContext.set(0); ConsoleContext.set(platform);
+        long otherTenant = ((Number) management.createTenant(otherCode, "其他租户", "tenantadmin", "Temporary-Pass-2026").get("id")).longValue();
+        ConsoleIdentity otherAdmin = auth.login(otherCode, "tenantadmin", "Temporary-Pass-2026", "TENANT_ADMIN").identity();
+        TenantContext.set(otherTenant); ConsoleContext.set(otherAdmin);
+        long otherMember = ((Number) management.createMember("other", "Temporary-Pass-2026", "TENANT_MEMBER").get("id")).longValue();
+        assertThrows(IllegalArgumentException.class, new org.junit.jupiter.api.function.Executable() {
+            public void execute() { permissions.setUserRoles(otherMember, List.of(role)); }
+        });
+        TenantContext.set(tenant); ConsoleContext.set(admin);
+        permissions.setRolePermissions(role, List.of());
+        assertFalse(permissions.effective(member).contains("tenant.prompts.read"));
+    }
+
+    @Test void migrationCopiesHistoryAndMakesOnlyTheChosenSubjectReadable() {
+        long destination = newTenant();
+        TenantContext.set(1);
+        MemoryLibrary sourceLibrary = library("原库");
+        MemoryRule sourceRule = rule(sourceLibrary.id, "原规则");
+        MemoryEntry source = new MemoryEntry(); source.libraryId = sourceLibrary.id;
+        source.userKey = "legacy-user"; source.content = "我喜欢绿茶"; entries.insert(source);
+        MemoryDetail detail = new MemoryDetail(); detail.id = source.id; detail.ruleId = sourceRule.id;
+        detail.type = "FACT"; detail.status = "ACTIVE"; detail.eventState = "UNKNOWN";
+        detail.capturedAt = LocalDateTime.now(); details.insert(detail);
+        MemoryHistory history = new MemoryHistory(); history.libraryId = sourceLibrary.id; history.entryId = source.id;
+        history.operation = "UPDATE"; history.previousContent = "我喜欢红茶"; history.createdAt = LocalDateTime.now(); histories.insert(history);
+
+        TenantContext.set(destination);
+        MemoryLibrary targetLibrary = library("目标库");
+        MemoryRule targetRule = rule(targetLibrary.id, "目标规则");
+        Agent agent = new Agent(); agent.name = "迁移智能体"; agent.provider = "DEMO"; agent.model = "local-demo"; agents.insert(agent);
+        MemoryMount mount = new MemoryMount(); mount.agentId = agent.id; mount.libraryId = targetLibrary.id;
+        mount.accessMode = "READ_WRITE"; mount.entityIdField = "userId"; mount.ruleIdsJson = "[" + targetRule.id + "]"; mounts.insert(mount);
+        Map<String, Object> selectedKey = keys.create("目标接入方", agent.id);
+        Map<String, Object> otherKey = keys.create("其他接入方", agent.id);
+        long selectedKeyId = ((Number) selectedKey.get("id")).longValue();
+
+        TenantContext.set(0);
+        MemoryMigrationService.Plan draft = new MemoryMigrationService.Plan(source.id, destination, targetLibrary.id,
+                targetRule.id, selectedKeyId, "user-1", null);
+        Map<String, Object> preview = migration.preview(draft);
+        assertEquals(1, preview.get("historyCount"));
+        MemoryMigrationService.Plan plan = new MemoryMigrationService.Plan(source.id, destination, targetLibrary.id,
+                targetRule.id, selectedKeyId, "user-1", String.valueOf(preview.get("fingerprint")));
+        Map<String, Object> migrated = migration.migrate(plan);
+        assertEquals(false, migrated.get("alreadyMigrated"));
+        assertEquals(true, migration.migrate(plan).get("alreadyMigrated"));
+        long targetEntry = ((Number) migrated.get("targetEntryId")).longValue();
+        TenantContext.set(1); assertEquals("我喜欢绿茶", entries.selectById(source.id).content);
+        TenantContext.set(destination); assertEquals(1, histories.selectCount(new QueryWrapper<MemoryHistory>().eq("entry_id", targetEntry)));
+        ObjectNode subject = json.createObjectNode(); subject.put("entityId", "user-1");
+        assertEquals(1, ((List<?>) external.search(agent.id, targetLibrary.id, "Bearer " + selectedKey.get("token"), subject).get("items")).size());
+        assertEquals(0, ((List<?>) external.search(agent.id, targetLibrary.id, "Bearer " + otherKey.get("token"), subject).get("items")).size());
+    }
+
+    private long newTenant() {
+        Tenant item = new Tenant(); item.code = "t" + UUID.randomUUID().toString().replace("-", "");
+        item.name = "隔离测试"; item.enabled = true; item.createdAt = LocalDateTime.now(); tenants.insert(item); return item.id;
+    }
+    private MemoryLibrary library(String name) {
+        MemoryLibrary item = new MemoryLibrary(); item.name = name; item.description = "测试"; libraries.insert(item); return item;
+    }
+    private MemoryRule rule(long libraryId, String name) {
+        MemoryRule item = new MemoryRule(); item.libraryId = libraryId; item.name = name; item.type = "FACT";
+        item.autoUpdate = true; item.extractionMode = "INSTRUCTION"; item.fieldsJson = "[]";
+        item.createdAt = LocalDateTime.now(); item.updatedAt = item.createdAt; rules.insert(item); return item;
+    }
+}

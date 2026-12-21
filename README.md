@@ -24,7 +24,7 @@
 CREATE DATABASE IF NOT EXISTS `ai-lg4j` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-后端启动时只创建本项目所需的数据表并保留已有记录：
+后端启动时会补建本项目表；首次启用租户隔离时为业务表追加租户列并调整租户内唯一索引，原有工作区归入 `aiLanggraph`，已有记录和文件不删除：
 
 ```powershell
 Set-Location .\backend
@@ -41,6 +41,12 @@ npm run dev
 
 控制台默认为 http://127.0.0.1:18112 ，后端默认为 http://127.0.0.1:28092 ，均默认只监听本机。Windows 用户也可从项目根目录运行 `.\scripts\start.ps1`。环境变量包括 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASSWORD`、`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、`REDIS_DATABASE` 和 `SERVER_PORT`；单独启动前端时，可用 `VITE_API_TARGET` 指定后端地址。
 
+首次启动且没有管理账号时，系统生成随机平台管理员初始密码，账号为 `admin`，凭据文件位于 `backend/data/initial-admin.txt`，文件访问权限会收紧。平台账号登录时租户编码留空；首次登录必须修改密码。密码修改成功后原会话失效，初始凭据文件可安全删除。也可在首次启动前通过 `AIC4J_BOOTSTRAP_PASSWORD` 提供至少 12 字符的初始密码，此时不生成凭据文件。不要将密码、密钥文件或本地配置提交到版本控制。
+
+平台、租户管理员和租户成员分别登录。平台管理员只维护租户、租户管理员、权限目录和授权上限，不能进入租户的模型、智能体、知识库、记忆库和调试页面。现有内容属于名称为 `aiLanggraph`、编码为 `ailanggraph` 的租户；若该租户尚无管理员，平台管理员可在“租户管理 → 管理员”中创建，租户管理员首次登录需修改密码。租户管理员可管理本租户普通成员、创建角色并分配菜单与接口权限；新建成员需显式分配角色。
+
+菜单权限只控制页面入口，服务端对每次请求分别校验接口权限，实际权限为平台权限目录、租户授权上限与用户角色授权的交集，授权变更对已有会话立即生效。角色不能授予本人没有的权限；图执行和检查点可能包含知识与记忆，调试还需要智能体、知识库及记忆库查看权限。没有记忆写入权限的控制台成员对话时不会创建长期记忆抽取任务。同租户内获得知识或记忆查看权限的成员可访问该租户相应资源，这不是逐个终端用户的数据授权。
+
 ## 模型、知识与记忆
 
 “模型配置”中可维护 DeepSeek、智谱 GLM、百炼对话模型，以及百炼的向量和重排序模型。每种模型均提供连通性测试。检索模型通过百炼 DashScope Java SDK 调用；默认建议 1024 维、召回 20 条候选、重排序保留 5 条。知识库可选择模型和本地 Milvus 实例，上传文档后预览分片、创建版本并发布；索引任务、召回记录、问答和对比结果可在知识库详情中查看。支持 TXT、Markdown、DOC、DOCX、PDF、XLS、XLSX 文本解析。
@@ -55,9 +61,81 @@ npm run dev
 
 打开控制台顶部“使用文档”，在“第三方接入”中创建绑定智能体的凭据。凭据只展示一次，服务端保存 SHA-256 哈希。
 
+### 百炼 Agent 2.0 兼容调用
+
+可信第三方服务端可以按 [百炼新版智能体应用 API](https://help.aliyun.com/zh/model-studio/new-agent-application-api-reference) 的格式调用本平台。`APP_ID` 使用凭据绑定的智能体数字 ID；API Key 是本平台生成的接入凭据，不是百炼模型密钥。
+
+```http
+POST /api/v1/apps/9/completion
+Authorization: Bearer <本平台接入凭据>
+Content-Type: application/json
+
+{
+  "input": {
+    "prompt": "我之前喜欢什么讲解方式？",
+    "biz_params": {
+      "user_defined_params": {
+        "builtin_tools_agentstudio_memory": {
+          "memory_stores": [{"memory_store_id": "7", "entity_id": "user-001"}]
+        }
+      }
+    }
+  },
+  "parameters": {"incremental_output": true}
+}
+```
+
+响应返回 `output.text`、`output.session_id`、`output.finish_reason`、`output.thoughts`、`output.doc_references`、`usage.models` 和 `request_id`。后续对话把返回的 session ID 填入 `input.session_id`，并保持相同的各库实体；连续一小时无请求后会话失效。每个库可在智能体挂载中设置默认实体，请求中指定的实体优先；某库既无请求实体又无默认实体时不访问该库。默认实体会被省略该库实体的请求共享，多用户系统应显式传入用户所属的实体 ID。
+
+添加 `X-DashScope-SSE: enable` 使用真实模型 SSE，`incremental_output=true` 时按顺序拼接文本片段，`false` 时每条事件返回当前累计文本。DeepSeek 和支持思考开关的百炼模型可传 `enable_thinking`；传 `has_thoughts=true` 才返回模型提供的真实思考内容。`usage.models` 只累计模型实际返回的对话模型用量，不包括向量与重排序用量。知识回答会先生成草稿，再流式输出经过模型校对的结果。
+
+接入凭据只能证明第三方服务端身份，不能证明请求中的 `entity_id` 属于当前最终用户。第三方必须先在自己的服务端完成登录和实体归属校验，并防止客户端自行替换实体；不要将接入凭据交给浏览器。实体 ID 由接入方提供，或在记忆库挂载中设置默认值；平台不会自动为最终用户下发实体 ID。平台还保留下面的用户令牌方式，令牌调用本兼容接口时，各库实体必须与令牌中的用户一致。
+
+#### 文件、图片、标签与工具参数
+
+```json
+{
+  "input": {
+    "prompt": "结合文件和图片查询资料",
+    "file_list": ["https://example.com/guide.pdf"],
+    "image_list": ["https://example.com/chart.png"],
+    "biz_params": {
+      "user_defined_params": {
+        "builtin_tools_search_knowledgebases": {
+          "kb_search_configs": [{"id": "8", "search_filters": [{"tags": ["技术", "产品"]}]}]
+        },
+        "article_search": {"article_index": 2}
+      }
+    }
+  }
+}
+```
+
+`file_list` 接收最多 5 个文件 URL，单文件 32MB；Tika 解析会话文本上限 50 万字，长文件按问题选取部分摘录，全文总结可能不完整。`image_list` 接收 URL 或 PNG/JPEG/WebP/GIF 的 Base64 Data URL，最多 10 张、单张 8MB，会话内编码总量最多 12MB；需使用支持视觉的模型。附件加密保存在 Redis 的授权会话中，随一小时会话过期，不写入图检查点。音视频文件预解析尚未接入。
+
+知识库文档可在“编辑”中维护标签。请求中的标签同组为或、跨组为且；在向量和文本召回前过滤文档的已发布版本。标签用于检索，不是访问控制。未知知识库、非标签条件或未挂载的工具会明确报错。
+
+在智能体配置中挂载 `HTTP_JSON` 或 `MCP_HTTP` 工具，并填写工具 ID、服务地址、说明和输入 JSON Schema。模型决定调用时，请求中对应工具 ID 的参数覆盖模型生成的同名参数，验证 Schema 后发送到固定地址；每次请求最多执行 8 次工具调用。插件 Bearer 凭据加密存储，不回显。当前 MCP 支持 Streamable HTTP 和 JSON 文本结果，不支持旧式 SSE 传输。
+
+附件和工具下载默认拒绝本机、私网及保留地址，并固定 DNS、逐次检查文件重定向；确需访问可信内网时，管理员可分别设置 `APP_ATTACHMENTS_TRUSTED_PRIVATE_HOSTS`、`APP_PLUGINS_TRUSTED_PRIVATE_HOSTS`，值为逗号分隔的 `主机:端口`。这些选项属于平台网络授权，不能由第三方请求指定。具体模型的视觉和思考模式支持情况以服务商为准。
+
+### 用户令牌与记忆、语音接口
+
+第三方服务端先验证自己的登录用户，再调用以下接口签发短期用户令牌。接入凭据只保存在服务端。
+
+```http
+POST /api/open/v1/user-tokens
+Authorization: Bearer <接入凭据>
+Content-Type: application/json
+
+{"agentId": 1, "userId": "external-user-001", "expiresInSeconds": 900}
+```
+
+将响应中的 `accessToken` 用于对话、记忆和语音接口：
+
 ```http
 POST /api/open/v1/chat
-Authorization: Bearer <接入凭据>
+Authorization: Bearer <用户令牌>
 Content-Type: application/json
 
 {
@@ -68,16 +146,20 @@ Content-Type: application/json
 }
 ```
 
-`userId` 与 `sessionId` 用于区分 Redis 会话，记忆库中同一 userId 跨会话共享长期记忆。旧字段 `userKey` 仍兼容，若两个字段同时提供，值必须一致。自定义记忆挂载字段从 `memoryEntities` 获取；也可通过 `memoryEntities.userId` 显式指定 userId 挂载的实体。接入方必须验证实体身份。只暴露受保护的 `/api/open/v1`，管理接口应留在可信网络。对外部署需要 HTTPS 网关、限流、审计以及数据库、Redis、Milvus 的访问控制；当前实现没有多租户隔离和高可用保障。
+令牌绑定用户和智能体，`sessionId` 用于区分该用户的 Redis 会话；同一实体可跨会话共享长期记忆。`userId`、`userKey`、`memoryEntities` 与记忆接口的 `entityId` 如填写必须与令牌用户一致，自定义挂载字段也绑定同一用户。令牌默认 900 秒、最长 3600 秒，接入凭据停用或轮换会使其失效。平台信任接入方对用户的认证，不能替代接入方的登录校验。旧版直接使用接入凭据调用业务接口需迁移到短期用户令牌。
 
-第三方可在 `/api/open/v1/agents/{agentId}/memory-libraries/{libraryId}` 下搜索和管理授权记忆、提交异步抽取与查询任务；新增和抽取要求 `Idempotency-Key`。语音接口为 `/api/open/v1/agents/{agentId}/voice/asr` 和 `/tts`，使用绑定智能体的 Bearer 凭据及该智能体已配置的语音模型。详细字段见 [架构与技术实现](docs/architecture-and-internals.md)。
+原工作区未绑定第三方命名空间的历史记忆保留在 `aiLanggraph`。获授权的平台管理人员可在“历史记忆归属”逐项选择目标租户、已挂载的记忆库、规则、接入凭据和实体 ID，预览后确认复制；源记录保留，重复提交不会重复复制。目标有冲突或源内容在预览后变化时会拒绝迁移。
+
+对外部署需要 HTTPS 网关、限流、审计以及数据库、Redis、Milvus 的访问控制。检索模型和向量服务地址由平台主机白名单约束，可分别设置 `APP_SECURITY_ALLOWED_RETRIEVAL_HOSTS` 和 `APP_SECURITY_ALLOWED_VECTOR_HOSTS`（逗号分隔的 `主机:端口`），修改后重启服务；不要将管理接口直接暴露在不可信网络。
+
+第三方可在 `/api/open/v1/agents/{agentId}/memory-libraries/{libraryId}` 下搜索和管理授权记忆、提交异步抽取与查询任务；新增和抽取要求 `Idempotency-Key`。语音接口为 `/api/open/v1/agents/{agentId}/voice/asr` 和 `/tts`，同样使用短期用户令牌。详细字段见 [架构与技术实现](docs/architecture-and-internals.md)。
 
 ## 已知边界
 
 - 文件上限为 32 MB；解析预览使用本进程有限队列和短期内存，重启后需要重新预览，大文档的 OCR 可能需要较长时间。
 - 向量索引任务在当前单实例进程中执行，失败后在“处理任务”中手动重试；尚无分布式任务租约和跨库事务。
 - 记忆抽取通过模型生成 JSON，事件关联需要唯一证据；歧义会保留待关联并可手动处理，复杂指代与原 AI 中台的完整生产机制仍有差异。
-- RedisSaver 检查点默认不会自动过期，可能包含对话内容；可在调试页清除当前会话。示例没有实现多实例会话锁、流式输出或管理端登录权限。
+- 控制台 RedisSaver 检查点默认不会自动过期，可能包含对话内容；可在调试页清除当前会话。百炼兼容调用使用独立检查点，一小时会话到期后稍后自动过期。当前没有完整高可用保障；记忆迁移与写入的实体锁只覆盖同一进程，暂不支持多个实例同时迁移同一实体。
 - 模型输出和文本召回结果不构成事实保证；检索效果受切片、问题表达和模型配置共同影响。
 
 ## 验证

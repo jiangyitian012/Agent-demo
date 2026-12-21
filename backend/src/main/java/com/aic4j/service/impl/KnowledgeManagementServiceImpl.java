@@ -4,6 +4,7 @@ import com.aic4j.entity.*;
 import com.aic4j.mapper.*;
 import com.aic4j.model.KnowledgeChunkDraft;
 import com.aic4j.model.KnowledgePreparedUpload;
+import com.aic4j.model.KnowledgeTagFilter;
 import com.aic4j.service.KnowledgeManagementService;
 import com.aic4j.service.ModelService;
 import com.aic4j.service.RetrievalModelService;
@@ -14,9 +15,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
 import org.apache.tika.Tika;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +33,12 @@ import org.springframework.web.multipart.MultipartFile;
 /** 管理独立知识库和可追溯的文档版本。 */
 @Service
 public class KnowledgeManagementServiceImpl implements KnowledgeManagementService {
+    @Value("${app.knowledge.min-vector-score:0.25}")
+    private double minVectorScore = 0.25;
+    @Value("${app.knowledge.min-rerank-score:0.40}")
+    private double minRerankScore = 0.40;
+    @Value("${app.knowledge.rerank-relative-gap:0.25}")
+    private double rerankRelativeGap = 0.25;
     private final KnowledgeMapper knowledge;
     private final KnowledgeSettingsMapper settings;
     private final DocumentMapper documents;
@@ -82,7 +92,6 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     }
 
     /** 重启时只回收没有心跳的旧索引任务，不打断其他实例正在处理的任务。 */
-    @PostConstruct
     public void recoverInterruptedTasks() {
         tasks.update(
                 null,
@@ -150,6 +159,13 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                 body.path("vectorInstanceId").isNumber()
                         ? body.path("vectorInstanceId").asLong()
                         : null;
+        if (config.vectorInstanceId != null) {
+            Map<String, Object> vector = retrieval.vectorConfig();
+            if (vector == null || !Boolean.TRUE.equals(vector.get("configured"))
+                    || !(vector.get("id") instanceof Number)
+                    || ((Number) vector.get("id")).longValue() != config.vectorInstanceId)
+                throw new IllegalArgumentException("向量实例不存在或不属于当前租户");
+        }
         config.embeddingModelId = embedding;
         config.rerankModelId = rerank;
         config.updatedAt = LocalDateTime.now();
@@ -232,6 +248,10 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         meta.sourceUri = optional(body, "sourceUri", 500);
         meta.language = defaultText(body, "language", "zh-CN");
         meta.remark = optional(body, "remark", 500);
+        if (body.has("tags")) {
+            try { meta.tagsJson = json.writeValueAsString(KnowledgeTagFilter.tags(body.path("tags"))); }
+            catch (com.fasterxml.jackson.core.JsonProcessingException error) { throw new IllegalStateException("无法保存文档标签", error); }
+        }
         meta.updatedAt = LocalDateTime.now();
         if (id == null) {
             documents.insert(item);
@@ -244,6 +264,62 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
             metadata.updateById(meta);
         }
         return viewDocument(item, meta);
+    }
+
+    /** 基于保存的解析文本预览，不覆盖正文或已发布版本。 */
+    public Map<String, Object> previewRechunk(long documentId, JsonNode body) {
+        Document document = requireDocument(documentId);
+        Map<String, Object> params = rechunkParameters(body);
+        List<KnowledgeChunkDraft> parts = rechunkParts(document, params);
+        List<Map<String, Object>> samples = new ArrayList<Map<String, Object>>();
+        int start = Math.max(0, Math.min(parts.size(), body.path("sampleStart").asInt(1) - 1));
+        for (int index = start; index < Math.min(parts.size(), start + 50); index++)
+            samples.add(draftView(parts.get(index), index + 1));
+        return Map.of("documentId", documentId, "chunkCount", parts.size(), "chunkSamples", samples,
+                "previewHash", rechunkFingerprint(document.content, params));
+    }
+
+    /** 仅创建草稿版本；预览后原文变化时要求重新预览。 */
+    @Transactional
+    public Map<String, Object> createRechunkVersion(long documentId, JsonNode body) {
+        Document document = documents.selectOne(new QueryWrapper<Document>().eq("id", documentId).last("FOR UPDATE"));
+        if (document == null) throw new IllegalArgumentException("文档不存在");
+        Map<String, Object> params = rechunkParameters(body);
+        String previewHash = body.path("previewHash").asText("");
+        if (previewHash.isBlank() || !previewHash.equals(rechunkFingerprint(document.content, params)))
+            throw new IllegalArgumentException("原文或分片参数已变化，请重新预览");
+        List<KnowledgeChunkDraft> parts = rechunkParts(document, params);
+        KnowledgeVersion version = createVersion(document, parts, String.valueOf(params.get("chunkStrategy")), "DRAFT");
+        return Map.of("document", viewDocument(document, documentMeta(document)),
+                "version", viewVersion(version), "chunkCount", parts.size());
+    }
+
+    private Map<String, Object> rechunkParameters(JsonNode body) {
+        Map<String, Object> params = new LinkedHashMap<String, Object>();
+        params.put("chunkStrategy", body.path("chunkStrategy").asText("AUTO"));
+        params.put("maxChunkLength", body.path("maxChunkLength").asInt(500));
+        params.put("overlapLength", body.path("overlapLength").asInt(20));
+        params.put("normalizeWhitespace", body.path("normalizeWhitespace").asBoolean(false));
+        params.put("removeUrlAndEmail", body.path("removeUrlAndEmail").asBoolean(false));
+        return params;
+    }
+
+    private List<KnowledgeChunkDraft> rechunkParts(Document document, Map<String, Object> params) {
+        if (document.content == null || document.content.isBlank())
+            throw new IllegalArgumentException("文档没有已保存的解析文本，请重新上传");
+        List<KnowledgeChunkDraft> result = KnowledgeChunker.split(document.content, params);
+        if (result.isEmpty()) throw new IllegalArgumentException("没有可用的正文分片");
+        return result;
+    }
+
+    private String rechunkFingerprint(String content, Map<String, Object> params) {
+        try {
+            byte[] value = (String.valueOf(content) + "\\n" + json.writeValueAsString(params))
+                    .getBytes(StandardCharsets.UTF_8);
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
+        } catch (Exception error) {
+            throw new IllegalStateException("无法确认分片预览", error);
+        }
     }
 
     @Transactional
@@ -563,6 +639,8 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                         || "SQL_FALLBACK".equals(body.path("recallMode").asText());
         boolean textOnly = "SQL_FALLBACK".equals(body.path("recallMode").asText());
         int candidates = Math.max(topK, Math.min(100, body.path("candidateK").asInt(20)));
+        List<List<String>> tagGroups = KnowledgeTagFilter.groups(body.path("tagGroups"));
+        Set<Long> eligibleDocuments = tagGroups.isEmpty() ? null : taggedDocuments(knowledgeId, tagGroups);
         List<Map<String, Object>> hits = new ArrayList<Map<String, Object>>();
         Map<String, Object> vectorTrace = new LinkedHashMap<String, Object>();
         vectorTrace.put("status", "NOT_RUN");
@@ -576,126 +654,121 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         fallbackTrace.put("status", "NOT_RUN");
         Map<String, Long> stageMetrics = new LinkedHashMap<String, Long>();
         String reason = "";
-        String mode = "SQL_FALLBACK";
-        String status;
+        String mode = "FAILED";
+        String status = "";
+        Map<String, Object> textTrace = new LinkedHashMap<String, Object>();
+        textTrace.put("status", "NOT_RUN");
+        List<Map<String, Object>> vectorCandidates = new ArrayList<Map<String, Object>>();
+        List<Map<String, Object>> textCandidates = new ArrayList<Map<String, Object>>();
+        boolean vectorReady = false;
+        boolean textReady = false;
         if (!"ACTIVE".equals(config.status)) {
             status = "FAILED";
             reason = "知识库已停用";
+        } else if (eligibleDocuments != null && eligibleDocuments.isEmpty()) {
+            status = "NO_HIT";
+            mode = "FILTERED";
+            reason = "没有符合标签条件的文档";
         } else {
-            status = "";
             if (!textOnly) {
+                long vectorStart = System.nanoTime();
                 try {
                     if (config.embeddingModelId == null)
                         throw new IllegalStateException("知识库尚未配置向量模型");
-                    long vectorStart = System.nanoTime();
-                    try {
-                        hits =
-                                vectorHits(
-                                        knowledgeId,
-                                        config,
-                                        query,
-                                        candidates,
-                                        debug ? vectorTrace : null);
-                    } finally {
-                        stageMetrics.put("问题向量化与召回", (System.nanoTime() - vectorStart) / 1_000_000);
+                    List<Map<String, Object>> raw =
+                            vectorHits(knowledgeId, config, query, candidates, debug ? vectorTrace : null, eligibleDocuments);
+                    double threshold = Math.max(-1.0, Math.min(1.0, minVectorScore));
+                    for (Map<String, Object> candidate : raw) {
+                        Object score = candidate.get("score");
+                        if (score instanceof Number && Double.isFinite(((Number) score).doubleValue())
+                                && ((Number) score).doubleValue() >= threshold)
+                            vectorCandidates.add(candidate);
                     }
                     vectorTrace.put("status", "SUCCESS");
-                    if (debug)
-                        vectorTrace.put("candidates", new ArrayList<Map<String, Object>>(hits));
-                    if (config.rerankModelId != null && !hits.isEmpty()) {
-                        rerankTrace.put("status", "RUNNING");
-                        long rerankStart = System.currentTimeMillis();
-                        long rankStart = System.nanoTime();
-                        try {
-                            hits = reorder(config.rerankModelId, query, hits, topK);
-                            rerankTrace.put("status", "SUCCESS");
-                            if (debug) rerankTrace.put("results", new ArrayList<Map<String, Object>>(hits));
-                        } catch (IllegalStateException | IllegalArgumentException error) {
-                            // 重排序不可用时保留已经成功的向量候选，不将其替换成无关的文本结果。
-                            rerankTrace.put("status", "FAILED");
-                            rerankTrace.put("reason", error.getMessage());
-                            reason = "重排序不可用，已保留向量召回结果";
-                            if (hits.size() > topK) hits = new ArrayList<Map<String, Object>>(hits.subList(0, topK));
-                        } finally {
-                            stageMetrics.put("重排序", (System.nanoTime() - rankStart) / 1_000_000);
-                        }
-                        rerankTrace.put("latencyMs", System.currentTimeMillis() - rerankStart);
-                    } else {
-                        rerankTrace.put(
-                                "status",
-                                config.rerankModelId == null ? "NOT_CONFIGURED" : "NO_CANDIDATES");
-                        if (hits.size() > topK)
-                            hits = new ArrayList<Map<String, Object>>(hits.subList(0, topK));
-                    }
-                    mode = "MILVUS";
-                    status = hits.isEmpty() ? "NO_HIT" : "HIT";
+                    vectorTrace.put("minScore", threshold);
+                    vectorTrace.put("filteredCount", raw.size() - vectorCandidates.size());
+                    if (debug) vectorTrace.put("candidates", new ArrayList<Map<String, Object>>(vectorCandidates));
+                    vectorReady = true;
                 } catch (IllegalStateException | IllegalArgumentException error) {
                     vectorTrace.put("status", "FAILED");
                     vectorTrace.put("reason", error.getMessage());
                     if (!fallback) {
                         status = "FAILED";
-                        mode = "FAILED";
                         reason = error.getMessage();
                     } else reason = "向量召回不可用，已切换到文本召回：" + error.getMessage();
+                } finally {
+                    stageMetrics.put("问题向量化与召回", (System.nanoTime() - vectorStart) / 1_000_000);
                 }
             }
-            if (textOnly || (status.isEmpty() && fallback)) {
-                long sqlStart = System.nanoTime();
-                // 向量召回不可用时仅使用文本分数，不混用不同分数类型。
-                hits = new ArrayList<Map<String, Object>>();
-                List<KnowledgeVersion> published =
-                        versions.selectList(
-                                new QueryWrapper<KnowledgeVersion>()
-                                        .eq("knowledge_id", kb.id)
-                                        .eq("publish_status", "PUBLISHED"));
-                for (KnowledgeVersion version : published) {
-                    Document doc = documents.selectById(version.documentId);
-                    if (doc == null) continue;
-                    KnowledgeDocumentMeta meta = metadata.selectById(doc.id);
-                    if (!effectiveForText(version, meta)) continue;
-                    for (KnowledgeChunk chunk :
-                            chunks.selectList(
-                                    new QueryWrapper<KnowledgeChunk>()
-                                            .eq("version_id", version.id))) {
-                        int score = score(query, chunk.chunkText);
-                        if (score <= 0) continue;
-                        Map<String, Object> hit = new LinkedHashMap<String, Object>();
-                        hit.put("knowledgeId", knowledgeId);
-                        hit.put("documentId", doc.id);
-                        hit.put("documentCode", meta == null ? "" : meta.documentCode);
-                        hit.put("versionId", version.id);
-                        hit.put("versionNo", version.versionNo);
-                        hit.put("chunkId", chunk.id);
-                        hit.put("chunkCode", "chunk_" + chunk.id);
-                        hit.put("title", doc.name);
-                        hit.put("sourceUri", meta == null ? "" : meta.sourceUri);
-                        hit.put("quoteText", chunk.chunkText);
-                        hit.put("score", score);
-                        hit.put("metadataJson", chunkMetadata(chunk.id));
-                        hits.add(hit);
-                    }
+            if (!"FAILED".equals(status) && (textOnly || vectorReady || fallback)) {
+                long textStart = System.nanoTime();
+                try {
+                    textCandidates = textHits(kb.id, query, candidates, vectorReady, eligibleDocuments);
+                    textTrace.put("status", "SUCCESS");
+                    textTrace.put("matchedCount", textCandidates.size());
+                    if (debug) textTrace.put("candidates", new ArrayList<Map<String, Object>>(textCandidates));
+                    textReady = true;
+                } catch (RuntimeException error) {
+                    textTrace.put("status", "FAILED");
+                    if (!vectorReady) {
+                        status = "FAILED";
+                        reason = "文本召回不可用，请检查知识库状态";
+                    } else reason = "文本召回不可用，已保留向量召回结果";
+                } finally {
+                    stageMetrics.put("文本召回", (System.nanoTime() - textStart) / 1_000_000);
                 }
-                Collections.sort(
-                        hits,
-                        new Comparator<Map<String, Object>>() {
-                            public int compare(Map<String, Object> a, Map<String, Object> b) {
-                                return Integer.compare(
-                                        (Integer) b.get("score"), (Integer) a.get("score"));
-                            }
-                        });
-                fallbackTrace.put("status", "SUCCESS");
-                fallbackTrace.put("matchedCount", hits.size());
-                if (debug)
-                    fallbackTrace.put(
-                            "candidates",
-                            new ArrayList<Map<String, Object>>(
-                                    hits.subList(0, Math.min(candidates, hits.size()))));
-                if (hits.size() > topK)
-                    hits = new ArrayList<Map<String, Object>>(hits.subList(0, topK));
+            }
+            if (!"FAILED".equals(status)) {
+                if (vectorReady && textReady) {
+                    hits = KnowledgeHybridSearch.fuse(vectorCandidates, textCandidates, candidates);
+                    mode = "HYBRID";
+                } else if (vectorReady) {
+                    hits = vectorCandidates;
+                    mode = "MILVUS";
+                } else {
+                    hits = textCandidates;
+                    mode = "SQL_FALLBACK";
+                    fallbackTrace.putAll(textTrace);
+                    if (reason.isEmpty()) reason = "当前使用 MySQL 文本召回";
+                }
+                if (config.rerankModelId != null && !hits.isEmpty()) {
+                    rerankTrace.put("status", "RUNNING");
+                    long rerankStart = System.currentTimeMillis();
+                    try {
+                        List<Map<String, Object>> reordered = reorder(config.rerankModelId, query, hits, topK);
+                        List<Double> values = new ArrayList<Double>();
+                        for (Map<String, Object> candidate : reordered) {
+                            Object value = candidate.get("score");
+                            if (value instanceof Number && Double.isFinite(((Number) value).doubleValue()))
+                                values.add(((Number) value).doubleValue());
+                        }
+                        double threshold = MemoryRelevance.cutoff(values, minRerankScore, rerankRelativeGap);
+                        hits = new ArrayList<Map<String, Object>>();
+                        for (Map<String, Object> candidate : reordered) {
+                            Object score = candidate.get("score");
+                            if (score instanceof Number && Double.isFinite(((Number) score).doubleValue())
+                                    && ((Number) score).doubleValue() >= threshold) hits.add(candidate);
+                        }
+                        rerankTrace.put("status", "SUCCESS");
+                        rerankTrace.put("minScore", threshold);
+                        rerankTrace.put("relativeGap", rerankRelativeGap);
+                        rerankTrace.put("filteredCount", reordered.size() - hits.size());
+                        if (debug) rerankTrace.put("results", new ArrayList<Map<String, Object>>(hits));
+                    } catch (IllegalStateException | IllegalArgumentException error) {
+                        rerankTrace.put("status", "FAILED");
+                        rerankTrace.put("reason", error.getMessage());
+                        reason = reason.isEmpty() ? "重排序不可用，已保留召回结果" : reason + "；重排序不可用";
+                        if (hits.size() > topK) hits = new ArrayList<Map<String, Object>>(hits.subList(0, topK));
+                    } finally {
+                        long cost = System.currentTimeMillis() - rerankStart;
+                        rerankTrace.put("latencyMs", cost);
+                        stageMetrics.put("重排序", cost);
+                    }
+                } else {
+                    rerankTrace.put("status", config.rerankModelId == null ? "NOT_CONFIGURED" : "NO_CANDIDATES");
+                    if (hits.size() > topK) hits = new ArrayList<Map<String, Object>>(hits.subList(0, topK));
+                }
                 status = hits.isEmpty() ? "NO_HIT" : "HIT";
-                mode = "SQL_FALLBACK";
-                stageMetrics.put("文本召回", (System.nanoTime() - sqlStart) / 1_000_000);
-                if (reason.isEmpty()) reason = "当前使用 MySQL 文本召回";
             }
         }
         KnowledgeRecall record = new KnowledgeRecall();
@@ -726,6 +799,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
             detail.put("knowledgeId", knowledgeId);
             detail.put("query", query);
             detail.put("vector", vectorTrace);
+            detail.put("text", textTrace);
             detail.put("rerank", rerankTrace);
             detail.put("textFallback", fallbackTrace);
             detail.put("actualMode", mode);
@@ -761,7 +835,8 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         String answer;
         if (hits.isEmpty()) answer = "知识库中没有检索到相关内容。";
         else {
-            Agent agent = agents.selectById(1L);
+            List<Agent> available = agents.selectList(new QueryWrapper<Agent>().orderByAsc("id").last("LIMIT 1"));
+            Agent agent = available.isEmpty() ? null : available.get(0);
             if (agent == null) throw new IllegalStateException("请先配置智能体和模型");
             StringBuilder context = new StringBuilder();
             for (Map<String, Object> hit : hits)
@@ -808,7 +883,6 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     }
 
     /** 定时处理发布索引；每次只操作本项目命名空间内的集合。 */
-    @Scheduled(fixedDelay = 4000)
     public void processIndexTasks() {
         recoverInterruptedTasks();
         for (KnowledgeTask task :
@@ -946,19 +1020,71 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         });
     }
 
+    /** 构建仅包含有效版本的文本候选，按 BM25 排序后再读取来源元数据。 */
+    private List<Map<String, Object>> textHits(long knowledgeId, String query, int limit, boolean indexedOnly,
+            Set<Long> eligibleDocuments) {
+        List<KnowledgeChunk> corpus = new ArrayList<KnowledgeChunk>();
+        Map<Long, KnowledgeChunk> byId = new HashMap<Long, KnowledgeChunk>();
+        Map<Long, KnowledgeVersion> versionById = new HashMap<Long, KnowledgeVersion>();
+        Map<Long, Document> documentById = new HashMap<Long, Document>();
+        Map<Long, KnowledgeDocumentMeta> metaById = new HashMap<Long, KnowledgeDocumentMeta>();
+        for (KnowledgeVersion version : versions.selectList(new QueryWrapper<KnowledgeVersion>()
+                .eq("knowledge_id", knowledgeId).eq("publish_status", "PUBLISHED"))) {
+            if (eligibleDocuments != null && !eligibleDocuments.contains(version.documentId)) continue;
+            if (indexedOnly && !"INDEXED".equals(version.vectorStatus)) continue;
+            Document document = documents.selectById(version.documentId);
+            if (document == null) continue;
+            KnowledgeDocumentMeta meta = metadata.selectById(document.id);
+            if (!effectiveForText(version, meta)) continue;
+            versionById.put(version.id, version);
+            documentById.put(document.id, document);
+            if (meta != null) metaById.put(document.id, meta);
+            for (KnowledgeChunk chunk : chunks.selectList(new QueryWrapper<KnowledgeChunk>().eq("version_id", version.id))) {
+                corpus.add(chunk);
+                byId.put(chunk.id, chunk);
+            }
+        }
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        for (KnowledgeHybridSearch.TextScore ranked : KnowledgeHybridSearch.text(query, corpus, limit)) {
+            KnowledgeChunk chunk = byId.get(ranked.chunkId());
+            KnowledgeVersion version = versionById.get(chunk.versionId);
+            Document document = documentById.get(chunk.documentId);
+            KnowledgeDocumentMeta meta = metaById.get(chunk.documentId);
+            Map<String, Object> hit = new LinkedHashMap<String, Object>();
+            hit.put("knowledgeId", knowledgeId);
+            hit.put("documentId", document.id);
+            hit.put("documentCode", meta == null ? "" : meta.documentCode);
+            hit.put("versionId", version.id);
+            hit.put("versionNo", version.versionNo);
+            hit.put("chunkId", chunk.id);
+            hit.put("chunkCode", "chunk_" + chunk.id);
+            hit.put("title", document.name);
+            hit.put("sourceUri", meta == null ? "" : meta.sourceUri);
+            hit.put("quoteText", chunk.chunkText);
+            hit.put("score", ranked.score());
+            hit.put("scoreType", "BM25");
+            hit.put("metadataJson", chunkMetadata(chunk.id));
+            result.add(hit);
+        }
+        return result;
+    }
+
     private List<Map<String, Object>> vectorHits(
             long knowledgeId,
             KnowledgeSettings config,
             String query,
             int candidates,
-            Map<String, Object> trace) {
+            Map<String, Object> trace,
+            Set<Long> eligibleDocuments) {
         List<Long> published = new ArrayList<Long>();
         for (KnowledgeVersion version :
                 versions.selectList(
                         new QueryWrapper<KnowledgeVersion>()
                                 .eq("knowledge_id", knowledgeId)
                                 .eq("publish_status", "PUBLISHED")
-                                .eq("vector_status", "INDEXED"))) published.add(version.id);
+                                .eq("vector_status", "INDEXED"))) {
+            if (eligibleDocuments == null || eligibleDocuments.contains(version.documentId)) published.add(version.id);
+        }
         if (published.isEmpty()) throw new IllegalStateException("没有已发布且索引完成的文档");
         long embeddingStart = System.currentTimeMillis();
         List<Double> vector = retrieval.embed(config.embeddingModelId, List.of(query), true).get(0);
@@ -1007,6 +1133,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
             hit.put("sourceUri", meta == null ? "" : meta.sourceUri);
             hit.put("quoteText", chunk.chunkText);
             hit.put("score", row.path("distance").asDouble());
+            hit.put("scoreType", "VECTOR");
             hit.put("metadataJson", chunkMetadata(chunk.id));
             hits.add(hit);
         }
@@ -1016,15 +1143,18 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     private List<Map<String, Object>> reorder(
             long modelId, String query, List<Map<String, Object>> candidates, int topK) {
         List<String> texts = new ArrayList<String>();
-        for (Map<String, Object> hit : candidates) texts.add(String.valueOf(hit.get("quoteText")));
+        // 标题便于索引，但不应重复抬高正文无关的分片。
+        for (Map<String, Object> hit : candidates) texts.add(KnowledgeEvidence.rerankText(hit, json));
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
         for (Map<String, Object> ranked :
                 retrieval.rerank(modelId, query, texts, Math.min(topK, texts.size()))) {
             Map<String, Object> hit =
                     new LinkedHashMap<String, Object>(
                             candidates.get(((Number) ranked.get("index")).intValue()));
-            hit.put("vectorScore", hit.get("score"));
+            if (!hit.containsKey("vectorScore") && "VECTOR".equals(hit.get("scoreType")))
+                hit.put("vectorScore", hit.get("score"));
             hit.put("score", ranked.get("score"));
+            hit.put("scoreType", "RERANK");
             result.add(hit);
         }
         return result;
@@ -1183,14 +1313,17 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     private String draftMetadata(KnowledgeChunkDraft draft) {
         if (draft.chunkType().isBlank()) return "";
         try {
-            return json.writeValueAsString(
-                    Map.of(
-                            "headingPath",
-                            draft.headingPath(),
-                            "chunkType",
-                            draft.chunkType(),
-                            "blockRange",
-                            Map.of("from", draft.blockFrom(), "to", draft.blockTo())));
+            Map<String, Object> metadata = new LinkedHashMap<String, Object>();
+            metadata.put("headingPath", draft.headingPath());
+            metadata.put("chunkType", draft.chunkType());
+            metadata.put("blockRange", Map.of("from", draft.blockFrom(), "to", draft.blockTo()));
+            for (String heading : draft.headingPath()) {
+                if (heading.matches("第\\s*\\d{1,6}\\s*页")) {
+                    metadata.put("pdfPage", Integer.parseInt(heading.replaceAll("\\D", "")));
+                    break;
+                }
+            }
+            return json.writeValueAsString(metadata);
         } catch (Exception error) {
             throw new IllegalStateException("分片结构信息无法保存", error);
         }
@@ -1249,12 +1382,31 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         result.put("status", meta.status);
         result.put("currentVersionId", meta.currentVersionId);
         result.put("remark", meta.remark);
+        result.put("tags", documentTags(meta));
         result.put("createdAt", meta.createdAt);
         result.put("updatedAt", meta.updatedAt);
         KnowledgeVersion version =
                 meta.currentVersionId == null ? null : versions.selectById(meta.currentVersionId);
         result.put("chunkCount", version == null ? 0 : version.chunkCount);
         return result;
+    }
+
+    /** 标签在向量和文本候选生成之前过滤，避免排名截断漏掉符合条件的文档。 */
+    private Set<Long> taggedDocuments(long knowledgeId, List<List<String>> groups) {
+        Set<Long> allowed = new LinkedHashSet<Long>();
+        for (Document document : documents.selectList(new QueryWrapper<Document>().eq("knowledge_id", knowledgeId))) {
+            KnowledgeDocumentMeta meta = metadata.selectById(document.id);
+            if (KnowledgeTagFilter.matches(documentTags(meta), groups)) allowed.add(document.id);
+        }
+        return allowed;
+    }
+
+    private List<String> documentTags(KnowledgeDocumentMeta meta) {
+        if (meta == null || meta.tagsJson == null || meta.tagsJson.isBlank()) return List.of();
+        try { return KnowledgeTagFilter.tags(json.readTree(meta.tagsJson)); }
+        catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+            throw new IllegalStateException("文档标签格式异常，已停止过滤检索", error);
+        }
     }
 
     private Map<String, Object> viewVersion(KnowledgeVersion item) {
@@ -1271,7 +1423,9 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         result.put("chunkId", item.id);
         result.put("documentVersionId", item.versionId);
         result.put("chunkCode", "chunk_" + item.id);
-        result.put("tokenCount", item.chunkText.length());
+        // Java 字符长度不是模型 Token 数；保留字段并明确标记未统计。
+        result.put("characterCount", item.chunkText.length());
+        result.put("tokenCount", null);
         result.put("metadataJson", chunkMetadata(item.id));
         return result;
     }

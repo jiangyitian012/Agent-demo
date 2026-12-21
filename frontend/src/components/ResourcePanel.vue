@@ -2,6 +2,7 @@
 import { request, jsonRequest } from '../api'
 import AgentMemoryMounts from '../views/config/AgentMemoryMounts.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
+import { hasPermission } from '../permissions'
 
 const definitions = {
   agents: { title: '智能体', description: '选择模型、提示词以及要使用的知识库和记忆库。', fields: ['name', 'description', 'provider', 'model', 'promptId', 'knowledgeId', 'memoryLibraryId'] },
@@ -18,7 +19,7 @@ const labels = {
 
 export default {
   components: { AgentMemoryMounts, AgentWorkbench },
-  props: { type: { type: String, required: true } },
+  props: { type: { type: String, required: true }, readOnly: { type: Boolean, default: false } },
   data() {
     return { active: this.type, rows: [], prompts: [], knowledge: [], libraries: [], providers: [], modelConfigs: [], editing: false, mounting: null, workbench: null, form: {}, error: '', busy: false }
   },
@@ -29,14 +30,15 @@ export default {
   async mounted() { await this.refresh() },
   methods: {
     closeWorkbench() { this.workbench = null; this.refresh() },
+    hasPermission,
     label(field) { return labels[field] || field },
     async refresh() {
       this.busy = true
       this.error = ''
       try {
         const values = await Promise.all([
-          request('/catalog/' + this.active), request('/catalog/prompts'), request('/catalog/knowledge'),
-          request('/catalog/memory-libraries'), request('/models/providers'), request('/model-configs')
+          request('/catalog/' + this.active), hasPermission('tenant.prompts.read') ? request('/catalog/prompts') : Promise.resolve([]), hasPermission('tenant.knowledge.read') ? request('/catalog/knowledge') : Promise.resolve([]),
+          hasPermission('tenant.memory.read') ? request('/catalog/memory-libraries') : Promise.resolve([]), hasPermission('tenant.models.read') ? request('/models/providers') : Promise.resolve([]), hasPermission('tenant.models.read') ? request('/model-configs') : Promise.resolve([])
         ])
         this.rows = values[0]; this.prompts = values[1]; this.knowledge = values[2]; this.libraries = values[3]; this.providers = values[4]; this.modelConfigs = values[5]
       } catch (error) { this.error = error.message } finally { this.busy = false }
@@ -92,9 +94,9 @@ export default {
 </script>
 
 <template>
-  <AgentWorkbench v-if="workbench" :agent="workbench" @back="closeWorkbench" />
+  <AgentWorkbench v-if="workbench" :agent="workbench" :read-only="readOnly" @back="closeWorkbench" />
   <template v-else>
-  <div class="page-heading"><div><div class="eyebrow">AI 资源管理</div><h1>{{ def.title }}</h1><p>{{ def.description }}</p></div><button class="primary" @click="open(null)">＋ 创建{{ def.title }}</button></div>
+  <div class="page-heading"><div><div class="eyebrow">AI 资源管理</div><h1>{{ def.title }}</h1><p>{{ def.description }}</p></div><button v-if="!readOnly" class="primary" @click="open(null)">＋ 创建{{ def.title }}</button></div>
   <div v-if="canDrill" class="tabs">
     <button :class="{ selected: active === type }" @click="change(type)">{{ type === 'knowledge' ? '知识库' : '记忆库' }}</button>
     <button :class="{ selected: active !== type }" @click="change(type === 'knowledge' ? 'documents' : 'memory-entries')">{{ type === 'knowledge' ? '文档' : '记忆条目' }}</button>
@@ -103,7 +105,7 @@ export default {
   <section class="card">
     <div class="card-head"><div><h2>{{ def.title }}列表</h2><p>共 {{ rows.length }} 条记录</p></div><button class="subtle" @click="refresh">刷新</button></div>
     <div class="table-wrap"><table><thead><tr><th v-for="field in def.fields" :key="field">{{ label(field) }}</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="row in rows" :key="row.id"><td v-for="field in def.fields" :key="field" class="cell">{{ display(row, field) }}</td><td class="actions"><button v-if="active === 'agents'" @click="workbench = row">配置</button><button v-if="active === 'agents'" @click="mounting = row">记忆挂载</button><button @click="open(row)">编辑</button><button class="danger-text" @click="remove(row)">删除</button></td></tr></tbody>
+      <tbody><tr v-for="row in rows" :key="row.id"><td v-for="field in def.fields" :key="field" class="cell">{{ display(row, field) }}</td><td class="actions"><button v-if="active === 'agents'" @click="workbench = row">{{ readOnly ? '查看 / 调试' : '配置' }}</button><button v-if="active === 'agents' && !readOnly && hasPermission('tenant.memory.write')" @click="mounting = row">记忆挂载</button><button v-if="!readOnly" @click="open(row)">编辑</button><button v-if="!readOnly" class="danger-text" @click="remove(row)">删除</button></td></tr></tbody>
     </table><div v-if="!rows.length" class="empty">{{ busy ? '加载中…' : '暂无数据，创建一条记录开始使用' }}</div></div>
   </section>
   <div v-if="editing" class="overlay" @click.self="editing = false">

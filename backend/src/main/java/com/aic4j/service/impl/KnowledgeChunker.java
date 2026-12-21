@@ -8,6 +8,12 @@ import java.util.regex.Pattern;
 /** 自动策略保留章节、问答和表格语义；自定义策略按自然边界及重叠长度分片。 */
 final class KnowledgeChunker {
     private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\s+(.+?)\\s*$");
+    private static final Pattern PAGE = Pattern.compile("^第\\s*(\\d{1,6})\\s*页$");
+    private static final Pattern SECTION =
+            Pattern.compile("^(\\d+(?:\\.\\d+){1,4})\\s+\\S.{0,100}$");
+    private static final Pattern CHAPTER =
+            Pattern.compile("^第\\s*[0-9一二三四五六七八九十百]+\\s*章\\s*\\S.{0,100}$");
+    private static final Pattern CONTENTS_ENTRY = Pattern.compile("^.{2,}\\s+\\d{1,4}\\s*$");
     private static final Pattern LIST = Pattern.compile("^(?:[-*+]\\s+|\\d+[.)、]\\s*).+");
     private static final Pattern SEPARATOR = Pattern.compile("^\\|?[\\s|:-]+\\|?$");
     private static final Pattern QUESTION =
@@ -53,6 +59,7 @@ final class KnowledgeChunker {
         List<Block> result = new ArrayList<Block>();
         int index = 0;
         int position = 0;
+        boolean skipContents = false;
         while (index < lines.length) {
             String line = lines[index].trim();
             if (line.isEmpty()) {
@@ -61,12 +68,33 @@ final class KnowledgeChunker {
             }
             Matcher heading = HEADING.matcher(line);
             if (heading.matches()) {
+                String title = heading.group(2).trim();
+                if (PAGE.matcher(title).matches()) {
+                    skipContents = contentsPage(lines, index + 1);
+                    if (!skipContents) result.add(new Block("PAGE", title, 0, ++position));
+                    index++;
+                    continue;
+                }
+                if (skipContents) {
+                    index++;
+                    continue;
+                }
                 result.add(
                         new Block(
                                 "HEADING",
-                                heading.group(2).trim(),
+                                title,
                                 heading.group(1).length(),
                                 ++position));
+                index++;
+                continue;
+            }
+            if (skipContents) {
+                index++;
+                continue;
+            }
+            int sectionLevel = sectionLevel(line);
+            if (sectionLevel > 0) {
+                result.add(new Block("HEADING", line, sectionLevel, ++position));
                 index++;
                 continue;
             }
@@ -111,6 +139,7 @@ final class KnowledgeChunker {
                 String next = lines[index].trim();
                 if (next.isEmpty()
                         || HEADING.matcher(next).matches()
+                        || sectionLevel(next) > 0
                         || next.startsWith("|")
                         || next.startsWith("```")
                         || LIST.matcher(next).matches()) break;
@@ -122,6 +151,29 @@ final class KnowledgeChunker {
         return result;
     }
 
+    /** 只跳过有明确目录标题和多条页码目录项的页，原始文档仍然保留。 */
+    private static boolean contentsPage(String[] lines, int start) {
+        int first = start;
+        while (first < lines.length && lines[first].isBlank()) first++;
+        if (first >= lines.length || !"目录".equals(lines[first].trim())) return false;
+        int entries = 0;
+        for (int index = first + 1; index < lines.length; index++) {
+            String line = lines[index].trim();
+            Matcher heading = HEADING.matcher(line);
+            if (heading.matches() && PAGE.matcher(heading.group(2).trim()).matches()) break;
+            if (CONTENTS_ENTRY.matcher(line).matches() && ++entries >= 3) return true;
+        }
+        return false;
+    }
+
+    /** 数字章节标题与普通编号列表分开处理，避免标题和正文落入不同分片。 */
+    private static int sectionLevel(String line) {
+        if (CHAPTER.matcher(line).matches()) return 1;
+        Matcher section = SECTION.matcher(line);
+        if (!section.matches()) return 0;
+        return Math.min(6, section.group(1).split("\\.").length);
+    }
+
     private static List<KnowledgeChunkDraft> structured(
             List<Block> blocks, int max, int overlap, boolean allQuestions) {
         List<KnowledgeChunkDraft> result = new ArrayList<KnowledgeChunkDraft>();
@@ -131,15 +183,28 @@ final class KnowledgeChunker {
         String kind = "";
         int from = 0;
         int to = 0;
+        String page = "";
         for (Block block : blocks) {
+            if ("PAGE".equals(block.type)) {
+                flush(result, buffer, path, kind, from, to);
+                page = block.text;
+                // OCR 页标记是来源信息，不能继承上一页示例中的普通 Markdown 标题。
+                for (int index = 0; index < headings.length; index++)
+                    if (headings[index] != null && sectionLevel(headings[index]) == 0)
+                        headings[index] = null;
+                path = headingPath(page, headings);
+                kind = "";
+                from = 0;
+                to = 0;
+                continue;
+            }
             if ("HEADING".equals(block.type)) {
                 flush(result, buffer, path, kind, from, to);
-                headings[block.level - 1] = block.text;
-                for (int i = block.level; i < headings.length; i++) headings[i] = null;
-                List<String> next = new ArrayList<String>();
-                for (String heading : headings)
-                    if (heading != null && !heading.isBlank()) next.add(heading);
-                path = List.copyOf(next);
+                if (!block.text.equals(headings[block.level - 1])) {
+                    headings[block.level - 1] = block.text;
+                    for (int i = block.level; i < headings.length; i++) headings[i] = null;
+                }
+                path = headingPath(page, headings);
                 kind = "";
                 from = 0;
                 to = 0;
@@ -192,6 +257,14 @@ final class KnowledgeChunker {
         if (result.isEmpty() && !path.isEmpty())
             result.add(new KnowledgeChunkDraft(String.join(" › ", path), path, "PARAGRAPH", 0, 0));
         return result;
+    }
+
+    private static List<String> headingPath(String page, String[] headings) {
+        List<String> path = new ArrayList<String>();
+        if (!page.isBlank()) path.add(page);
+        for (String heading : headings)
+            if (heading != null && !heading.isBlank()) path.add(heading);
+        return List.copyOf(path);
     }
 
     private static String prefix(List<String> path, int max) {

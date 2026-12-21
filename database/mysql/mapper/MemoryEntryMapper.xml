@@ -3,27 +3,28 @@
 <mapper namespace="com.aic4j.mapper.MemoryEntryMapper">
     <!-- 按用户标识聚合长期记忆条目，并在数据库侧完成分页。 -->
     <select id="selectSubjectCounts" resultType="map">
-        SELECT e.user_key, COUNT(*) AS entry_count, s.external_id, k.name AS access_name
+        SELECT MIN(e.user_key) AS user_key, COUNT(*) AS entry_count,
+               MIN(s.external_id) AS external_id, MIN(k.name) AS access_name
         FROM ai_memory_entry e
-        LEFT JOIN aic4j_external_subject s ON s.id = e.user_key
+        LEFT JOIN aic4j_external_subject s ON CAST(s.id AS BINARY) = CAST(e.user_key AS BINARY)
         LEFT JOIN aic4j_access_key k ON k.id = s.access_key_id
         WHERE e.library_id = #{libraryId}
         <if test="userId != null and userId != ''">
-            AND (e.user_key LIKE CONCAT('%', #{userId}, '%') OR s.external_id LIKE CONCAT('%', #{userId}, '%'))
+            AND (CAST(e.user_key AS BINARY) LIKE CAST(CONCAT('%', #{userId}, '%') AS BINARY) OR CAST(s.external_id AS BINARY) LIKE CAST(CONCAT('%', #{userId}, '%') AS BINARY))
         </if>
-        GROUP BY e.user_key, s.external_id, k.name
-        ORDER BY COALESCE(s.external_id, e.user_key) ASC, e.user_key ASC
+        GROUP BY CAST(e.user_key AS BINARY)
+        ORDER BY CAST(COALESCE(MIN(s.external_id), MIN(e.user_key)) AS BINARY) ASC, CAST(MIN(e.user_key) AS BINARY) ASC
         LIMIT #{size} OFFSET #{offset}
     </select>
 
     <!-- 统计符合筛选条件的用户标识数量，供记忆库分页使用。 -->
     <select id="countDistinctSubjects" resultType="long">
-        SELECT COUNT(DISTINCT e.user_key)
+        SELECT COUNT(DISTINCT CAST(e.user_key AS BINARY))
         FROM ai_memory_entry e
-        LEFT JOIN aic4j_external_subject s ON s.id = e.user_key
+        LEFT JOIN aic4j_external_subject s ON CAST(s.id AS BINARY) = CAST(e.user_key AS BINARY)
         WHERE e.library_id = #{libraryId}
         <if test="userId != null and userId != ''">
-            AND (e.user_key LIKE CONCAT('%', #{userId}, '%') OR s.external_id LIKE CONCAT('%', #{userId}, '%'))
+            AND (CAST(e.user_key AS BINARY) LIKE CAST(CONCAT('%', #{userId}, '%') AS BINARY) OR CAST(s.external_id AS BINARY) LIKE CAST(CONCAT('%', #{userId}, '%') AS BINARY))
         </if>
     </select>
 </mapper>

@@ -80,6 +80,18 @@ public class KnowledgeController {
         return service.saveDocument(id, body);
     }
 
+    /** 使用已保存的原文预览新的分片，当前版本不受影响。 */
+    @PostMapping("/documents/{id}/rechunk/preview")
+    public Map<String, Object> previewRechunk(@PathVariable long id, @RequestBody JsonNode body) {
+        return service.previewRechunk(id, body);
+    }
+
+    /** 将已确认的分片保存为新草稿版本。 */
+    @PostMapping("/documents/{id}/rechunk")
+    public Map<String, Object> rechunk(@PathVariable long id, @RequestBody JsonNode body) {
+        return service.createRechunkVersion(id, body);
+    }
+
     /** 删除文档及其版本、分片和索引。 */
     @DeleteMapping("/documents/{id}")
     public void deleteDocument(@PathVariable long id) {
@@ -220,7 +232,7 @@ public class KnowledgeController {
         return List.of(
                 Map.of(
                         "instanceId",
-                        1,
+                        config.get("id"),
                         "instanceName",
                         config.get("name"),
                         "backendType",

@@ -2,6 +2,7 @@ package com.aic4j.controller.common;
 
 import com.aic4j.service.MemoryAccessDeniedException;
 import com.aic4j.service.MemoryConflictException;
+import com.aic4j.service.ConsoleAccessDeniedException;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,6 +17,11 @@ public class ApiErrorHandler {
     public ResponseEntity<Map<String, String>> forbidden(MemoryAccessDeniedException error) {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
                 .body(Map.of("message", error.getMessage()));
+    }
+
+    @ExceptionHandler(ConsoleAccessDeniedException.class)
+    public ResponseEntity<Map<String, String>> forbiddenConsole(ConsoleAccessDeniedException error) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", error.getMessage()));
     }
 
     /** 将并发冲突异常转换为统一响应。 */

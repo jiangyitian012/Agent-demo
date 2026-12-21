@@ -5,9 +5,13 @@ async function request<T>(method: string, path: string, body?: unknown, params?:
     if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value))
   }
   const isForm = body instanceof FormData
+  const headers: Record<string, string> = {}
+  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
+  const csrf = sessionStorage.getItem('aic4j:csrf')
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase()) && csrf) headers['X-AIC4J-CSRF'] = csrf
   const response = await fetch(url, {
     method,
-    headers: body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   })
   const content = await response.text()
@@ -15,7 +19,10 @@ async function request<T>(method: string, path: string, body?: unknown, params?:
   if (content) {
     try { data = JSON.parse(content) } catch { data = content }
   }
-  if (!response.ok) throw new Error(data?.message || '请求失败，请稍后重试')
+  if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event('aic4j:unauthorized'))
+    throw new Error(data?.message || '请求失败，请稍后重试')
+  }
   return { code: 200, data: data as T }
 }
 export function shouldIgnoreRequestError(error: unknown) {

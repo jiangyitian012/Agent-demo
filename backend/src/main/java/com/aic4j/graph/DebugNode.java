@@ -51,8 +51,8 @@ public class DebugNode implements NodeAction<AgentState> {
 
     private Map<String, Object> selectedInput(Map<String, Object> state) {
         List<String> keys;
-        if ("nlu".equals(name)) keys = List.of("message", "provider", "model", "history", "historyTurns");
-        else if ("dst".equals(name)) keys = List.of("message", "nlu", "history", "slots", "turn");
+        if ("nlu".equals(name)) keys = List.of("message", "provider", "model", "history", "historyTurns", "historyArchive");
+        else if ("dst".equals(name)) keys = List.of("message", "nlu", "history", "historyArchive", "slots", "turn");
         else if ("dpl".equals(name))
             keys = List.of("knowledgeId", "memoryLibraryId", "hasMemoryMounts", "nlu", "dst");
         else if ("context".equals(name))
@@ -63,7 +63,7 @@ public class DebugNode implements NodeAction<AgentState> {
                             "systemPrompt",
                             "provider",
                             "model",
-                            "history",
+                            "history", "historyArchive",
                             "slots",
                             "evidence",
                             "memories", "retrieval");

@@ -191,12 +191,13 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     public Map<String, Object> entries(long libraryId, JsonNode body) {
         library(libraryId);
         int page = Math.max(1, body.path("page").asInt(1));
-        String user = body.path("externalUserId").asText("").trim();
+        String user = body.path("externalUserId").asText("");
         String keyword = body.path("keyword").asText("").trim();
         String type = body.path("type").asText("").trim();
         QueryWrapper<MemoryEntry> query =
                 new QueryWrapper<MemoryEntry>().eq("library_id", libraryId);
-        if (!user.isEmpty()) query.eq("user_key", user);
+        // 旧数据库的默认排序规则可能忽略大小写和重音；按字节比较实体 ID。
+        if (!user.isEmpty()) query.apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", MemoryEntityId.require(user));
         if (!keyword.isEmpty()) {
             List<Long> matchingFields = new ArrayList<Long>();
             for (MemoryDetail detail :
@@ -233,7 +234,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     public Map<String, Object> subjects(long libraryId, String userId, int page, int pageSize) {
         library(libraryId);
         int size = Math.max(1, Math.min(100, pageSize));
-        String subjectFilter = userId == null || userId.isBlank() ? null : userId.trim();
+        String subjectFilter = userId == null || userId.isEmpty() ? null : MemoryEntityId.require(userId);
         long offset = (Math.max(1, (long) page) - 1) * size;
         long total = entries.countDistinctSubjects(libraryId, subjectFilter);
         List<Map<String, Object>> rows =
@@ -308,7 +309,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 entries.selectList(
                         new QueryWrapper<MemoryEntry>()
                                 .eq("library_id", libraryId)
-                                .eq("user_key", change.userKey)
+                                .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", change.userKey)
                                 .orderByDesc("id")
                                 .last("LIMIT 5000"))) {
             MemoryDetail target = details.selectById(item.id);
@@ -435,14 +436,13 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     @Transactional
     public int forgetSubject(long libraryId, String userKey) {
         library(libraryId);
-        if (userKey == null || userKey.isBlank() || userKey.length() > 120)
-            throw new IllegalArgumentException("用户标识不能为空且不能超过 120 字符");
+        MemoryEntityId.require(userKey);
         synchronized (lock(libraryId, userKey)) {
             List<MemoryEntry> items =
                     entries.selectList(
                             new QueryWrapper<MemoryEntry>()
                                     .eq("library_id", libraryId)
-                                    .eq("user_key", userKey));
+                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", userKey));
             for (MemoryEntry item : items) {
                 MemoryDetail detail = detail(item);
                 audit(item, detail, "DELETE", detail.status, "DELETED", "MEMBER");
@@ -467,7 +467,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                     entries.selectList(
                             new QueryWrapper<MemoryEntry>()
                                     .eq("library_id", libraryId)
-                                    .eq("user_key", entityId))) {
+                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", entityId))) {
                 MemoryDetail detail = details.selectById(item.id);
                 if (detail == null
                         || detail.ruleId == null
@@ -503,26 +503,34 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         long total = tasks.selectCount(query);
         query.orderByDesc("id").last(limit(page, 20));
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        for (MemoryTask item : tasks.selectList(query)) {
-            Map<String, Object> view = new LinkedHashMap<String, Object>();
-            view.put("taskId", id(item.id));
-            view.put("agentId", item.agentId);
-            view.put("ruleId", id(item.ruleId));
-            view.put("status", item.status);
-            view.put("attemptCount", item.attemptCount);
-            view.put("resultCount", item.resultCount);
-            view.put("errorCode", text(item.errorCode));
-            view.put("createdAt", item.createdAt);
-            view.put("updatedAt", item.updatedAt);
-            view.put("expiresAt", item.expiresAt);
-            view.put(
-                    "retryable",
-                    "FAILED".equals(item.status)
-                            && item.expiresAt.isAfter(LocalDateTime.now())
-                            && item.payloadCipher != null);
-            result.add(view);
-        }
+        for (MemoryTask item : tasks.selectList(query)) result.add(taskView(item));
         return page(result, total, page, 20);
+    }
+
+    public Map<String, Object> task(long libraryId, long taskId) {
+        library(libraryId);
+        MemoryTask item = tasks.selectById(taskId);
+        if (item == null || !Objects.equals(item.libraryId, libraryId))
+            throw new IllegalArgumentException("任务不存在");
+        return taskView(item);
+    }
+
+    private Map<String, Object> taskView(MemoryTask item) {
+        Map<String, Object> view = new LinkedHashMap<String, Object>();
+        view.put("taskId", id(item.id));
+        view.put("agentId", item.agentId);
+        view.put("ruleId", id(item.ruleId));
+        view.put("sourceId", text(item.sourceId));
+        view.put("status", item.status);
+        view.put("attemptCount", item.attemptCount);
+        view.put("resultCount", item.resultCount);
+        view.put("errorCode", text(item.errorCode));
+        view.put("createdAt", item.createdAt);
+        view.put("updatedAt", item.updatedAt);
+        view.put("expiresAt", item.expiresAt);
+        view.put("retryable", "FAILED".equals(item.status) && item.expiresAt != null
+                && item.expiresAt.isAfter(LocalDateTime.now()) && item.payloadCipher != null);
+        return view;
     }
 
     public void retryTask(long libraryId, long taskId) {
@@ -553,6 +561,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             view.put("accessMode", item.accessMode);
             view.put("usageHint", text(item.usageHint));
             view.put("entityIdField", text(item.entityIdField));
+            view.put("defaultEntityId", text(item.defaultEntityId));
             view.put("ruleIds", parse(item.ruleIdsJson));
             result.add(view);
         }
@@ -585,6 +594,18 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         item.ruleIdsJson = ids.toString();
         item.usageHint = optional(body, "usageHint", 500);
         item.entityIdField = optional(body, "entityIdField", 120);
+        if (body.has("defaultEntityId")) {
+            JsonNode value = body.get("defaultEntityId");
+            if (value == null || value.isNull() || (value.isTextual() && value.asText().isEmpty())) {
+                item.defaultEntityId = null;
+            } else {
+                if (!value.isTextual()) throw new IllegalArgumentException("默认实体 ID 格式无效");
+                String entity = MemoryEntityId.require(value.asText());
+                int size = entity.codePointCount(0, entity.length());
+                if (size < 4 || size > 64) throw new IllegalArgumentException("默认实体 ID 须为 4 至 64 个字符");
+                item.defaultEntityId = entity;
+            }
+        }
         if (create) mounts.insert(item);
         else mounts.updateById(item);
     }
@@ -598,7 +619,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                         .eq("library_id", libraryId));
     }
 
-    /** 仅召回当前用户、已生效且未过期的记忆。 */
+    /** 限定实体、规则和有效期；明确追问历史时附带已替代画像。 */
     public List<String> recall(
             long agentId, String userKey, Map<String, String> memoryEntities, String query) {
         return readMemories(agentId, userKey, memoryEntities, query, null);
@@ -633,8 +654,11 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             return List.of();
         }
         Map<String, List<String>> groups = new LinkedHashMap<String, List<String>>();
+        List<String> ordered = new ArrayList<String>();
         for (String kind : new String[] {"DEFERRED", "EVENT", "FACT", "PROFILE", "SKILL"})
             groups.put(kind, new ArrayList<String>());
+        boolean includeHistory = asksForMemoryHistory(query);
+        if (trace != null) trace.put("includeHistory", includeHistory);
         List<MemoryMount> bindings =
                 mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId));
         if (bindings.isEmpty() && agent.memoryLibraryId != null) {
@@ -669,11 +693,12 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             }
             List<MemoryEntry> candidates = new ArrayList<MemoryEntry>();
             List<MemoryEntry> unresolved = new ArrayList<MemoryEntry>();
+            Map<Long, String> fieldNames = new HashMap<Long, String>();
             List<MemoryEntry> found =
                     entries.selectList(
                             new QueryWrapper<MemoryEntry>()
                                     .eq("library_id", binding.libraryId)
-                                    .eq("user_key", entityId)
+                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", entityId)
                                     .orderByDesc("id")
                                     .last("LIMIT 5000"));
             int inactiveOrExpired = 0;
@@ -682,7 +707,9 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             for (MemoryEntry item : found) {
                 MemoryDetail detail = details.selectById(item.id);
                 if (detail != null) {
-                    if (!"ACTIVE".equals(detail.status)
+                    boolean historicalProfile = includeHistory && "PROFILE".equals(detail.type)
+                            && "SUPERSEDED".equals(detail.status);
+                    if (!"ACTIVE".equals(detail.status) && !historicalProfile
                             && !("DEFERRED".equals(detail.status) && "EVENT".equals(detail.type))) {
                         inactiveOrExpired++; continue;
                     }
@@ -694,6 +721,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                         if (detail.ruleId != null && id.asLong() == detail.ruleId) selected = true;
                     if (!selected) { filteredByRule++; continue; }
                     if ("PROFILE".equals(detail.type) && !profileFieldExists(detail)) { filteredByContext++; continue; }
+                    if ("PROFILE".equals(detail.type))
+                        fieldNames.put(item.id, text(detail.fieldName) + " " + text(detail.fieldCode));
                     if (!MemoryEventRecall.include(
                             detail,
                             eventMetadata.selectById(detail.id),
@@ -711,10 +740,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             candidates.addAll(unresolved);
             Map<String, Object> ranking =
                     trace == null ? null : new LinkedHashMap<String, Object>();
-            List<MemoryEntry> ranked =
-                    trace == null
-                            ? semantic.rank(binding.libraryId, query, candidates)
-                            : semantic.rankForDebug(binding.libraryId, query, candidates, ranking);
+            List<MemoryEntry> ranked = semantic.rankForDebug(
+                    binding.libraryId, query, candidates, ranking, fieldNames);
             List<Map<String, Object>> selected = new ArrayList<Map<String, Object>>();
             for (MemoryEntry item : ranked) {
                 MemoryDetail detail = details.selectById(item.id);
@@ -725,10 +752,15 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                                 ? item.content
                                 : MemoryEventRecall.label(
                                         detail, eventMetadata.selectById(item.id), item.content);
-                if (detail != null && "PROFILE".equals(kind))
-                    content = text(detail.fieldName) + "：" + content;
+                if (detail != null && "PROFILE".equals(kind)) {
+                    String label = "SUPERSEDED".equals(detail.status)
+                            ? "历史画像（已替代，不代表当前偏好）" : "当前画像";
+                    String captured = detail.capturedAt == null ? "" : "，记录时间=" + detail.capturedAt;
+                    content = label + captured + "，" + text(detail.fieldName) + "：" + content;
+                }
                 if (detail != null && "SKILL".equals(kind)) content = "可参考的历史方法：" + content;
                 groups.get(kind).add(content);
+                ordered.add(content);
                 if (trace != null && selected.size() < 20) {
                     Map<String, Object> view = new LinkedHashMap<String, Object>();
                     view.put("entryId", item.id);
@@ -749,14 +781,27 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 detailTrace.put("selected", selected);
             }
         }
-        // 每类先保留少量结果，避免大量新事件挤掉用户画像或事实。
+        // 具体问题优先保留相关性顺序；宽泛询问时再按类型均衡。
         Set<String> result = new LinkedHashSet<String>();
+        if (!MemoryRelevance.broad(query)) {
+            for (String item : ordered) if (result.size() < 5) result.add(item);
+            return new ArrayList<String>(result);
+        }
         for (List<String> group : groups.values())
             for (int index = 0; index < Math.min(3, group.size()) && result.size() < 20; index++)
                 result.add(group.get(index));
         for (List<String> group : groups.values())
             for (String item : group) if (result.size() < 20) result.add(item);
         return new ArrayList<String>(result);
+    }
+
+    /** 只有用户明确询问过去时，才将已替代画像作为历史证据。 */
+    private boolean asksForMemoryHistory(String query) {
+        if (query == null) return false;
+        String text = query.toLowerCase(Locale.ROOT);
+        for (String term : new String[] {"以前", "之前", "过去", "曾经", "原来", "原先", "最初", "旧值", "历史", "previous", "formerly", "used to"})
+            if (text.contains(term)) return true;
+        return false;
     }
 
     private boolean profileFieldExists(MemoryDetail detail) {
@@ -789,6 +834,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             bindings.add(implicit);
         }
         Set<String> sessionEntities = new LinkedHashSet<String>();
+        // 同一轮消息在多个规则下产生的任务共享来源编号，便于追踪整轮变化。
+        String sourceId = UUID.randomUUID().toString();
         for (MemoryMount binding : bindings) {
             String bound = entityId(binding, userKey, memoryEntities);
             if (bound != null) sessionEntities.add(bound);
@@ -810,7 +857,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                     task.agentId = agentId;
                     task.ruleId = rule.id;
                     task.userKey = entityId;
-                    task.sourceId = UUID.randomUUID().toString();
+                    task.sourceId = sourceId;
                     task.status = "PENDING";
                     task.attemptCount = 0;
                     task.resultCount = 0;
@@ -840,7 +887,8 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                         throw new IllegalStateException("无法保存记忆抽取任务", error);
                     }
                     tasks.insert(task);
-                    created.add(Map.of("libraryId", task.libraryId, "taskId", task.id, "status", task.status));
+                    created.add(Map.of("libraryId", task.libraryId, "taskId", task.id,
+                            "sourceId", task.sourceId, "status", task.status));
                 }
             }
         }
@@ -931,6 +979,11 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     }
 
     private String entityId(MemoryMount binding, String userKey, Map<String, String> entities) {
+        String specific = "aic4jLibrary_" + binding.libraryId;
+        if (entities.containsKey(specific)) {
+            String value = entities.get(specific);
+            return value == null || value.isBlank() ? null : value;
+        }
         String field = text(binding.entityIdField);
         if (field.isEmpty() || "external_user_id".equals(field))
             return entities.getOrDefault("external_user_id", userKey);
@@ -938,7 +991,6 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         return entities.get(field);
     }
 
-    @Scheduled(fixedDelay = 3000)
     public void processTasks() {
         LocalDateTime now = LocalDateTime.now();
         deferredContexts.delete(new QueryWrapper<MemoryDeferredContext>().lt("expires_at", now));
@@ -1029,6 +1081,9 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 tasks.selectOne(
                         new QueryWrapper<MemoryTask>().eq("id", task.id).last("FOR UPDATE"));
         if (locked == null || !"RUNNING".equals(locked.status)) return 0;
+        // 以数据库中的时间精度比较来源；DATETIME 可能将毫秒四舍五入，
+        // 混用内存中的纳秒时间会把稍后的写入误判为旧任务。
+        task.createdAt = locked.createdAt;
         if (agents.selectById(agent.id) == null
                 || rules.selectById(rule.id) == null
                 || !writableBinding(task)) {
@@ -1137,7 +1192,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                     entries.selectList(
                             new QueryWrapper<MemoryEntry>()
                                     .eq("library_id", task.libraryId)
-                                    .eq("user_key", task.userKey)
+                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", task.userKey)
                                     .eq("content", content))) {
                 MemoryDetail old = details.selectById(existing.id);
                 if (old != null
@@ -1463,7 +1518,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                     tasks.selectCount(
                             new QueryWrapper<MemoryTask>()
                                     .eq("library_id", current.libraryId)
-                                    .eq("user_key", current.userKey)
+                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", current.userKey)
                                     .eq("rule_id", rule.id)
                                     .lt("id", original.id)
                                     .ne("id", current.id)
@@ -1504,7 +1559,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 entries.selectList(
                         new QueryWrapper<MemoryEntry>()
                                 .eq("library_id", task.libraryId)
-                                .eq("user_key", task.userKey))) {
+                                .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", task.userKey))) {
             MemoryDetail detail = details.selectById(item.id);
             if (detail == null
                     || !Objects.equals(detail.ruleId, rule.id)
@@ -1697,7 +1752,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 null,
                 new UpdateWrapper<MemoryTask>()
                         .eq("library_id", libraryId)
-                        .eq("user_key", userKey)
+                        .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", userKey)
                         .in("status", "PENDING", "RUNNING", "RETRY", "FAILED")
                         .set("status", "CANCELLED")
                         .set("payload_cipher", null)
@@ -1715,6 +1770,9 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                         .set("payload_cipher", null)
                         .set("updated_at", LocalDateTime.now()));
     }
+
+    /** 迁移与普通记忆写入共用实体锁，避免在单实例内并发覆盖。 */
+    public Object subjectLock(long libraryId, String userKey) { return lock(libraryId, userKey); }
 
     private Object lock(long libraryId, String userKey) {
         return locks[Math.floorMod(Objects.hash(libraryId, userKey), locks.length)];

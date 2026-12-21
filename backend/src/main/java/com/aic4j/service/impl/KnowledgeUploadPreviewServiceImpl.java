@@ -5,6 +5,7 @@ import com.aic4j.mapper.KnowledgeResourceMapper;
 import com.aic4j.model.KnowledgePreparedUpload;
 import com.aic4j.service.KnowledgeManagementService;
 import com.aic4j.service.KnowledgeUploadPreviewService;
+import com.aic4j.security.TenantContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -50,7 +51,8 @@ public class KnowledgeUploadPreviewServiceImpl implements KnowledgeUploadPreview
                 worker.execute(
                         new Runnable() {
                             public void run() {
-                                prepare(job);
+                                TenantContext.set(job.tenantId);
+                                try { prepare(job); } finally { TenantContext.clear(); }
                             }
                         });
             } catch (RuntimeException error) {
@@ -169,6 +171,7 @@ public class KnowledgeUploadPreviewServiceImpl implements KnowledgeUploadPreview
             }
             Job job = new Job();
             job.token = UUID.randomUUID().toString();
+            job.tenantId = TenantContext.require();
             job.bytes = bytes;
             job.filename = filename;
             job.mime = mime;
@@ -216,7 +219,8 @@ public class KnowledgeUploadPreviewServiceImpl implements KnowledgeUploadPreview
             throw new IllegalArgumentException("预览标识无效");
         synchronized (jobs) {
             Job job = jobs.get(token);
-            if (job == null) throw new IllegalArgumentException("预览不存在或已过期");
+            if (job == null || job.tenantId != TenantContext.require())
+                throw new IllegalArgumentException("预览不存在或已过期");
             return job;
         }
     }
@@ -238,6 +242,7 @@ public class KnowledgeUploadPreviewServiceImpl implements KnowledgeUploadPreview
     }
 
     private static final class Job {
+        long tenantId;
         String token;
         String filename;
         String mime;
