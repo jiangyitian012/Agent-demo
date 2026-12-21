@@ -2,18 +2,19 @@
 import { request, jsonRequest } from '../api'
 import AgentMemoryMounts from '../views/config/AgentMemoryMounts.vue'
 import AgentPlugins from './AgentPlugins.vue'
+import AgentSkillMounts from './AgentSkillMounts.vue'
 import VoiceDebug from './VoiceDebug.vue'
 import { hasPermission } from '../permissions'
 
 /** 将模型、提示词、知识与记忆集中到智能体配置和调试工作区。 */
 export default {
-  components: { AgentMemoryMounts, AgentPlugins, VoiceDebug },
+  components: { AgentMemoryMounts, AgentPlugins, AgentSkillMounts, VoiceDebug },
   props: { agent: { type: Object, required: true }, readOnly: { type: Boolean, default: false } },
   emits: ['back'],
   data() {
     return {
       form: { ...this.agent }, models: [], prompts: [], knowledge: [], error: '', notice: '', saving: false,
-      userId: 'demo-user', sessionId: crypto.randomUUID(), message: '', messages: [], result: null, sending: false,
+      userId: 'demo-user', sessionId: crypto.randomUUID(), message: '', messages: [], result: null, sending: false, confirmTools: false,
       entitiesText: '{}', toolModels: [], tab: 'text', executionNotice: '', memoryTaskNotice: '', memoryTaskTimer: null, memoryTaskVersion: 0,
       settings: { historyTurns: 6, historyArchiveEnabled: false, voiceMode: 'TEXT', asrConfigId: null, ttsConfigId: null, voiceId: 'stella' }, savedSettings: null
     }
@@ -27,6 +28,7 @@ export default {
   beforeUnmount() { this.stopMemoryTaskWatch() },
   computed: {
     canEditSettings() { return !this.readOnly && hasPermission('tenant.models.read') && hasPermission('tenant.prompts.read') && hasPermission('tenant.knowledge.read') && hasPermission('tenant.memory.read') },
+    canReadSkills() { return hasPermission('tenant.skills.read') },
     canDebug() { return hasPermission('tenant.graph.run') && hasPermission('tenant.knowledge.read') && hasPermission('tenant.memory.read') },
     canReadMemory() { return hasPermission('tenant.memory.read') },
     canWriteMemory() { return hasPermission('tenant.memory.write') },
@@ -100,7 +102,7 @@ export default {
         const memoryEntities = JSON.parse(this.entitiesText || '{}')
         if (!memoryEntities || Array.isArray(memoryEntities) || typeof memoryEntities !== 'object') throw new Error('记忆实体字段须为 JSON 对象')
         const result = await request('/graph/chat', jsonRequest('POST', {
-          agentId: this.form.id, userId: this.userId, sessionId: this.sessionId, message: content, memoryEntities
+          agentId: this.form.id, userId: this.userId, sessionId: this.sessionId, message: content, memoryEntities, confirmTools: this.confirmTools
         }))
         this.messages.push({ role: '用户', text: content }, { role: '智能体', text: result.response })
         this.message = ''; this.result = result
@@ -112,7 +114,7 @@ export default {
         if (result.memoryWrite && result.memoryWrite.status === 'QUEUED') this.watchMemoryTasks(result.memoryWrite.tasks || [])
         else { this.stopMemoryTaskWatch(); this.memoryTaskNotice = '' }
         this.executionNotice = notes.join('；')
-      } catch (error) { this.error = error.message } finally { this.sending = false }
+      } catch (error) { this.error = error.message } finally { this.sending = false; this.confirmTools = false }
     }
   }
 }
@@ -132,7 +134,8 @@ export default {
       <template v-if="settings.voiceMode === 'CASCADE'"><div class="form-field"><label>识别 ASR</label><select v-model="settings.asrConfigId"><option :value="null">选择语音识别模型</option><option v-for="item in asrModels" :key="item.id" :value="item.id">{{ item.name }}</option></select></div><div class="form-field"><label>对话 LLM</label><input :value="form.provider + ' / ' + form.model" disabled></div><div class="form-field"><label>合成 TTS</label><select v-model="settings.ttsConfigId"><option :value="null">选择语音合成模型</option><option v-for="item in ttsModels" :key="item.id" :value="item.id">{{ item.name }}</option></select></div><div class="form-field"><label>音色</label><select v-model="settings.voiceId"><option value="stella">海星 · 女声</option><option value="tide">暗潮 · 男声</option></select><p>模型在“模型配置”中维护；配置保存后可使用语音调试。</p></div></template>
       <h2>知识库</h2><div class="form-field"><label>绑定知识库</label><select v-model="form.knowledgeId"><option :value="null">不使用知识库</option><option v-for="item in knowledge" :key="item.id" :value="item.id">{{ item.name }}</option></select><p>已配置向量和重排序模型时，默认召回 20 条并保留最相关的 5 条。</p></div>
       <h2>长期记忆</h2><p class="hint">挂载记忆库并指定实体 ID 来源。相同实体在不同会话中可使用同一份长期记忆。</p><AgentMemoryMounts v-if="canReadMemory" :agent-id="form.id" :editable="canEditSettings && canWriteMemory" />
-      <h2>自定义工具</h2><AgentPlugins :agent-id="form.id" :editable="canEditSettings" /></fieldset>
+      <h2>自定义工具</h2><AgentPlugins :agent-id="form.id" :editable="canEditSettings" />
+      <h2>技能库</h2><AgentSkillMounts v-if="canReadSkills" :agent-id="Number(form.id)" :editable="canEditSettings" /><p v-else class="hint">当前账号没有技能查看权限。</p></fieldset>
     </section>
     <section v-if="canDebug" class="card debug">
       <div class="card-head"><div><h2>对话调试</h2><p>调试使用已保存的智能体配置。</p></div><button class="subtle" @click="newSession">新建会话</button></div>
@@ -140,7 +143,7 @@ export default {
       <details><summary>自定义记忆实体字段（可选）</summary><input v-model="entitiesText" @change="newSession" placeholder='例如 {"customerId":"客户001"}'><p class="hint">切换实体字段后会自动创建新会话，避免混用历史。</p></details>
       <div class="debug-tabs"><button :class="{ active: tab === 'text' }" @click="tab = 'text'">文本调试</button><button :class="{ active: tab === 'voice' }" @click="tab = 'voice'">语音调试</button></div>
       <template v-if="tab === 'text'"><div class="chat"><div v-if="!messages.length" class="hint">保存配置后发送消息，查看回答和当前图运行结果。</div><div v-for="(item, index) in messages" :key="index" class="chat-message"><strong>{{ item.role }}</strong><p>{{ item.text }}</p></div></div>
-      <form @submit.prevent="send"><textarea v-model="message" rows="3" placeholder="输入消息" @keydown.ctrl.enter.prevent="send"></textarea><div class="send-row"><span class="hint">会话 {{ sessionId.slice(0, 8) }}</span><button class="primary" :disabled="sending || !userId.trim()">{{ sending ? '运行中…' : '发送' }}</button></div></form>
+      <form @submit.prevent="send"><textarea v-model="message" rows="3" placeholder="输入消息" @keydown.ctrl.enter.prevent="send"></textarea><label class="hint"><input v-model="confirmTools" type="checkbox"> 同意本次调用技能已授权的外部工具</label><div class="send-row"><span class="hint">会话 {{ sessionId.slice(0, 8) }}</span><button class="primary" :disabled="sending || !userId.trim()">{{ sending ? '运行中…' : '发送' }}</button></div></form>
       <p v-if="executionNotice" class="hint">{{ executionNotice }}</p><p v-if="memoryTaskNotice" class="hint" aria-live="polite">{{ memoryTaskNotice }}</p><details v-if="result && result.evidence && result.evidence.length"><summary>查看知识来源（{{ result.evidence.length }} 条）</summary><p v-for="hit in result.evidence" :key="hit.chunkId"><strong>{{ sourceLabel(hit) }}</strong><br>{{ hit.quoteText }}</p></details>
       <details v-if="result"><summary>查看图执行结果</summary><pre>{{ JSON.stringify(result, null, 2) }}</pre></details></template>
       <VoiceDebug v-else-if="savedSettings" :key="sessionId" :agent-id="form.id" :user-id="userId" :session-id="sessionId" :settings="savedSettings" :entities-text="entitiesText" />

@@ -35,6 +35,7 @@ public class PermissionServiceImpl implements PermissionService {
     private final UserRoleMapper userRoles;
     private final TenantPermissionGrantMapper grants;
     private final RbacInitializationMapper initialized;
+    private final SkillPermissionInitializationMapper skillInitialized;
     private final TenantMapper tenants;
     private final AdminUserMapper users;
     private final SecurityAuditMapper audits;
@@ -42,10 +43,10 @@ public class PermissionServiceImpl implements PermissionService {
 
     public PermissionServiceImpl(PermissionDefinitionMapper definitions, PermissionRoleMapper roles,
             RolePermissionMapper rolePermissions, UserRoleMapper userRoles, TenantPermissionGrantMapper grants,
-            RbacInitializationMapper initialized, TenantMapper tenants, AdminUserMapper users,
+            RbacInitializationMapper initialized, SkillPermissionInitializationMapper skillInitialized, TenantMapper tenants, AdminUserMapper users,
             SecurityAuditMapper audits, TransactionTemplate transactions) {
         this.definitions = definitions; this.roles = roles; this.rolePermissions = rolePermissions;
-        this.userRoles = userRoles; this.grants = grants; this.initialized = initialized;
+        this.userRoles = userRoles; this.grants = grants; this.initialized = initialized; this.skillInitialized = skillInitialized;
         this.tenants = tenants; this.users = users; this.audits = audits; this.transactions = transactions;
     }
 
@@ -59,7 +60,7 @@ public class PermissionServiceImpl implements PermissionService {
             row.plane = item.plane(); row.kind = item.kind(); row.groupName = item.group(); row.enabled = true; row.sortOrder = order++;
             try { definitions.insert(row); } catch (DuplicateKeyException concurrent) { /* 另一实例已注册。 */ }
         }
-        for (Tenant tenant : tenants.selectList(null)) initializeTenant(tenant.id);
+        for (Tenant tenant : tenants.selectList(null)) { initializeTenant(tenant.id); initializeSkillPermissions(tenant.id); }
     }
 
     public void initializeTenant(final long tenantId) {
@@ -83,10 +84,44 @@ public class PermissionServiceImpl implements PermissionService {
                     for (AdminUser user : users.selectList(new QueryWrapper<AdminUser>().eq("tenant_id", tenantId).eq("role_name", "TENANT_MEMBER")))
                         addUserRole(tenantId, user.id, member.id);
                     RbacInitialization marker = new RbacInitialization(); marker.id = tenantId;
-                    marker.completedAt = LocalDateTime.now(); initialized.insert(marker); return null;
+                    marker.completedAt = LocalDateTime.now(); initialized.insert(marker);
+                    SkillPermissionInitialization skillMarker = new SkillPermissionInitialization();
+                    skillMarker.id = tenantId; skillMarker.completedAt = LocalDateTime.now(); skillInitialized.insert(skillMarker);
+                    return null;
                 }
             });
         } finally { restore(previous); }
+    }
+
+    /** 旧租户仅按原智能体和图权限上限补齐一次技能能力，不修改成员角色。 */
+    private void initializeSkillPermissions(final long tenantId) {
+        final Long previous = TenantContext.optional();
+        try {
+            transactions.execute(new TransactionCallback<Void>() {
+                public Void doInTransaction(org.springframework.transaction.TransactionStatus status) {
+                    Tenant locked = tenants.selectOne(new QueryWrapper<Tenant>().eq("id", tenantId).last("FOR UPDATE"));
+                    if (locked == null || skillInitialized.selectById(tenantId) != null) return null;
+                    TenantContext.set(tenantId);
+                    if (hasTenantGrant("menu.tenant.agents")) addSkillGrant(tenantId, "menu.tenant.skills");
+                    if (hasTenantGrant("tenant.agents.read")) addSkillGrant(tenantId, "tenant.skills.read");
+                    if (hasTenantGrant("tenant.agents.write")) {
+                        addSkillGrant(tenantId, "tenant.skills.write"); addSkillGrant(tenantId, "tenant.skills.publish");
+                    }
+                    if (hasTenantGrant("tenant.graph.run")) addSkillGrant(tenantId, "tenant.skills.run");
+                    SkillPermissionInitialization marker = new SkillPermissionInitialization();
+                    marker.id = tenantId; marker.completedAt = LocalDateTime.now(); skillInitialized.insert(marker); return null;
+                }
+            });
+        } finally { restore(previous); }
+    }
+
+    private boolean hasTenantGrant(String code) {
+        return grants.selectCount(new QueryWrapper<TenantPermissionGrant>().eq("permission_code", code)) > 0;
+    }
+
+    private void addSkillGrant(long tenantId, String code) {
+        if (hasTenantGrant(code)) return;
+        TenantPermissionGrant grant = new TenantPermissionGrant(); grant.tenantId = tenantId; grant.permissionCode = code; grants.insert(grant);
     }
 
     public Set<String> effective(ConsoleIdentity identity) {

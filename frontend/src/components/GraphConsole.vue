@@ -13,7 +13,7 @@ export default {
       nodes: [
         { id: 'nlu', title: 'NLU', subtitle: '自然语言理解', description: '识别本轮意图与摘要' },
         { id: 'dst', title: 'DST', subtitle: '对话状态跟踪', description: '恢复并更新会话历史' },
-        { id: 'dpl', title: 'DPL', subtitle: '对话策略规划', description: '选择知识与记忆上下文' },
+        { id: 'dpl', title: 'DPL', subtitle: '对话策略规划', description: '选择技能及知识、记忆上下文' },
         { id: 'nlg', title: 'NLG', subtitle: '自然语言生成', description: '调用模型生成最终回复' }
       ]
     }
@@ -77,7 +77,7 @@ export default {
     <div class="flow">
       <template v-for="(node, index) in nodes" :key="node.id"><button class="node" :class="{ chosen: selected === node.id }" @click="selected = node.id"><span class="node-number">0{{ index + 1 }}</span><strong>{{ node.title }}</strong><span>{{ node.subtitle }}</span><small>{{ node.description }}</small></button><div v-if="index < nodes.length - 1" class="flow-arrow">→</div></template>
     </div>
-    <p class="flow-explanation">DPL 会根据配置选择直接生成回复，或先进入知识与记忆上下文节点。检查点历史中可查看实际路径。</p>
+    <p class="flow-explanation">DPL 后会按权限选择技能并调整资源计划，再决定直接回复或先读取知识与记忆。检查点历史中可查看实际路径。</p>
   </section>
   <div class="workspace">
     <section class="card chat-panel">

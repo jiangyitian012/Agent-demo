@@ -15,6 +15,8 @@ import com.aic4j.entity.KnowledgeSettings;
 import com.aic4j.entity.RetrievalModel;
 import com.aic4j.controller.open.OpenChatController;
 import com.aic4j.controller.open.OpenMemoryController;
+import com.aic4j.service.UserTokenService;
+import com.aic4j.service.SkillService;
 import com.aic4j.mapper.AgentMapper;
 import com.aic4j.mapper.MemoryTaskMapper;
 import com.aic4j.mapper.KnowledgeVersionMapper;
@@ -73,6 +75,8 @@ class MemoryEventIntegrationTest {
     @Autowired private MemoryExternalService externalMemory;
     @Autowired private OpenChatController openChat;
     @Autowired private OpenMemoryController openMemory;
+    @Autowired private UserTokenService userTokens;
+    @Autowired private SkillService skills;
     @Autowired private AccessKeyService accessKeys;
     @Autowired private ExternalSubjectService externalSubjects;
     @Autowired private KnowledgeManagementServiceImpl knowledgeImpl;
@@ -133,8 +137,10 @@ class MemoryEventIntegrationTest {
     void externalClientsAreIsolatedAndRotationKeepsTheirNamespace() {
         Map<String, Object> firstKey = accessKeys.create("接入方甲", agentId);
         Map<String, Object> secondKey = accessKeys.create("接入方乙", agentId);
-        String first = "Bearer " + firstKey.get("token");
-        String second = "Bearer " + secondKey.get("token");
+        final String firstCredential = "Bearer " + firstKey.get("token");
+        String secondCredential = "Bearer " + secondKey.get("token");
+        String first = "Bearer " + userTokens.issue(firstCredential, agentId, "相同用户", 900).get("accessToken");
+        String second = "Bearer " + userTokens.issue(secondCredential, agentId, "相同用户", 900).get("accessToken");
         ObjectNode input = json.createObjectNode(); input.put("entityId", "相同用户"); input.put("ruleId", ruleId);
         input.put("type", "FACT"); input.put("content", "我喜欢茉莉花茶");
         openMemory.add(agentId, libraryId, first, "same-request", input);
@@ -147,7 +153,7 @@ class MemoryEventIntegrationTest {
         sharedMount.put("entityIdField", "userId"); sharedMount.putArray("ruleIds").add(ruleId);
         memory.saveMount(otherAgent.id, libraryId, sharedMount);
         Map<String, Object> sharedKey = accessKeys.create("同一接入方另一凭据", otherAgent.id, ((Number) firstKey.get("id")).longValue());
-        String shared = "Bearer " + sharedKey.get("token");
+        String shared = "Bearer " + userTokens.issue("Bearer " + sharedKey.get("token"), otherAgent.id, "相同用户", 900).get("accessToken");
         assertEquals(1, ((List<?>) openMemory.search(otherAgent.id, libraryId, shared, subject).get("items")).size());
         String session = UUID.randomUUID().toString();
         String firstInternal = externalSubjects.scoped(((Number) firstKey.get("id")).longValue(), "相同用户");
@@ -166,9 +172,10 @@ class MemoryEventIntegrationTest {
             public void execute() { openMemory.task(agentId, libraryId, taskId, second, subject); }
         });
         Map<String, Object> rotated = accessKeys.rotate(((Number) firstKey.get("id")).longValue());
-        String replacement = "Bearer " + rotated.get("token");
+        String replacementCredential = "Bearer " + rotated.get("token");
+        String replacement = "Bearer " + userTokens.issue(replacementCredential, agentId, "相同用户", 900).get("accessToken");
         assertThrows(SecurityException.class, new org.junit.jupiter.api.function.Executable() {
-            public void execute() { accessKeys.authenticate(first, agentId); }
+            public void execute() { accessKeys.authenticate(firstCredential, agentId); }
         });
         assertEquals(1, ((List<?>) openMemory.search(agentId, libraryId, replacement, subject).get("items")).size());
         assertEquals("PENDING", openMemory.task(agentId, libraryId, taskId, replacement, subject).get("status"));
@@ -289,6 +296,46 @@ class MemoryEventIntegrationTest {
         assertTrue(result.get("memories").toString().contains("茉莉花茶"));
         assertEquals("QUEUED", ((Map<?, ?>) result.get("memoryWrite")).get("status"));
         assertEquals("CONTEXT", ((Map<?, ?>) result.get("dpl")).get("mode"));
+    }
+
+    /** 验证技能同时使用授权知识与当前实体记忆，其他实体不能读到该记忆。 */
+    @Test
+    void skillGraphUsesAuthorizedKnowledgeAndOnlyCurrentEntityMemory() throws Exception {
+        ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "技能联合知识库");
+        long kb = ((Number) knowledge.save(null, kbBody).get("knowledgeId")).longValue();
+        Map<String, Object> uploaded = uploadText(kb, "skill-combined-doc", "Agent 核心组成包括模型、上下文和工具。");
+        long documentVersion = ((Number) ((Map<?, ?>) uploaded.get("version")).get("versionId")).longValue();
+        ObjectNode reason = json.createObjectNode(); reason.put("reason", "隔离测试");
+        knowledge.versionAction(documentVersion, "PUBLISHED", reason);
+        Agent agent = agents.selectById(agentId); agent.knowledgeId = kb; agents.updateById(agent);
+
+        ObjectNode fact = json.createObjectNode(); fact.put("entityId", "甲"); fact.put("ruleId", ruleId);
+        fact.put("type", "FACT"); fact.put("content", "我喜欢茉莉花茶");
+        externalMemory.add(agentId, libraryId, "skill-combined-memory", fact, false);
+
+        String code = "combined-" + UUID.randomUUID().toString().substring(0, 8);
+        Map<String, Object> skill = skills.create(json.valueToTree(Map.of("code", code, "name", "联合检索技能", "description", "同时查询知识和当前用户记忆")));
+        long skillId = ((Number) skill.get("id")).longValue();
+        String markdown = "---\nname: " + code + "\ndescription: 查询授权知识与当前用户记忆\n---\n# 步骤\n结合资料回答。";
+        Map<String, Object> draft = skills.createVersion(skillId, json.valueToTree(Map.of("versionNo", "1.0.0", "markdown", markdown,
+                "knowledgeMode", "REQUIRE", "memoryMode", "REQUIRE")));
+        long versionId = ((Number) draft.get("id")).longValue();
+        skills.submit(skillId, versionId); skills.publish(skillId, versionId);
+        skills.saveBinding(agentId, null, json.valueToTree(Map.of("skillId", skillId, "versionId", versionId, "triggerMode", "EXPLICIT")));
+        ConsoleContext.set(new ConsoleIdentity(1, 1, 1, "test-admin", "TENANT_ADMIN", false, "", ""));
+
+        String first = session("甲");
+        Map<String, Object> result = graph.chatWithSkill(agentId, "甲", first, "Agent 核心是什么？我喜欢什么茶？", Map.of(), code, Map.of(), false);
+        assertEquals(code, ((Map<?, ?>) result.get("skill")).get("code"));
+        assertFalse(((List<?>) result.get("evidence")).isEmpty());
+        assertTrue(result.get("memories").toString().contains("茉莉花茶"));
+        assertTrue(Boolean.TRUE.equals(((Map<?, ?>) result.get("dpl")).get("useKnowledge")));
+        assertTrue(Boolean.TRUE.equals(((Map<?, ?>) result.get("dpl")).get("useMemory")));
+
+        String second = session("乙");
+        Map<String, Object> other = graph.chatWithSkill(agentId, "乙", second, "Agent 核心是什么？我喜欢什么茶？", Map.of(), code, Map.of(), false);
+        assertFalse(((List<?>) other.get("evidence")).isEmpty());
+        assertFalse(other.get("memories").toString().contains("茉莉花茶"));
     }
 
     @Test

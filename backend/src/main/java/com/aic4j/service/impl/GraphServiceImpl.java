@@ -19,6 +19,7 @@ import com.aic4j.graph.DplNode;
 import com.aic4j.graph.DstNode;
 import com.aic4j.graph.NlgNode;
 import com.aic4j.graph.NluNode;
+import com.aic4j.graph.SkillNode;
 import com.aic4j.mapper.AgentMapper;
 import com.aic4j.mapper.AgentOptionsMapper;
 import com.aic4j.mapper.AgentContextOptionsMapper;
@@ -90,6 +91,7 @@ public class GraphServiceImpl implements GraphService {
             NluNode nlu,
             DstNode dst,
             DplNode dpl,
+            SkillNode skill,
             ContextNode context,
             NlgNode nlg,
             MemoryManagementService memory,
@@ -107,7 +109,7 @@ public class GraphServiceImpl implements GraphService {
         this.memory = memory;
         this.permissions = permissions;
         for (int index = 0; index < locks.length; index++) locks[index] = new Object();
-        StateGraph<AgentState> builder = createGraph(nlu, dst, dpl, context, nlg, false);
+        StateGraph<AgentState> builder = createGraph(nlu, dst, dpl, skill, context, nlg, false);
         // compile 将图结构固定为可执行对象，并让每个节点状态交给 RedisSaver 保存。
         graph =
                 builder.compile(
@@ -118,9 +120,9 @@ public class GraphServiceImpl implements GraphService {
         // 会话授权在一小时后失效；检查点多保留一分钟，避免边界时间提前丢失状态。
         RedisSaver compatibleSaver = RedisSaver.builder().redissonClient(redis)
                 .keyNamingStrategy(compatibleKeys).ttl(61, TimeUnit.MINUTES).build();
-        compatibleGraph = createGraph(nlu, dst, dpl, context, nlg, false).compile(
+        compatibleGraph = createGraph(nlu, dst, dpl, skill, context, nlg, false).compile(
                 CompileConfig.builder().checkpointSaver(compatibleSaver).releaseThread(false).build());
-        StateGraph<AgentState> debugBuilder = createGraph(nlu, dst, dpl, context, nlg, true);
+        StateGraph<AgentState> debugBuilder = createGraph(nlu, dst, dpl, skill, context, nlg, true);
         debugGraph =
                 debugBuilder.compile(
                         CompileConfig.builder()
@@ -128,29 +130,31 @@ public class GraphServiceImpl implements GraphService {
                                 .checkpointSaver(saver)
                                 .releaseThread(false)
                                 .interruptBefore("nlu")
-                                .interruptAfter("nlu", "dst", "dpl", "context")
+                                .interruptAfter("nlu", "dst", "dpl", "skill", "context")
                                 .build());
     }
 
     /** 普通图与调试图共享节点和连线，仅调试图在节点边界中断。 */
     private StateGraph<AgentState> createGraph(
-            NluNode nlu, DstNode dst, DplNode dpl, ContextNode context, NlgNode nlg, boolean debug)
+            NluNode nlu, DstNode dst, DplNode dpl, SkillNode skill, ContextNode context, NlgNode nlg, boolean debug)
             throws Exception {
         // StateGraph 贯穿整次调用共享 AgentState；节点返回字段增量，由框架合并。
         StateGraph<AgentState> builder = new StateGraph<AgentState>(new StateFactory());
-        // 注册五个实际处理节点；调试图在外层包装节点以记录明细。
+        // 四个主流程之间增加技能选择节点；调试图记录每一步明细。
         builder.addNode("nlu", node_async(debugNode("nlu", nlu, debug)));
         builder.addNode("dst", node_async(debugNode("dst", dst, debug)));
         builder.addNode("dpl", node_async(debugNode("dpl", dpl, debug)));
+        builder.addNode("skill", node_async(debugNode("skill", skill, debug)));
         builder.addNode("context", node_async(debugNode("context", context, debug)));
         builder.addNode("nlg", node_async(debugNode("nlg", nlg, debug)));
         // START 和 END 是虚拟边界节点；普通边表示固定的执行顺序。
         builder.addEdge(START, "nlu");
         builder.addEdge("nlu", "dst");
         builder.addEdge("dst", "dpl");
-        // DPL 写入 route 后，条件边决定走知识/记忆上下文分支还是直接回复。
+        builder.addEdge("dpl", "skill");
+        // 技能可在 DPL 的基础上调整资源计划，再决定是否进入上下文分支。
         builder.addConditionalEdges(
-                "dpl",
+                "skill",
                 edge_async(new ContextRoute()),
                 Map.of("CONTEXT", "context", "DIRECT", "nlg"));
         builder.addEdge("context", "nlg");
@@ -178,15 +182,23 @@ public class GraphServiceImpl implements GraphService {
     }
 
     public Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
-            String message, Map<String, String> memoryEntities, String displayUserId) {
-        return executeChat(agentId, internalUserId, sessionId, message, memoryEntities, displayUserId);
+            String message, Map<String, String> memoryEntities, String displayUserId,
+            long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput, boolean confirmTools) {
+        return executeChat(agentId, internalUserId, sessionId, message, memoryEntities, displayUserId,
+                Map.of(), Map.of(), null, false, accessKeyId, skillCode, skillVersion, skillInput, confirmTools);
+    }
+
+    public Map<String, Object> chatWithSkill(long agentId, String userKey, String sessionId, String message,
+            Map<String, String> memoryEntities, String skillCode, Map<String, Object> skillInput, boolean confirmTools) {
+        return executeChat(agentId, userKey, sessionId, message, memoryEntities, userKey,
+                Map.of(), Map.of(), null, false, 0, skillCode, null, skillInput, confirmTools);
     }
 
     public Map<String, Object> chatCompatible(long agentId, String sessionUserId, String sessionId,
             String message, Map<String, String> libraryEntities, Map<String, String> promptVariables,
-            String modelId, String displayUserId) {
+            String modelId, String displayUserId, long accessKeyId) {
         return executeChat(agentId, sessionUserId, sessionId, message, Map.of(), displayUserId,
-                libraryEntities, promptVariables, modelId, true);
+                libraryEntities, promptVariables, modelId, true, accessKeyId, null, null, null, false);
     }
 
     private Map<String, Object> executeChat(long agentId, String userKey, String sessionId,
@@ -199,9 +211,24 @@ public class GraphServiceImpl implements GraphService {
             String message, Map<String, String> memoryEntities, String displayUserId,
             Map<String, String> libraryEntities, Map<String, String> promptVariables, String modelId,
             boolean compatible) {
+        return executeChat(agentId, userKey, sessionId, message, memoryEntities, displayUserId,
+                libraryEntities, promptVariables, modelId, compatible, compatible ? -1 : 0, null, null, null, false);
+    }
+
+    private Map<String, Object> executeChat(long agentId, String userKey, String sessionId,
+            String message, Map<String, String> memoryEntities, String displayUserId,
+            Map<String, String> libraryEntities, Map<String, String> promptVariables, String modelId,
+            boolean compatible, long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput, boolean confirmTools) {
         validate(userKey, sessionId);
+        if (skillVersion != null && !skillVersion.isBlank() && (skillCode == null || skillCode.isBlank()))
+            throw new IllegalArgumentException("指定技能版本时必须同时指定技能编码");
         Map<String, Object> input = prepareInput(agentId, userKey, message, memoryEntities, displayUserId,
                 libraryEntities, promptVariables, modelId);
+        input.put("skillAccessKeyId", accessKeyId);
+        input.put("requestedSkillCode", skillCode == null ? "" : skillCode);
+        input.put("requestedSkillVersion", skillVersion == null ? "" : skillVersion);
+        input.put("skillInput", skillInput == null ? Map.of() : skillInput);
+        input.put("skillToolsConfirmed", confirmTools);
         String threadId = threadId(agentId, userKey, sessionId);
         synchronized (locks[Math.floorMod(threadId.hashCode(), locks.length)]) {
             // 跨实例串行执行同一会话，避免并发覆盖检查点或绕过实体绑定校验。
@@ -224,6 +251,7 @@ public class GraphServiceImpl implements GraphService {
             result.put("nlu", state.data().get("nlu"));
             result.put("dst", state.data().get("dst"));
             result.put("dpl", state.data().get("dpl"));
+            result.put("skill", state.data().getOrDefault("skill", Map.of()));
             result.put("evidence", state.data().get("evidence"));
             result.put("memories", state.data().get("memories"));
             result.put("retrievalNotice", state.data().get("retrievalNotice"));

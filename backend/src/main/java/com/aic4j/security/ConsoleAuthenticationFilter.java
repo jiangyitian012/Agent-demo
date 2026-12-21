@@ -70,6 +70,14 @@ public class ConsoleAuthenticationFilter extends OncePerRequestFilter {
         String required = PermissionRoutes.required(mappedMethod, path, identity.subjectTenantId() == 0);
         if (required == null) return false;
         java.util.Set<String> granted = permissions.effective(identity);
+        if (("tenant.skills.write".equals(required) || "tenant.skills.publish".equals(required))
+                && !granted.contains("tenant.skills.read")) return false;
+        if ("tenant.skills.run".equals(required) && (!granted.contains("tenant.skills.read")
+                || !granted.contains("tenant.graph.run") || !granted.contains("tenant.agents.read")
+                || !granted.contains("tenant.knowledge.read") || !granted.contains("tenant.memory.read"))) return false;
+        // 查看和修改技能挂载或第三方授权时，还必须具有技能查看权限。
+        if ((path.matches("/api/agents/[0-9]+/skills(/[0-9]+)?") || path.matches("/api/access-keys/[0-9]+/skills"))
+                && !granted.contains("tenant.skills.read")) return false;
         // 图执行结果和检查点可能包含知识片段、长期记忆及历史绑定，必须同时获得两类查看权限。
         if ("tenant.graph.run".equals(required) && (!granted.contains("tenant.knowledge.read")
                 || !granted.contains("tenant.memory.read"))) return false;

@@ -6,8 +6,9 @@
 flowchart LR
     Client["控制台 / 第三方应用"] --> API["聊天接口 + 接入凭据"]
     API --> NLU["NLU：理解输入"] --> DST["DST：维护会话状态"] --> DPL["DPL：选择路径"]
-    DPL -->|直接回复| NLG["NLG：调用模型生成回答"]
-    DPL -->|需要上下文| Context["知识 / 记忆检索"] --> NLG
+    DPL --> Skill["技能发现与授权"]
+    Skill -->|直接回复| NLG["NLG：调用模型生成回答"]
+    Skill -->|需要上下文| Context["知识 / 记忆检索"] --> NLG
     Context --> KB["知识库：向量 + 文本混合召回 20 → 重排序 5"]
     Context --> Memory["记忆库：规则、抽取、隔离召回"]
     DST -.检查点.-> Redis["RedisSaver + Redisson"]
@@ -21,6 +22,7 @@ START
   → NLU
   → DST
   → DPL
+  → Skill
       ├─ DIRECT ─────────────────→ NLG → END
       └─ CONTEXT → 知识和记忆读取 → NLG → END
 ```
@@ -32,6 +34,7 @@ START
 | NLU | `graph/NluNode.java` | 接收本轮消息，输出意图、摘要、情绪与实体 |
 | DST | `graph/DstNode.java` | 读取检查点恢复的历史与槽位，合并本轮实体并增加轮次 |
 | DPL | `graph/DplNode.java` | 根据挂载资源与轻量意图规则生成路由决策 |
+| Skill | `graph/SkillNode.java` | 根据智能体和调用方权限选择技能，并调整资源策略 |
 | 上下文 | `graph/ContextNode.java` | 查询当前智能体的知识和当前用户的记忆 |
 | NLG | `graph/NlgNode.java` | 使用提示词、历史和上下文生成回复 |
 
@@ -43,7 +46,7 @@ START
 
 ## 条件边如何工作
 
-`GraphServiceImpl` 通过 `addConditionalEdges` 为 DPL 定义两条路由。DPL 输出 `route`，`ContextRoute` 读取该值。需要上下文时执行 `context` 节点，否则直接执行 NLG。
+`GraphServiceImpl` 在 DPL 之后执行 Skill 节点，再通过 `addConditionalEdges` 定义两条路由。Skill 可以按版本配置调整 `route`；`ContextRoute` 读取最终值。需要上下文时执行 `context` 节点，否则直接执行 NLG。
 
 可以创建两个智能体，一个绑定知识库，另一个不绑定，然后分别对话。在控制台的检查点历史中比较是否经过 `context`。
 

@@ -20,12 +20,12 @@ export default {
 
     <section id="guide-graph"><h3>1. 图编排与四个节点</h3>
       <p><b>为什么拆成四步？</b>把用户理解、会话状态、处理策略、回答生成分别放在节点，可以逐步查看输入输出、定位错误、独立调整路由或模型。LangGraph4j 把节点、共享状态和条件边明确组织起来；它不会自动保证模型回答正确。</p>
-      <div class="diagram">START → NLU → DST → DPL ┬─ DIRECT ─────────────→ NLG → END<br>　　　　　　　　　　　　 └─ CONTEXT → 知识和记忆读取 → NLG</div>
+      <div class="diagram">START → NLU → DST → DPL → Skill ┬─ DIRECT ─────────────→ NLG → END<br>　　　　　　　　　　　　　　　 └─ CONTEXT → 知识和记忆读取 → NLG</div>
       <p><b>NLU（自然语言理解）：</b>读取本轮 message 和允许使用的最近历史，返回意图、摘要、实体以及用于检索的独立问题。追问时尝试消解“它、那次”等指代；参考智能体配置的最近 0–30 轮，并对输入长度设上限，短期记忆为 0 时不读旧历史。模型输出无法解析时使用本地规则；检索问题最长 2000 字符。</p>
       <p><b>DST（对话状态跟踪）：</b>从检查点恢复历史和每轮实体，按智能体配置保留最近 0–30 轮用户及助手消息，再加入本轮消息并合并槽位。0 轮表示只使用当前输入。可在智能体配置中选择保留较早对话摘录，默认关闭；摘录是有限的原文片段，不是完整摘要，0 轮时不会使用。发送“语言=中文”，再发第二条消息，可在 DST 结果中观察槽位。</p>
       <p><b>DPL（对话策略规划）：</b>根据智能体挂载的知识和记忆，以及明确的个人或文档提问选择资源；混合或不明确的问题会同时保留可用的知识和记忆。没有可用资源时直接生成。当前是轻量规则，可能误判复杂意图，不是模型自主规划或工具调用。每轮清除上一轮证据，避免错误沿用。</p>
       <p><b>上下文节点：</b>使用 NLU 的检索问题召回已生效知识，并按记忆库和实体 ID 读取相关长期记忆；改写问题无结果时最多以原话补查一次。<b>NLG（自然语言生成）：</b>将近期对话按用户/助手角色发送，并在预算内组合完整证据、相关记忆和槽位；检索失败时告知模型。默认输入预算为估算的 12000 token，并非厂商精确分词数。</p>
-      <p><b>框架对应关系：</b><code>GraphServiceImpl</code> 创建 <code>StateGraph&lt;AgentState&gt;</code>，节点实现 <code>NodeAction</code> 并返回状态更新；普通边顺序执行，<code>addConditionalEdges</code> 根据 DPL 路由，编译后使用 <code>invoke</code> 运行。四个节点分别在 <code>graph/NluNode.java</code>、<code>DstNode.java</code>、<code>DplNode.java</code>、<code>NlgNode.java</code>，检索在 <code>ContextNode.java</code>。</p>
+      <p><b>框架对应关系：</b><code>GraphServiceImpl</code> 创建 <code>StateGraph&lt;AgentState&gt;</code>，节点实现 <code>NodeAction</code> 并返回状态更新；Skill 节点在 DPL 后选择授权版本并调整资源计划，<code>addConditionalEdges</code> 根据最终路由进入上下文或生成节点。检索在 <code>ContextNode.java</code>。</p>
     </section>
 
     <section id="guide-checkpoint"><h3>2. RedisSaver、会话与状态恢复</h3>

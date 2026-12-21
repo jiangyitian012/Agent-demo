@@ -67,14 +67,14 @@ public class DashScopeApplicationServiceImpl implements DashScopeApplicationServ
 
     public Invocation prepare(String appId, String authorization, String workspace, JsonNode body) {
         long agentId = identifier(appId, "应用 ID");
-        long scope; long tenant; String tokenSubject = ""; String tokenUser = null;
+        long scope; long tenant; long accessKeyId; String tokenSubject = ""; String tokenUser = null;
         if (authorization != null && authorization.startsWith("Bearer aic4ju_")) {
             UserTokenService.Identity identity = tokens.authenticate(authorization, agentId);
-            scope = identity.scopeId(); tokenSubject = identity.subjectId(); tokenUser = identity.externalId();
+            scope = identity.scopeId(); tokenSubject = identity.subjectId(); tokenUser = identity.externalId(); accessKeyId = identity.accessKeyId();
             tenant = TenantContext.require();
         } else {
             AccessKeyService.Credential credential = keys.authenticateCredential(authorization, agentId);
-            scope = credential.scopeId(); tenant = credential.tenantId();
+            scope = credential.scopeId(); tenant = credential.tenantId(); accessKeyId = credential.keyId();
         }
         validateWorkspace(workspace, tenant);
         if (body == null || !body.isObject() || !body.path("input").isObject())
@@ -179,7 +179,7 @@ public class DashScopeApplicationServiceImpl implements DashScopeApplicationServ
         if (displayUser.isEmpty()) displayUser = session;
         return new Invocation(tenant, agentId, session, "app-session-" + session, displayUser,
                 prompt, scoped, variables, knowledgeTags, pluginParameters, fileUrls, imageSources,
-                modelId, incremental, thinking, thoughts, requestId);
+                modelId, incremental, thinking, thoughts, requestId, accessKeyId);
     }
 
     public Result execute(Invocation call, Consumer<String> chunks, Consumer<String> thoughtChunks) {
@@ -199,7 +199,7 @@ public class DashScopeApplicationServiceImpl implements DashScopeApplicationServ
             context.setAttachments(combined.documents(), combined.images());
             context.setPluginParameters(call.pluginParameters());
             Map<String, Object> result = graph.chatCompatible(call.agentId(), call.sessionUserId(), call.sessionId(),
-                    call.prompt(), call.libraryEntities(), call.promptVariables(), call.modelId(), call.displayUserId());
+                    call.prompt(), call.libraryEntities(), call.promptVariables(), call.modelId(), call.displayUserId(), call.accessKeyId());
             bucket(call.sessionId()).expire(Duration.ofHours(1));
             saveAttachments(call.sessionId(), combined);
             return new Result(String.valueOf(result.get("response")), context.usage(), context.finishReason(), context.thoughts());

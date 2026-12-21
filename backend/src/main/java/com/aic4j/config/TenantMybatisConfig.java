@@ -34,10 +34,12 @@ public class TenantMybatisConfig {
             "aic4j_memory_mount", "aic4j_memory_rule", "aic4j_memory_semantic_config",
             "aic4j_memory_task", "aic4j_memory_vector", "aic4j_retrieval_model",
             "aic4j_tool_model", "aic4j_vector_config", "aic4j_rbac_role", "aic4j_rbac_role_permission",
-            "aic4j_rbac_user_role", "aic4j_rbac_tenant_grant");
+            "aic4j_rbac_user_role", "aic4j_rbac_tenant_grant", "aic4j_skill", "aic4j_skill_version",
+            "aic4j_skill_asset", "aic4j_agent_skill", "aic4j_skill_run", "aic4j_skill_test_case",
+            "aic4j_access_skill_scope", "aic4j_skill_review", "aic4j_skill_evaluation");
     private static final Set<String> SYSTEM_TABLES = Set.of(
             "aic4j_tenant", "aic4j_admin_user", "aic4j_admin_session", "aic4j_memory_migration",
-            "aic4j_security_audit", "aic4j_permission_catalog", "aic4j_rbac_init");
+            "aic4j_security_audit", "aic4j_permission_catalog", "aic4j_rbac_init", "aic4j_skill_permission_init");
 
     @Bean
     @DependsOnDatabaseInitialization

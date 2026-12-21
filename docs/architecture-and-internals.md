@@ -9,8 +9,9 @@ flowchart TB
   U["第三方应用 / 控制台"] --> C["Controller：验证参数与接入凭据"]
   C --> G["GraphService：LangGraph4j StateGraph"]
   G --> NLU["NLU 理解"] --> DST["DST 状态"] --> DPL["DPL 路由"]
-  DPL -->|DIRECT| NLG["NLG 生成"]
-  DPL -->|CONTEXT| CTX["Context 检索"] --> NLG
+  DPL --> SKILL["Skill 授权选择"]
+  SKILL -->|DIRECT| NLG["NLG 生成"]
+  SKILL -->|CONTEXT| CTX["Context 检索"] --> NLG
   CTX --> KB["知识库：候选召回 20 / 重排序 5"]
   CTX --> MEM["长期记忆：记忆库 + 实体 ID"]
   NLG --> MA["模型适配：DeepSeek / GLM / 百炼"]
@@ -30,8 +31,9 @@ flowchart TB
 ```mermaid
 flowchart LR
  START([START]) --> NLU[NLU] --> DST[DST] --> DPL[DPL]
- DPL -->|DIRECT| NLG[NLG]
- DPL -->|CONTEXT| C[Context：知识与记忆] --> NLG
+ DPL --> SKILL[Skill：选择技能]
+ SKILL -->|DIRECT| NLG[NLG]
+ SKILL -->|CONTEXT| C[Context：知识与记忆] --> NLG
  NLG --> END([END])
 ```
 
@@ -65,12 +67,14 @@ StateGraph<AgentState> builder = new StateGraph<AgentState>(new StateFactory());
 builder.addNode("nlu", node_async(debugNode("nlu", nlu, debug)));
 builder.addNode("dst", node_async(debugNode("dst", dst, debug)));
 builder.addNode("dpl", node_async(debugNode("dpl", dpl, debug)));
+builder.addNode("skill", node_async(debugNode("skill", skill, debug)));
 builder.addNode("context", node_async(debugNode("context", context, debug)));
 builder.addNode("nlg", node_async(debugNode("nlg", nlg, debug)));
 builder.addEdge(START, "nlu");
 builder.addEdge("nlu", "dst");
 builder.addEdge("dst", "dpl");
-builder.addConditionalEdges("dpl", edge_async(new ContextRoute()),
+builder.addEdge("dpl", "skill");
+builder.addConditionalEdges("skill", edge_async(new ContextRoute()),
         Map.of("CONTEXT", "context", "DIRECT", "nlg"));
 builder.addEdge("context", "nlg");
 builder.addEdge("nlg", END);
@@ -105,17 +109,18 @@ debugGraph.invoke(GraphInput.resume(), runnableConfig);   // 恢复并执行一�
 1. **NLU 自然语言理解：** `graph/NluNode.java` 读取本轮 message 和配置允许的最近 0–30 轮历史，历史输入受长度预算约束，生成意图、摘要、实体及独立检索问题 `searchQuery`。解析失败使用原文和本地规则兜底；短期记忆为 0 时不使用旧历史，检索问题最多 2000 字符。
 2. **DST 对话状态跟踪：** `graph/DstNode.java` 从恢复的状态取历史、轮次和每轮实体，按智能体配置保留最近 0–30 轮用户和助手消息，合并当前实体并加入用户消息；0 轮只保留当前输入。可选的较早对话摘录默认关闭，开启后保存有限原文片段而非模型生成摘要；0 轮不使用摘录。`NlgNode` 在回答后再加入助手消息。槽位由窗口内的同名新值覆盖。
 3. **DPL 对话策略规划：** `graph/DplNode.java` 结合资源挂载和明确的个人或文档问题，输出 CONTEXT 或 DIRECT；混合或不明确问题同时使用可用的知识和记忆。当前是可读的启发式规则，可能误判复杂意图，不是自主工具规划；每轮清空旧证据。
-4. **Context 上下文：** `graph/ContextNode.java` 使用 NLU 的检索问题查询知识，改写问题无命中时最多以原话补查一次，并按接入方和实体读取长期记忆；默认候选 20、最终 5。节点返回知识模式、降级原因、记忆状态和实际证据。
-5. **NLG 自然语言生成：** `graph/NlgNode.java` 把历史以原生用户/助手角色发送，再组合提示词、槽位、完整证据和记忆。默认输入预算估算为 12000 token，实际分词数由厂商决定；超预算时优先保留当前问题和近期完整轮次，并标明未发送的证据。知识不足时提示模型说明不足，仍须检验模型输出。
+4. **Skill 技能选择：** `graph/SkillNode.java` 从当前智能体和调用方获授权的已发布版本中匹配技能，按版本策略调整知识与记忆检索。技能正文在生成时重新授权加载。
+5. **Context 上下文：** `graph/ContextNode.java` 使用 NLU 的检索问题查询知识，改写问题无命中时最多以原话补查一次，并按接入方和实体读取长期记忆；默认候选 20、最终 5。节点返回知识模式、降级原因、记忆状态和实际证据。
+6. **NLG 自然语言生成：** `graph/NlgNode.java` 把历史以原生用户/助手角色发送，再组合提示词、技能说明、槽位、完整证据和记忆。默认输入预算估算为 12000 token，实际分词数由厂商决定；超预算时优先保留当前问题和近期完整轮次，并标明未发送的证据。知识不足时提示模型说明不足，仍须检验模型输出。
 
 `service/impl/GraphServiceImpl.java` 创建 `StateGraph<AgentState>`，通过 `addNode` 注册实现 `NodeAction` 的节点，通过 `addEdge` 和 `addConditionalEdges` 建边，再通过 `CompileConfig` 编译。每个节点读取共享状态、返回需要更新的 Map。执行路径：
 
 ```text
-START → NLU → DST → DPL ┬─ DIRECT ─────────────→ NLG → END
-                        └─ CONTEXT → Context ──→ NLG → END
+START → NLU → DST → DPL → Skill ┬─ DIRECT ─────────────→ NLG → END
+                                └─ CONTEXT → Context ──→ NLG → END
 ```
 
-`ContextRoute` 根据 DPL 输出的 route 选择分支，图完成后返回 `nlu`、`dst`、`dpl`、`nlg`、`evidence`、`memories` 与回答。提示词模板支持 `{{user_key}}` 和 `{{message}}` 替换。图流程调试页面可观察节点结果和检查点。
+`ContextRoute` 根据 Skill 节点确认的 route 选择分支，图完成后返回 `nlu`、`dst`、`dpl`、`skill`、`nlg`、`evidence`、`memories` 与回答。提示词模板支持 `{{user_key}}` 和 `{{message}}` 替换。图流程调试页面可观察节点结果和检查点。
 
 ## Redis 检查点与会话
 

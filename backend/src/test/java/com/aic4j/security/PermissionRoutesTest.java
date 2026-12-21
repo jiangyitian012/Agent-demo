@@ -8,6 +8,10 @@ class PermissionRoutesTest {
     @Test void businessMappingsCoverGraphKnowledgeMemoryAndModels() {
         String[][] cases = {
             {"GET", "/api/catalog/agents", "tenant.agents.read"},
+            {"GET", "/api/skills", "tenant.skills.read"},
+            {"POST", "/api/skills/1/versions/2/publish", "tenant.skills.publish"},
+            {"PUT", "/api/agents/3/skills/4", "tenant.agents.write"},
+            {"PUT", "/api/access-keys/3/skills", "tenant.access.write"},
             {"PUT", "/api/agents/10/options/workspace", "tenant.agents.write"},
             {"POST", "/api/graph/chat", "tenant.graph.run"},
             {"GET", "/api/graph/history", "tenant.graph.run"},
@@ -37,5 +41,6 @@ class PermissionRoutesTest {
         assertNull(PermissionRoutes.required("GET", "/api/model-configs", true));
         assertNull(PermissionRoutes.required("GET", "/api/platform/tenants", false));
         assertNull(PermissionRoutes.required("GET", "/api/unknown", false));
+        assertNull(PermissionRoutes.required("GET", "/api/skills/unknown", false));
     }
 }

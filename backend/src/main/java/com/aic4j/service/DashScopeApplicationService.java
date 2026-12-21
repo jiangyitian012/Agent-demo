@@ -12,7 +12,7 @@ public interface DashScopeApplicationService {
             Map<String, String> promptVariables, Map<Long, List<List<String>>> knowledgeTagGroups,
             Map<String, JsonNode> pluginParameters, List<String> fileUrls, List<String> imageSources,
             String modelId, boolean incrementalOutput,
-            Boolean enableThinking, boolean hasThoughts, String requestId) {}
+            Boolean enableThinking, boolean hasThoughts, String requestId, long accessKeyId) {}
     record Result(String text, Map<String, Object> usage, String finishReason, Object thoughts) {}
 
     Invocation prepare(String appId, String authorization, String workspace, JsonNode body);

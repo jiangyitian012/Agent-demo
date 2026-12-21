@@ -11,6 +11,7 @@ import com.aic4j.service.ModelService;
 import com.aic4j.service.RetrievalModelService;
 import com.aic4j.service.TenantManagementService;
 import com.aic4j.service.PermissionService;
+import com.aic4j.service.UserTokenService;
 import com.aic4j.service.ConsoleAccessDeniedException;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -45,6 +46,7 @@ class TenantIsolationIntegrationTest {
     @Autowired private MemoryMountMapper mounts;
     @Autowired private MemoryMigrationService migration;
     @Autowired private AccessKeyService keys;
+    @Autowired private UserTokenService userTokens;
     @Autowired private ConsoleAuthService auth;
     @Autowired private TenantManagementService management;
     @Autowired private PermissionService permissions;
@@ -154,8 +156,10 @@ class TenantIsolationIntegrationTest {
         TenantContext.set(1); assertEquals("我喜欢绿茶", entries.selectById(source.id).content);
         TenantContext.set(destination); assertEquals(1, histories.selectCount(new QueryWrapper<MemoryHistory>().eq("entry_id", targetEntry)));
         ObjectNode subject = json.createObjectNode(); subject.put("entityId", "user-1");
-        assertEquals(1, ((List<?>) external.search(agent.id, targetLibrary.id, "Bearer " + selectedKey.get("token"), subject).get("items")).size());
-        assertEquals(0, ((List<?>) external.search(agent.id, targetLibrary.id, "Bearer " + otherKey.get("token"), subject).get("items")).size());
+        String selectedUser = "Bearer " + userTokens.issue("Bearer " + selectedKey.get("token"), agent.id, "user-1", 900).get("accessToken");
+        String otherUser = "Bearer " + userTokens.issue("Bearer " + otherKey.get("token"), agent.id, "user-1", 900).get("accessToken");
+        assertEquals(1, ((List<?>) external.search(agent.id, targetLibrary.id, selectedUser, subject).get("items")).size());
+        assertEquals(0, ((List<?>) external.search(agent.id, targetLibrary.id, otherUser, subject).get("items")).size());
     }
 
     private long newTenant() {

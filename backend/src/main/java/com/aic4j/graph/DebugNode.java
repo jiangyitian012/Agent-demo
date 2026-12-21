@@ -55,6 +55,8 @@ public class DebugNode implements NodeAction<AgentState> {
         else if ("dst".equals(name)) keys = List.of("message", "nlu", "history", "historyArchive", "slots", "turn");
         else if ("dpl".equals(name))
             keys = List.of("knowledgeId", "memoryLibraryId", "hasMemoryMounts", "nlu", "dst");
+        else if ("skill".equals(name))
+            keys = List.of("agentId", "message", "requestedSkillCode", "dpl", "knowledgeId", "hasMemoryMounts");
         else if ("context".equals(name))
             keys = List.of("message", "nlu", "knowledgeId", "agentId", "userKey", "memoryEntities");
         else

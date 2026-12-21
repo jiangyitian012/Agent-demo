@@ -21,18 +21,21 @@ public class GraphController {
             String userId,
             String sessionId,
             String message,
-            Map<String, String> memoryEntities) {}
+            Map<String, String> memoryEntities,
+            String skillCode,
+            Map<String, Object> skillInput,
+            Boolean confirmTools) {}
 
     /** 启动一次普通对话并返回图节点处理结果。 */
     @PostMapping("/chat")
     public Map<String, Object> chat(@RequestBody ChatRequest request) {
         if (request.agentId() == null) throw new IllegalArgumentException("请选择智能体");
-        return service.chat(
+        return service.chatWithSkill(
                 request.agentId(),
                 identity(request.userId(), request.userKey()),
                 request.sessionId(),
                 request.message(),
-                request.memoryEntities());
+                request.memoryEntities(), request.skillCode(), request.skillInput(), Boolean.TRUE.equals(request.confirmTools()));
     }
 
     /** 读取当前智能体、用户和会话对应的 Redis 检查点历史。 */

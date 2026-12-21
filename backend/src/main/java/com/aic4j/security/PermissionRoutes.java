@@ -32,6 +32,20 @@ public final class PermissionRoutes {
             if ("GET".equals(method)) return "tenant.agents.read";
             if ("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method)) return "tenant.agents.write";
         }
+        if (path.matches("/api/agents/[0-9]+/skills(/[0-9]+)?")) {
+            if ("GET".equals(method)) return "tenant.agents.read";
+            if ("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method)) return "tenant.agents.write";
+        }
+        if (path.matches("/api/access-keys/[0-9]+/skills")) {
+            if ("GET".equals(method)) return "tenant.access.read";
+            if ("PUT".equals(method)) return "tenant.access.write";
+        }
+        if (path.matches("/api/skills(|/import|/runs|/[0-9]+(/evaluations|/cases(/[0-9]+(/run)?)?|/versions(/[0-9]+(/(submit|publish|reject|reviews|scan|offline|export|assets(/[0-9]+)?))?)?)?)")) {
+            if ("GET".equals(method)) return "tenant.skills.read";
+            if ("POST".equals(method) && path.matches("/api/skills/[0-9]+/cases/[0-9]+/run")) return "tenant.skills.run";
+            if ("POST".equals(method) && path.matches("/api/skills/[0-9]+/versions/[0-9]+/(publish|reject|offline)")) return "tenant.skills.publish";
+            if ("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method)) return "tenant.skills.write";
+        }
         if ("GET".equals(method) && path.equals("/api/models/providers")) return "tenant.models.read";
         if (path.matches("/api/(model-configs|tool-models|retrieval-models)(/[0-9]+(/test)?|/vector-store(/test)?)?")) {
             if ("GET".equals(method)) return "tenant.models.read";

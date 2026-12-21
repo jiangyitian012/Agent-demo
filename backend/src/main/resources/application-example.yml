@@ -23,6 +23,12 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 app:
+  skills:
+    sandbox:
+      # 默认关闭；启用时必须提供独立引擎、runsc 运行时和已审核本地镜像摘要。
+      enabled: ${APP_SKILL_SANDBOX_ENABLED:false}
+      docker-host: ${APP_SKILL_SANDBOX_DOCKER_HOST:}
+      image: ${APP_SKILL_SANDBOX_IMAGE:}
   attachments:
     # 默认禁止内网；确需授权时填写逗号分隔的主机:端口。
     trusted-private-hosts: ${APP_ATTACHMENTS_TRUSTED_PRIVATE_HOSTS:}

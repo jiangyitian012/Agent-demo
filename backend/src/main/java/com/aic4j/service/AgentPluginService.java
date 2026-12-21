@@ -12,4 +12,6 @@ public interface AgentPluginService {
     Map<String, JsonNode> validateParameters(long agentId, JsonNode parameters);
     String run(long agentId, String provider, String model, String system, String input,
             Map<String, JsonNode> parameters);
+    String run(long agentId, String provider, String model, String system, String input,
+            Map<String, JsonNode> parameters, long skillRunId, boolean toolsConfirmed);
 }

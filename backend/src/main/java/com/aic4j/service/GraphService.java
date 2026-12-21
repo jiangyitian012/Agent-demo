@@ -16,12 +16,16 @@ public interface GraphService {
 
     /** 外部调用使用隔离后的内部身份，同时保留原始用户标识供提示词变量使用。 */
     Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
-            String message, Map<String, String> memoryEntities, String displayUserId);
+            String message, Map<String, String> memoryEntities, String displayUserId,
+            long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput, boolean confirmTools);
+
+    Map<String, Object> chatWithSkill(long agentId, String userKey, String sessionId, String message,
+            Map<String, String> memoryEntities, String skillCode, Map<String, Object> skillInput, boolean confirmTools);
 
     /** 可信兼容接口使用按记忆库隔离的实体绑定和本次调用变量。 */
     Map<String, Object> chatCompatible(long agentId, String sessionUserId, String sessionId,
             String message, Map<String, String> libraryEntities, Map<String, String> promptVariables,
-            String modelId, String displayUserId);
+            String modelId, String displayUserId, long accessKeyId);
 
     Map<String, Object> startDebug(
             long agentId, String userId, String message, Map<String, String> memoryEntities);

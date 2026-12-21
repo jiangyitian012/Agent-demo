@@ -18,3 +18,6 @@ SOURCE D:/code-cc/langgraph4j/database/mysql/upgrade_column_comments.sql;
 ```
 
 `SOURCE` 是 MySQL 命令行客户端命令；Navicat 等工具可直接打开 SQL 文件，在选定库后一次执行全部内容。脚本需要创建临时表和执行 `ALTER TABLE` 的权限；预检查发现字段缺失、生成列或不支持的字段扩展属性时会在修改前报错。补丁使用在线 DDL，但仍需取得短暂的元数据锁，建议在业务低峰执行；MySQL DDL 会隐式提交，遇到错误请先断开重连、排除原因后再执行整个补丁。成功后 `remaining_fields` 应为 0。
+# 技能库增量表
+
+`upgrade_skill_library.sql` 只创建技能、版本、资源、挂载、第三方授权、审计和测试等新表；每个表和字段都带中文注释，状态值和默认值也在字段说明中列出。

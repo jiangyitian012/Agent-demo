@@ -14,6 +14,7 @@ export default {
         { id: 'nlu', title: 'NLU', subtitle: '理解输入', purpose: '解析本轮消息的意图、摘要、情绪和实体。' },
         { id: 'dst', title: 'DST', subtitle: '更新状态', purpose: '合并当前实体、会话历史和槽位。' },
         { id: 'dpl', title: 'DPL', subtitle: '选择路径', purpose: '根据智能体配置决定是否读取知识与记忆。' },
+        { id: 'skill', title: 'Skill', subtitle: '技能发现', purpose: '在智能体和调用方授权范围内选择技能版本，并调整知识与记忆策略。' },
         { id: 'context', title: 'Context', subtitle: '知识与记忆', purpose: '执行知识召回、重排序与当前实体的记忆读取。' },
         { id: 'nlg', title: 'NLG', subtitle: '生成回答', purpose: '结合提示词、状态和上下文调用模型生成回复。' }
       ]

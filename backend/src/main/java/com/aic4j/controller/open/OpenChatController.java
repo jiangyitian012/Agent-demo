@@ -23,13 +23,21 @@ public class OpenChatController {
         this.mounts = mounts;
     }
 
+    public record SkillChoice(String code, String version, Map<String, Object> input, Boolean confirmTools) {}
     public record ChatRequest(
             Long agentId,
             String userKey,
             String userId,
             String sessionId,
             String message,
-            Map<String, String> memoryEntities) {}
+            Map<String, String> memoryEntities,
+            SkillChoice skill) {
+        /** 保留旧调用方的构造方式；未指定技能时按自动发现处理。 */
+        public ChatRequest(Long agentId, String userKey, String userId, String sessionId, String message,
+                Map<String, String> memoryEntities) {
+            this(agentId, userKey, userId, sessionId, message, memoryEntities, null);
+        }
+    }
 
     /** 校验接入凭据后调用指定智能体完成对话。 */
     @PostMapping("/chat")
@@ -61,7 +69,9 @@ public class OpenChatController {
                 input.sessionId(),
                 input.message(),
                 entities,
-                identity.externalId());
+                identity.externalId(), identity.accessKeyId(), input.skill() == null ? null : input.skill().code(),
+                input.skill() == null ? null : input.skill().version(), input.skill() == null ? null : input.skill().input(),
+                input.skill() != null && Boolean.TRUE.equals(input.skill().confirmTools()));
     }
 
     private void validateUser(String supplied, String expected) {

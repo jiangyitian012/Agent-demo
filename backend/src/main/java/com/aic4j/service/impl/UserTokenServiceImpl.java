@@ -92,7 +92,7 @@ public class UserTokenServiceImpl implements UserTokenService {
         if (!Objects.equals(token.scopeId, currentScope)) throw invalid();
         ExternalSubject subject = subjectMapper.selectById(token.subjectId);
         if (subject == null || !Objects.equals(subject.accessKeyId, currentScope)) throw invalid();
-        return new Identity(agentId, currentScope, token.subjectId, subject.externalId, token.id);
+        return new Identity(agentId, currentScope, token.subjectId, subject.externalId, token.id, key.id);
     }
 
     @Transactional
