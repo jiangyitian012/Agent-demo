@@ -20,6 +20,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -277,28 +278,40 @@ public class SkillServiceImpl implements SkillService {
         assets.deleteById(assetId);
     }
 
-    /** 只在内存中解包并限制展开量，不把上传的路径写入服务端文件系统。 */
+    /** 支持单独导入 Markdown 或在内存中解包 ZIP，不把上传路径写入服务端文件系统。 */
     @Transactional
     public Map<String, Object> importPackage(MultipartFile file) {
-        if (file == null || file.isEmpty() || file.getSize() > PACKAGE_LIMIT) throw new IllegalArgumentException("技能包大小不能超过 10 MB");
+        if (file == null || file.isEmpty()) throw new IllegalArgumentException("请选择非空的 Markdown 或 ZIP 文件");
+        String filename = file.getOriginalFilename();
+        String lowerName = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
+        boolean markdownFile = lowerName.endsWith(".md");
+        if (!markdownFile && !lowerName.endsWith(".zip")) throw new IllegalArgumentException("仅支持 .md 或 .zip 格式的技能文件");
+        if (markdownFile && file.getSize() > FILE_LIMIT) throw new IllegalArgumentException("Markdown 文件大小不能超过 2 MB");
+        if (!markdownFile && file.getSize() > PACKAGE_LIMIT) throw new IllegalArgumentException("技能包大小不能超过 10 MB");
         Map<String, byte[]> files = new LinkedHashMap<String, byte[]>();
-        int total = 0;
-        try (ZipInputStream zip = new ZipInputStream(file.getInputStream(), StandardCharsets.UTF_8)) {
-            ZipEntry entry;
-            while ((entry = zip.getNextEntry()) != null) {
-                if (entry.isDirectory()) continue;
-                if (files.size() >= 101) throw new IllegalArgumentException("技能包文件数量超过限制");
-                String name = entry.getName();
-                if (name.startsWith("/") || name.contains("\\") || name.contains(":")) throw new IllegalArgumentException("技能包路径无效");
-                ByteArrayOutputStream buffer = new ByteArrayOutputStream(); byte[] block = new byte[8192]; int count;
-                while ((count = zip.read(block)) != -1) {
-                    total += count;
-                    if (buffer.size() + count > FILE_LIMIT || total > PACKAGE_LIMIT) throw new IllegalArgumentException("技能包展开后大小超过限制");
-                    buffer.write(block, 0, count);
+        if (markdownFile) {
+            // 单文件沿用技能包的统一校验与草稿创建流程。
+            try { files.put("SKILL.md", file.getBytes()); }
+            catch (IOException error) { throw new IllegalArgumentException("读取 Markdown 文件失败"); }
+        } else {
+            int total = 0;
+            try (ZipInputStream zip = new ZipInputStream(file.getInputStream(), StandardCharsets.UTF_8)) {
+                ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    if (entry.isDirectory()) continue;
+                    if (files.size() >= 101) throw new IllegalArgumentException("技能包文件数量超过限制");
+                    String name = entry.getName();
+                    if (name.startsWith("/") || name.contains("\\") || name.contains(":")) throw new IllegalArgumentException("技能包路径无效");
+                    ByteArrayOutputStream buffer = new ByteArrayOutputStream(); byte[] block = new byte[8192]; int count;
+                    while ((count = zip.read(block)) != -1) {
+                        total += count;
+                        if (buffer.size() + count > FILE_LIMIT || total > PACKAGE_LIMIT) throw new IllegalArgumentException("技能包展开后大小超过限制");
+                        buffer.write(block, 0, count);
+                    }
+                    if (files.put(name, buffer.toByteArray()) != null) throw new IllegalArgumentException("技能包包含重复文件");
                 }
-                if (files.put(name, buffer.toByteArray()) != null) throw new IllegalArgumentException("技能包包含重复文件");
-            }
-        } catch (IOException error) { throw new IllegalArgumentException("技能包不是有效的 ZIP 文件"); }
+            } catch (IOException error) { throw new IllegalArgumentException("技能包不是有效的 ZIP 文件"); }
+        }
         String root = "";
         if (!files.containsKey("SKILL.md")) {
             for (String name : files.keySet()) if (name.endsWith("/SKILL.md") && name.indexOf('/') == name.lastIndexOf('/')) {

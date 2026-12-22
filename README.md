@@ -11,6 +11,7 @@
 - `docs/langgraph4j-guide.md`：图的结构、节点职责与调试路径。
 - `docs/architecture-and-internals.md`：完整架构图、各技术实现、知识检索与长期记忆原理。
 - `docs/skill-library.md`：技能库架构、版本管理、第三方授权、图流程和沙箱配置。
+- `frontend/src/docs/function-reference.md`：当前实现的逐项功能详解；“使用文档 → 功能详解”直接展示同一份内容，包含概念、解决的问题、工作过程和注意事项。
 - `scripts`：启动脚本与基础验证脚本。
 
 ## 本地启动

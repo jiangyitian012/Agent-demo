@@ -110,6 +110,12 @@ export default {
     async importPackage(event) {
       const file = event.target.files[0]; event.target.value = ''
       if (!file) return
+      // 文件选择器的过滤可以被手动绕过，上传前再次检查扩展名和大小。
+      this.error = ''; this.notice = ''
+      const name = file.name.toLowerCase(); const markdown = name.endsWith('.md'); const archive = name.endsWith('.zip')
+      if (!markdown && !archive) { this.error = '请选择 Markdown（.md）或 ZIP（.zip）格式的技能文件。'; return }
+      const limit = (markdown ? 2 : 10) * 1024 * 1024
+      if (file.size === 0 || file.size > limit) { this.error = markdown ? 'Markdown 文件不能为空，大小不能超过 2 MB。' : 'ZIP 技能包不能为空，大小不能超过 10 MB。'; return }
       const data = new FormData(); data.append('file', file); this.busy = true
       try { const result = await request('/skills/import', { method: 'POST', body: data }); this.notice = '技能包已导入草稿，请检查后发布。'; await this.refresh(); await this.openSkill(result.skill) }
       catch (error) { this.error = error.message } finally { this.busy = false }
@@ -168,7 +174,26 @@ export default {
 
 <template>
   <section class="skill-page">
-    <div class="page-title"><div><span class="eyebrow">AI 资源管理</span><h1>技能库</h1><p>管理可复用的任务流程、资源、版本和智能体授权。</p></div><div class="actions"><label v-if="canWrite" class="button secondary">导入技能包<input type="file" accept=".zip" hidden @change="importPackage"></label><button v-if="canWrite" class="primary" @click="createSkill">＋ 创建技能</button></div></div>
+    <div class="page-title"><div><span class="eyebrow">AI 资源管理</span><h1>技能库</h1><p>管理可复用的任务流程、资源、版本和智能体授权。</p></div><div class="actions"><label v-if="canWrite" class="button secondary">导入技能<input type="file" accept=".md,.zip,text/markdown,application/zip,application/x-zip-compressed" :disabled="busy" aria-describedby="skill-package-help" hidden @change="importPackage"></label><button v-if="canWrite" class="primary" @click="createSkill">＋ 创建技能</button></div></div>
+    <div v-if="canWrite" id="skill-package-help" class="package-help">
+      <p>可直接导入技能说明 Markdown（.md，不超过 2 MB），也可导入包含说明与资源的 ZIP 技能包（.zip，不超过 10 MB）；导入后生成 1.0.0 草稿。</p>
+      <details><summary>查看技能文件和技能包要求</summary>
+        <p>Markdown 说明须按下方格式填写元数据及操作步骤，文本总长度不超过 60000 字符。Word、PDF 等文档可上传到知识库，供技能关联的智能体检索。</p>
+        <p>SKILL.md 可位于压缩包根目录，或位于与技能 name 同名的一级目录下。其他文件需放在 references、assets 或 scripts 目录；单个文件不超过 2 MB。</p>
+        <pre>my-skill.zip
+├── SKILL.md
+└── references/
+    └── guide.txt</pre>
+        <p>技能说明必须以 YAML 元数据开头，填写 name（小写字母、数字和分隔用的单连字符，不能以连字符开头或结尾）和 description，并在正文中编写操作步骤；name 在当前租户内不能重复：</p>
+        <pre>---
+name: my-skill
+description: 根据知识和记忆回答问题
+---
+# 操作步骤
+结合授权知识和当前用户记忆回答。</pre>
+        <p>导入后请编辑草稿，重新设置触发词、工具、知识和记忆策略等，再提交审核并发布。</p>
+      </details>
+    </div>
     <div v-if="error" class="error" role="alert">{{ error }} <button @click="error = ''">×</button></div><div v-if="notice" class="notice">{{ notice }} <button @click="notice = ''">×</button></div>
     <div class="panel"><div class="panel-head"><div><h2>技能列表</h2><p>共 {{ filtered.length }} 项</p></div><input v-model="query" placeholder="搜索名称、编码或描述" class="search"></div>
       <div class="table-wrap"><table><thead><tr><th>技能</th><th>编码</th><th>分类</th><th>状态</th><th>操作</th></tr></thead><tbody>
@@ -209,6 +234,7 @@ export default {
 </template>
 
 <style scoped>
+.package-help{margin:-8px 0 20px;padding:12px 16px;background:#f0f6ff;border:1px solid #d9e8ff;border-radius:8px;color:#405a80;font-size:13px;line-height:1.6}.package-help p{margin:4px 0 8px}.package-help summary{color:#2454da;cursor:pointer}.package-help pre{margin:8px 0;padding:10px 12px;background:#fff;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere}
 .version-comparison{margin:14px 0;padding:12px;border:1px solid #dce7f8;border-radius:8px}.version-comparison summary{color:#2454da;cursor:pointer}.comparison-field{margin:10px 0;padding:10px;border-radius:6px;background:#f7f9fc}.comparison-field.changed{background:#eef4ff;border:1px solid #b8cdf8}.comparison-columns{display:grid;grid-template-columns:1fr 1fr;gap:8px}.comparison-columns pre{margin:8px 0 0;padding:8px;background:white;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto}@media(max-width:900px){.comparison-columns{grid-template-columns:1fr}}
 .page-title,.panel-head,.section-title,.actions,.resource-row,.case-row,.version-row{display:flex;justify-content:space-between;align-items:center;gap:12px}.page-title{margin-bottom:22px}.page-title h1{margin:6px 0}.page-title p,.panel-head p,.hint{color:#71839a;font-size:13px}.eyebrow{color:#2454da;font-size:12px;font-weight:600}.panel{background:#fff;border:1px solid #e3eafa;border-radius:10px;padding:22px;margin-bottom:20px}.panel h2{margin:0;font-size:17px}.panel h3{font-size:15px;margin:20px 0 10px}.panel-head{margin-bottom:18px}.search{max-width:260px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:13px;border-bottom:1px solid #edf1f7}th{background:#f5f7fb;color:#71839a;font-weight:500}td small{display:block;color:#71839a;margin-top:4px}.empty{text-align:center;color:#8a9ab2}.detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:30px}.version-row,.resource-row,.case-row,.run-row{padding:10px;border-bottom:1px solid #edf1f7}.version-row{cursor:pointer}.version-row.active{background:#edf3ff;color:#2454da}.version-actions{justify-content:flex-start;margin:12px 0}.markdown,.result,.run-row pre{background:#f5f7fb;padding:12px;border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto}.run-row span{margin-left:10px;color:#71839a;font-size:12px}.run-row pre{font-size:12px}.asset-form{display:grid;gap:8px;margin:12px 0}.case-row span{flex:1;color:#71839a}.notice{padding:10px 14px;background:#eef8f2;color:#16804b;border-radius:6px;margin-bottom:14px}.notice button,.error button{float:right}.overlay{position:fixed;inset:0;background:#17223b88;display:grid;place-items:center;z-index:50;padding:20px}.modal{background:white;padding:24px;border-radius:10px;width:min(530px,100%);max-height:92vh;overflow:auto}.modal.wide{width:min(850px,100%)}.modal-head,.modal-footer{display:flex;justify-content:space-between;align-items:center;gap:12px}.modal-footer{justify-content:flex-end;margin-top:20px}.modal label,.detail label{display:block;margin:12px 0;color:#536882}.modal label input:not([type=checkbox]),.modal textarea,.modal select,.detail label input,.detail label select,.detail label textarea{display:block;width:100%;margin-top:5px}.editor{font-family:monospace}.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}.secondary,.button{border:1px solid #d6e2f4;border-radius:6px;padding:7px 12px;cursor:pointer;background:white} @media(max-width:900px){.detail-grid,.two{grid-template-columns:1fr}}
 </style>

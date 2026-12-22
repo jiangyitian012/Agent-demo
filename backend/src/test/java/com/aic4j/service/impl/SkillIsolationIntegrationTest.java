@@ -20,11 +20,14 @@ import com.aic4j.service.SkillRuntimeService;
 import com.aic4j.service.SkillService;
 import com.aic4j.service.SkillEvaluationService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +58,40 @@ class SkillIsolationIntegrationTest {
 
     @BeforeEach void tenant() { TenantContext.set(1); }
     @AfterEach void clear() { TenantContext.clear(); ConsoleContext.clear(); }
+
+    /** Markdown 单文件导入应创建草稿，同时沿用元数据和文件类型校验。 */
+    @Test void importsMarkdownFileAsDraft() {
+        String code = "markdown-" + UUID.randomUUID().toString().substring(0, 8);
+        String markdown = "---\nname: " + code + "\ndescription: 验证单文件导入\n---\n# 步骤\n读取授权知识并回答。";
+        MockMultipartFile file = new MockMultipartFile("file", "SKILL.MD", "text/markdown", markdown.getBytes(StandardCharsets.UTF_8));
+        Map<String, Object> result = skills.importPackage(file);
+        Map<?, ?> skill = (Map<?, ?>) result.get("skill");
+        Map<?, ?> version = (Map<?, ?>) result.get("version");
+        assertEquals(code, skill.get("code"));
+        assertEquals("1.0.0", version.get("versionNo"));
+        assertEquals("DRAFT", version.get("status"));
+        final MockMultipartFile invalid = new MockMultipartFile("file", "bad.md", "text/markdown", "普通文档".getBytes(StandardCharsets.UTF_8));
+        assertThrows(IllegalArgumentException.class, new Executable() { public void execute() { skills.importPackage(invalid); } });
+        final MockMultipartFile pdf = new MockMultipartFile("file", "guide.pdf", "application/pdf", new byte[] {1, 2, 3});
+        assertThrows(IllegalArgumentException.class, new Executable() { public void execute() { skills.importPackage(pdf); } });
+    }
+
+    /** 确保增加单文件导入后，原有 ZIP 技能包及其资源仍可导入。 */
+    @Test void importsZipPackageWithResource() throws Exception {
+        String code = "zip-" + UUID.randomUUID().toString().substring(0, 8);
+        String markdown = "---\nname: " + code + "\ndescription: 验证技能包导入\n---\n# 步骤\n读取参考资料。";
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(output, StandardCharsets.UTF_8)) {
+            zip.putNextEntry(new ZipEntry("SKILL.md")); zip.write(markdown.getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
+            zip.putNextEntry(new ZipEntry("references/guide.txt")); zip.write("参考资料".getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
+        }
+        MockMultipartFile file = new MockMultipartFile("file", "skill.zip", "application/zip", output.toByteArray());
+        Map<String, Object> result = skills.importPackage(file);
+        Map<?, ?> skill = (Map<?, ?>) result.get("skill"); Map<?, ?> version = (Map<?, ?>) result.get("version");
+        long skillId = ((Number) skill.get("id")).longValue(); long versionId = ((Number) version.get("id")).longValue();
+        assertEquals("DRAFT", version.get("status"));
+        assertEquals(1, skills.assets(skillId, versionId).size());
+    }
 
     @Test void bindingScopeRevocationAndGraphExecutionAreIsolated() throws Exception {
         Agent agent = new Agent(); agent.name = "技能测试智能体"; agent.provider = "DEMO"; agent.model = "demo"; agents.insert(agent);

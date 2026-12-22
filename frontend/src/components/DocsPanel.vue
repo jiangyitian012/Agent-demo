@@ -3,10 +3,11 @@ import { request, jsonRequest } from '../api'
 import TechnicalGuide from './TechnicalGuide.vue'
 import AccessSkillGrants from './AccessSkillGrants.vue'
 import SkillGuide from './SkillGuide.vue'
+import FeatureReference from './FeatureReference.vue'
 
 /** 平台说明与第三方接入凭据管理。 */
 export default {
-  components: { TechnicalGuide, AccessSkillGrants, SkillGuide },
+  components: { TechnicalGuide, AccessSkillGrants, SkillGuide, FeatureReference },
   props: { identity: { type: Object, required: true } },
   data() { return { tab: 'guide', agents: [], keys: [], form: { name: '', agentId: '', scopeKeyId: '' }, issued: '', error: '', notice: '' } },
   computed: {
@@ -54,7 +55,7 @@ export default {
 <template>
   <div class="docs">
     <div class="page-heading"><div><div class="eyebrow">AI 能力服务</div><h1>使用文档</h1><p>了解平台架构、知识检索和第三方接入方式。文档随平台功能持续更新。</p></div></div>
-    <div class="tabs"><button :class="{ selected: tab === 'guide' }" @click="tab = 'guide'">平台架构</button><button :class="{ selected: tab === 'skills' }" @click="tab = 'skills'">技能库</button><button :class="{ selected: tab === 'access' }" @click="tab = 'access'">第三方接入</button></div>
+    <div class="tabs"><button :class="{ selected: tab === 'guide' }" @click="tab = 'guide'">平台架构</button><button :class="{ selected: tab === 'features' }" @click="tab = 'features'">功能详解</button><button :class="{ selected: tab === 'skills' }" @click="tab = 'skills'">技能库</button><button :class="{ selected: tab === 'access' }" @click="tab = 'access'">第三方接入</button></div>
     <section v-if="tab === 'guide'" id="start" class="card docs-card">
       <h2>整体架构</h2><p class="lead">统一接收用户请求，按图流程处理对话，并按智能体配置调用模型、知识与记忆。</p>
       <div class="architecture" role="img" aria-label="第三方请求进入 LangGraph4j 对话图，依次经过 NLU、DST、DPL、技能发现和 NLG，并连接模型、知识库、记忆库和 Redis 检查点。">
@@ -70,6 +71,7 @@ export default {
       <h2>登录与权限隔离</h2><p class="body-copy">平台管理、租户管理员和租户成员分别登录。平台账号只管理租户、管理员、权限目录及历史迁移，不能进入模型、智能体、知识库、记忆库或图调试；租户管理员负责本租户的业务资源和普通成员。</p><p class="body-copy">平台在租户管理中设置菜单和接口权限上限，租户管理员建立自定义角色并将角色分配给成员。菜单权限控制入口，接口权限由服务端逐次校验；角色授权不能超过本人及租户的权限，撤销后已有会话的下一次请求立即生效。图流程和检查点可能包含知识及长期记忆，因此调试需要智能体、知识库与记忆库的查看权限；如果账号没有记忆写入权限，对话不会创建长期记忆抽取任务。新成员创建后需显式分配角色。</p><p class="body-copy">租户数据按租户隔离；同租户内拥有知识或记忆查看权限的成员可查看对应租户资源，并非逐条或按终端用户隔离。第三方接入仍按凭据、智能体及实体标识验证范围。</p>
       <TechnicalGuide />
     </section>
+    <section v-else-if="tab === 'features'" class="card docs-card"><FeatureReference /></section>
     <section v-else-if="tab === 'skills'" class="card docs-card"><SkillGuide /></section>
     <section v-else class="card docs-card">
       <h2>第三方接入</h2><p class="body-copy">每个凭据绑定一个智能体，默认创建独立的接入方命名空间；管理员也可在创建时选择共享已有接入方，使同一接入方跨智能体复用已挂载的记忆库。不同接入方即使传入相同 ID 也会隔离。凭据只显示一次，服务端保存哈希；使用“轮换”可保留原接入方身份。</p><p class="body-copy">历史未分命名空间的记忆仍保留在本地管理端，不会自动归属于某个接入方，也不会被新命名空间自动读取。接入方必须验证最终用户与实体 ID 的归属；平台凭据本身只认证接入方。</p>
