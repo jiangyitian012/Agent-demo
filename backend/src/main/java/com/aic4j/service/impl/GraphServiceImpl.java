@@ -77,6 +77,9 @@ public class GraphServiceImpl implements GraphService {
     private final KeyNamingStrategy compatibleKeys;
     private final MemoryManagementService memory;
     private final PermissionService permissions;
+    /** 以服务端凭据和发布版本划分外部会话，避免撤权后恢复旧证据。 */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aic4j.service.RagGrantService ragGrants;
     private final Object[] locks = new Object[64];
 
     public GraphServiceImpl(
@@ -229,7 +232,9 @@ public class GraphServiceImpl implements GraphService {
         input.put("requestedSkillVersion", skillVersion == null ? "" : skillVersion);
         input.put("skillInput", skillInput == null ? Map.of() : skillInput);
         input.put("skillToolsConfirmed", confirmTools);
-        String threadId = threadId(agentId, userKey, sessionId);
+        long knowledgeScope = ((Number) input.get("knowledgeId")).longValue();
+        String scope = accessKeyId > 0 && knowledgeScope > 0 ? ragGrants.scope(accessKeyId, knowledgeScope) : "";
+        String threadId = threadId(agentId, userKey, sessionId) + (scope.isEmpty() ? "" : ":rag:" + scope);
         synchronized (locks[Math.floorMod(threadId.hashCode(), locks.length)]) {
             // 跨实例串行执行同一会话，避免并发覆盖检查点或绕过实体绑定校验。
             RLock sessionLock = lockSession(threadId);
@@ -246,6 +251,9 @@ public class GraphServiceImpl implements GraphService {
                                         }
                                     });
             Map<String, Object> result = new LinkedHashMap<String, Object>();
+            // 长请求期间可能发生撤权，响应写出前再次验证范围。
+            if (!scope.isEmpty() && !scope.equals(ragGrants.scope(accessKeyId, knowledgeScope)))
+                throw new SecurityException("知识授权范围已更新，请重新发起请求");
             result.put("threadId", threadId);
             result.put("response", state.data().get("response"));
             result.put("nlu", state.data().get("nlu"));

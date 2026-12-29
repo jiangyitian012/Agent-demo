@@ -46,6 +46,33 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
         return chatMessagesWithKey(model, system, List.of(Map.of("role", "user", "content", message)), apiKey, maxTokens);
     }
 
+    /**
+     * 对非流式模型请求设置覆盖响应正文的时间上限。
+     * <p>部分服务商会先返回响应头，再持续发送空白字符等待生成。仅设置请求头超时
+     * 不能约束这种情况。超时或调用线程中断时取消本次请求，防止后台继续占用连接。
+     *
+     * @param request 已设置服务商地址、凭据与超时时间的单次请求
+     * @return 完整的模型响应，状态码仍由调用方检查
+     * @throws InterruptedException 调用线程被取消
+     * @throws java.io.IOException 请求超时或底层传输失败
+     */
+    private HttpResponse<String> readFullResponse(HttpRequest request)
+            throws InterruptedException, java.io.IOException {
+        var pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            long timeout = request.timeout().orElse(Duration.ofSeconds(120)).toMillis();
+            return pending.get(timeout, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            pending.cancel(true);
+            throw new java.net.http.HttpTimeoutException("模型未在时限内返回完整响应");
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            throw interrupted;
+        } catch (java.util.concurrent.ExecutionException failed) {
+            throw new java.io.IOException("模型响应读取失败", failed.getCause());
+        }
+    }
+
     public String chatMessagesWithKey(
             String model, String system, List<Map<String, String>> messages, String apiKey, int maxTokens) {
         String activeKey = apiKey == null || apiKey.isBlank() ? key : apiKey;
@@ -68,8 +95,14 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
                             .header("Authorization", "Bearer " + activeKey)
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();
-            HttpResponse<String> response =
-                    client.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = readFullResponse(request);
+            // 仅重试一次未取得有效响应的纯文本推理。工具、流式传输、鉴权和配额错误不重放。
+            int status = response.statusCode();
+            if (status == 500 || status == 502 || status == 503 || status == 504) {
+                LOGGER.warn("{} 非流式文本推理暂时不可用，HTTP {}，将重试一次", code(), status);
+                Thread.sleep(700);
+                response = readFullResponse(request);
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new IllegalStateException(
                         code() + " 返回 HTTP " + response.statusCode() + "，请检查模型、密钥、余额和权限");
@@ -167,7 +200,7 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(120))
                     .header("Content-Type", "application/json").header("Authorization", "Bearer " + activeKey)
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = readFullResponse(request);
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new IllegalStateException(code() + " 工具规划返回 HTTP " + response.statusCode());
             JsonNode body = json.readTree(response.body());

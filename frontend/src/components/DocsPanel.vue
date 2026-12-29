@@ -1,13 +1,14 @@
 <script>
 import { request, jsonRequest } from '../api'
 import TechnicalGuide from './TechnicalGuide.vue'
+import AccessRagGrants from './AccessRagGrants.vue'
 import AccessSkillGrants from './AccessSkillGrants.vue'
 import SkillGuide from './SkillGuide.vue'
 import FeatureReference from './FeatureReference.vue'
 
 /** 平台说明与第三方接入凭据管理。 */
 export default {
-  components: { TechnicalGuide, AccessSkillGrants, SkillGuide, FeatureReference },
+  components: { TechnicalGuide, AccessRagGrants, AccessSkillGrants, SkillGuide, FeatureReference },
   props: { identity: { type: Object, required: true } },
   data() { return { tab: 'guide', agents: [], keys: [], form: { name: '', agentId: '', scopeKeyId: '' }, issued: '', error: '', notice: '' } },
   computed: {
@@ -67,7 +68,7 @@ export default {
       <h2>四个阶段分别做什么</h2>
       <div class="explain-grid"><article><b>NLU · 自然语言理解</b><p>识别当前消息的意图、摘要和用户明确给出的信息，为后续处理提供结构化输入。</p></article><article><b>DST · 对话状态跟踪</b><p>将本轮信息合并到会话状态和历史，使用检查点恢复同一用户、同一会话的上下文。</p></article><article><b>DPL · 对话策略规划</b><p>结合已绑定资源和问题内容选择处理路径；混合问题同时查询可用的知识和记忆。</p></article><article><b>NLG · 自然语言生成</b><p>将提示词、对话状态、检索证据和记忆交给配置的模型，生成最终回答。</p></article></div>
       <h2>为什么采用这套结构</h2><p class="body-copy">把理解、状态、策略和生成拆开，便于观察每一步的输入输出，定位错误，也便于单独替换模型和调整检索策略。LangGraph4j 将节点、条件边和共享状态显式组织成图；RedisSaver 将执行检查点保存到 Redis，使会话能够按标识恢复。技能根据授权进行发现，检查点不能代替权限校验或外部操作的幂等控制。</p>
-      <h2>知识与记忆如何参与</h2><p class="body-copy">知识文档先解析和切片，发布后由向量模型生成索引。默认结合 Milvus 向量召回与 BM25 文本召回，融合最多 20 条候选；重排序按正文评分并过滤相关性不足的结果，最多选 5 条交给大模型。向量不可用时可选择文本召回。检索效果还依赖分片长度、重叠、文档质量和问题表达。</p><p class="body-copy">记忆库通过事实、画像和技能规则管理长期信息；智能体可配置只读或读写挂载。读写挂载在对话后创建模型抽取任务，只保存有用户原文依据的内容。语义检索先限定记忆库和用户，再使用向量召回与重排序筛选相关记忆；可在记忆库的“语义检索”中选择重排序模型。模型不可用时降级为向量或文本排序，图调试会展示实际状态。记忆内容会发送至所选模型，可能产生费用。</p><p class="body-copy">引用知识的回答会增加一次模型校对，对照原文检查术语、数字、否定和页码；校对增加模型费用与响应时间，也不能保证完全准确。校对不可用时会明确提示，请按引用原文核验。</p>
+      <h2>知识与记忆如何参与</h2><p class="body-copy">自动导入先解析和分片，写入向量并核验，发布后开始检索。默认结合 Milvus 向量召回与 BM25 文本召回，融合最多 20 条候选；重排序按正文评分并过滤相关性不足的结果，最多选 5 条交给大模型。向量不可用时可选择文本召回。检索效果还依赖分片长度、重叠、文档质量和问题表达。</p><p class="body-copy">记忆库通过事实、画像和技能规则管理长期信息；智能体可配置只读或读写挂载。读写挂载在对话后创建模型抽取任务，只保存有用户原文依据的内容。语义检索先限定记忆库和用户，再使用向量召回与重排序筛选相关记忆；可在记忆库的“语义检索”中选择重排序模型。模型不可用时降级为向量或文本排序，图调试会展示实际状态。记忆内容会发送至所选模型，可能产生费用。</p><p class="body-copy">引用知识的回答会增加一次模型校对，对照原文检查术语、数字、否定和页码；校对增加模型费用与响应时间，也不能保证完全准确。校对不可用时会明确提示，请按引用原文核验。</p>
       <h2>登录与权限隔离</h2><p class="body-copy">平台管理、租户管理员和租户成员分别登录。平台账号只管理租户、管理员、权限目录及历史迁移，不能进入模型、智能体、知识库、记忆库或图调试；租户管理员负责本租户的业务资源和普通成员。</p><p class="body-copy">平台在租户管理中设置菜单和接口权限上限，租户管理员建立自定义角色并将角色分配给成员。菜单权限控制入口，接口权限由服务端逐次校验；角色授权不能超过本人及租户的权限，撤销后已有会话的下一次请求立即生效。图流程和检查点可能包含知识及长期记忆，因此调试需要智能体、知识库与记忆库的查看权限；如果账号没有记忆写入权限，对话不会创建长期记忆抽取任务。新成员创建后需显式分配角色。</p><p class="body-copy">租户数据按租户隔离；同租户内拥有知识或记忆查看权限的成员可查看对应租户资源，并非逐条或按终端用户隔离。第三方接入仍按凭据、智能体及实体标识验证范围。</p>
       <TechnicalGuide />
     </section>
@@ -79,6 +80,8 @@ export default {
       <template v-if="canManageAccess"><form v-if="canWriteAccess" class="access-form" @submit.prevent="createKey"><input v-model="form.name" placeholder="接入方名称" required><select v-model="form.agentId" required><option value="">选择智能体</option><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select><select v-model="form.scopeKeyId"><option value="">新建独立接入方</option><option v-for="row in activeKeys" :key="row.id" :value="row.id">共享 {{ row.name }}（{{ row.scopeId }}）</option></select><button class="primary">创建接入凭据</button></form><p class="body-copy">仅在两个凭据确实属于同一接入方时选择共享；共享后，相同实体可在双方均已挂载的记忆库中跨智能体读取记忆。</p>
       <div v-if="issued" class="issued"><strong>请立即复制并妥善保存，关闭后无法再次查看：</strong><code>{{ issued }}</code><button class="subtle" @click="copyToken">复制</button><button class="subtle" @click="issued = ''">已保存</button></div>
       <div class="table-wrap"><table><thead><tr><th>名称</th><th>智能体 ID</th><th>接入方空间</th><th>凭据前缀</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="row in keys" :key="row.id"><td>{{ row.name }}</td><td>{{ row.agentId }}</td><td>{{ row.scopeId }}</td><td>{{ row.prefix }}…</td><td>{{ row.enabled ? '启用' : '已停用' }}</td><td class="actions"><button v-if="row.enabled && canWriteAccess" @click="rotate(row)">轮换</button><button v-if="row.enabled && canWriteAccess" class="danger-text" @click="revoke(row)">停用</button></td></tr></tbody></table></div></template>
+      <AccessRagGrants v-if="canManageAccess && identity.permissions.includes('tenant.knowledge.read')" :keys="keys"
+        :editable="canWriteAccess && identity.permissions.includes('tenant.knowledge.write') && identity.permissions.includes('tenant.knowledge.recall')" />
       <AccessSkillGrants v-if="canManageAccess && identity.permissions.includes('tenant.skills.read')" :keys="keys" :editable="canWriteAccess" />
       <h2>百炼 Agent 2.0 兼容调用</h2>
       <p class="body-copy">第三方可信服务端可使用上面创建的本平台 API Key 调用 <code>POST /api/v1/apps/{APP_ID}/completion</code>；<code>APP_ID</code> 填凭据绑定的智能体 ID。这是本平台凭据，不是百炼模型密钥。请求格式参考 <a href="https://help.aliyun.com/zh/model-studio/new-agent-application-api-reference" target="_blank" rel="noopener noreferrer">百炼新版智能体应用 API</a>。</p>

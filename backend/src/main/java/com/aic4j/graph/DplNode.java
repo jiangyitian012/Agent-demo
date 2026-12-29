@@ -21,6 +21,11 @@ public class DplNode implements NodeAction<AgentState> {
         // 只有意图明确时才缩小范围；混合问题和不确定问题同时保留两类资源。
         if (personal && !document && onlyPersonalQuestion(message)) knowledge = false;
         if (document && !personal) memory = false;
+        // 明确的表格统计不读取个人记忆，查询只能覆盖授权的已发布快照。
+        if (RagTableQueryPlanner.explicitQuestion(message)) {
+            knowledge = number(state.data().get("knowledgeId")) > 0;
+            memory = false;
+        }
         String mode = knowledge || memory ? "CONTEXT" : "DIRECT";
         String query = message;
         Object understanding = state.data().get("nlu");

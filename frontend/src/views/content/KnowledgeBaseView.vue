@@ -92,9 +92,7 @@ const knowledgeStatusFilterOptions = computed(function () {
 const businessScopeOptions = computed(function () {
     return getDictOptions(KNOWLEDGE_DICT.businessScope);
 });
-const chunkStrategyOptions = computed(function () {
-    return getDictOptions(KNOWLEDGE_DICT.chunkStrategy);
-});
+
 const knowledgeColumns: TableColumnsType = [
     { title: '知识库', dataIndex: 'knowledgeName', width: 260, fixed: 'left' },
     { title: '编码', dataIndex: 'knowledgeCode', width: 180 },
@@ -119,7 +117,7 @@ function resetKnowledgeForm() {
         knowledgeName: '',
         description: '',
         businessScope: businessScopeOptions.value[0]?.value || '',
-        chunkStrategy: chunkStrategyOptions.value[0]?.value || '',
+        chunkStrategy: 'AUTO',
         status: knowledgeStatusOptions.value[0]?.value || '',
         remark: '',
         vectorInstanceId: undefined,
@@ -444,11 +442,6 @@ onMounted(async function () {
           </a-form-item>
         </div>
         <div class="two-col">
-          <a-form-item label="分片策略">
-            <a-select v-model:value="knowledgeForm.chunkStrategy" :disabled="chunkStrategyOptions.length === 0" :placeholder="chunkStrategyOptions.length ? '请选择分片策略' : '未配置分片策略字典'">
-              <a-select-option v-for="item in chunkStrategyOptions" :key="item.value" :value="item.value">{{ item.label }}</a-select-option>
-            </a-select>
-          </a-form-item>
           <a-form-item label="向量实例">
             <a-select
               v-model:value="knowledgeForm.vectorInstanceId"
@@ -459,7 +452,7 @@ onMounted(async function () {
           </a-form-item>
         </div>
         <div class="two-col">
-          <a-form-item label="向量模型" extra="发布文档后使用该模型建立向量索引。">
+          <a-form-item label="向量模型" extra="自动解析并生成草稿后，用该模型建立索引，索引通过校验后才可发布。">
             <a-select v-model:value="knowledgeForm.embeddingModelConfigId" allow-clear :options="embeddingOptions" placeholder="请先在模型配置中添加" />
           </a-form-item>
           <a-form-item label="重排序模型" extra="对召回的候选分片进行精排。">

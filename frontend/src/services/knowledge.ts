@@ -131,3 +131,15 @@ export function confirmKnowledgeUpload(data: FormData, preview: KnowledgeDocumen
     }
     return http.postMultipart<KnowledgeDocumentUploadResult>(url, data);
 }
+
+/** 分页与策略切换仅作用于当前租户的短期预览，不修改已发布版本。 */
+export function previewKnowledgeUnits(token: string, start: number) {
+    return http.get<KnowledgeDocumentChunkPreviewResult>('/knowledge/preview/' + encodeURIComponent(token) + '/units', { start: start });
+}
+/** 只读查看全部实际检索分片，不更改当前预览。 */
+export function previewKnowledgeChunks(token: string, start: number) {
+    return http.get<{ total: number; start: number; items: KnowledgeChunk[] }>('/knowledge/preview/' + encodeURIComponent(token) + '/chunks', { start: start });
+}
+export function resegmentKnowledgePreview(token: string, payload: Record<string, unknown>) {
+    return http.post<KnowledgeDocumentChunkPreviewResult>('/knowledge/preview/' + encodeURIComponent(token) + '/resegment', payload);
+}
