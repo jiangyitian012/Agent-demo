@@ -50,11 +50,13 @@ export default {
     current() { return this.pages.find(function (item) { return item.id === this.page }, this) || { name: '工作空间' } },
     docsAllowed() { const item = this.pages.find(function (value) { return value.id === 'docs' }); return this.canOpen(item) }
   },
+  watch: {
+    // router-link 使用浏览器历史记录更新地址，和直接打开章节链接共用同一套菜单校验。
+    '$route.fullPath': 'syncLocation'
+  },
   async mounted() {
-    this.locationHandler = this.syncLocation.bind(this)
     this.unauthorizedHandler = this.sessionExpired.bind(this)
     this.storageHandler = this.storageChanged.bind(this)
-    window.addEventListener('hashchange', this.locationHandler)
     window.addEventListener('aic4j:unauthorized', this.unauthorizedHandler)
     window.addEventListener('storage', this.storageHandler)
     this.syncLocation()
@@ -62,17 +64,30 @@ export default {
     finally { this.loading = false }
   },
   beforeUnmount() {
-    window.removeEventListener('hashchange', this.locationHandler)
     window.removeEventListener('aic4j:unauthorized', this.unauthorizedHandler)
     window.removeEventListener('storage', this.storageHandler)
   },
   methods: {
     syncLocation() {
-      const hash = window.location.hash
+      const path = this.$route.path
       // 登录前由 acceptIdentity 统一校验，登录后的哈希导航也必须符合菜单授权。
-      const target = hash.startsWith('#/docs') ? 'docs' : hash.startsWith('#/development/memory') ? 'memory-libraries' : ''
+      const target = path === '/docs' ? 'docs' : path === '/development/memory' ? 'memory-libraries' : ''
       const page = this.pages.find(function (item) { return item.id === target })
-      if (page && (!this.identity || this.canOpen(page))) this.page = target
+      if (!page || (this.identity && !this.canOpen(page))) return
+      this.page = target
+      // 新页面由 mounted 定位，已打开的文档则原地切换，保留接入凭据表单。
+      if (target === 'docs') this.$refs.docsPanel?.showSection(this.$route.hash)
+    },
+    openDocs() {
+      if (!this.docsAllowed) return
+      // 重复点击同一地址不会触发路由变化，也要回到文档开头。
+      if (this.$route.fullPath === '/docs') this.syncLocation()
+      else this.$router.replace('/docs')
+    },
+    selectPage(id) {
+      // 离开文档时去掉章节地址，避免下次进入或刷新时误跳到旧章节。
+      if (this.$route.path === '/docs') this.$router.replace('/')
+      this.page = id
     },
     canOpen(item) {
       if (!this.identity || !item) return false
@@ -118,19 +133,19 @@ export default {
       <aside class="sidebar">
         <div class="brand"><div class="brand-icon">AI</div><div><strong>AI 中台</strong><small>能力管理平台</small></div></div>
         <div class="side-label">工作空间</div>
-        <button v-for="item in visiblePages" :key="item.id" class="side-link" :class="{ active: page === item.id }" @click="page = item.id"><span class="side-icon">{{ item.icon }}</span><span>{{ item.name }}</span></button>
+        <button v-for="item in visiblePages" :key="item.id" class="side-link" :class="{ active: page === item.id }" @click="selectPage(item.id)"><span class="side-icon">{{ item.icon }}</span><span>{{ item.name }}</span></button>
         <div class="side-note"><span>●</span> 独立 AI 服务<br><small>NLU · DST · DPL · NLG</small></div>
       </aside>
       <div class="content">
         <header class="topbar"><span>AI 工作空间 <span class="crumb">/</span> <strong>{{ current.name }}</strong></span>
-          <div class="top-right identity-bar"><button v-if="docsAllowed" class="docs-link" @click="page = 'docs'">使用文档</button>
+          <div class="top-right identity-bar"><button v-if="docsAllowed" class="docs-link" @click="openDocs">使用文档</button>
             <span>{{ identity.workspaceName }}</span><span>{{ identity.username }}</span><button class="docs-link" @click="changePassword = true">改密</button><button class="docs-link" @click="logout">退出</button></div>
         </header>
         <main class="main"><div v-if="error" class="error">{{ error }}</div>
           <GraphConsole v-if="page === 'graph'" :identity="identity" :key="identity.workspaceTenantId + ':' + identity.userId" /><ModelConfigPanel v-else-if="page === 'models'" />
           <SkillPanel v-else-if="page === 'skills'" :identity="identity" />
           <KnowledgeBaseView v-else-if="page === 'knowledge'" /><MemoryLibraryView v-else-if="page === 'memory-libraries'" />
-          <DocsPanel v-else-if="page === 'docs'" :identity="identity" /><TenantPanel v-else-if="page === 'tenants'" :identity="identity" />
+          <DocsPanel v-else-if="page === 'docs'" ref="docsPanel" :identity="identity" /><TenantPanel v-else-if="page === 'tenants'" :identity="identity" />
           <MemberPanel v-else-if="page === 'members'" :identity="identity" /><RolePanel v-else-if="page === 'roles'" :identity="identity" /><PermissionPanel v-else-if="page === 'permissions'" :identity="identity" /><MemoryMigrationPanel v-else-if="page === 'migration'" /><p v-else-if="page === 'none'">当前账号尚未分配可用菜单，请联系管理员。</p><ResourcePanel v-else :key="page" :type="page" :read-only="!canWrite(page)" />
         </main>
       </div>

@@ -285,7 +285,7 @@ onMounted(function () { void loadPage(); });
 <template>
   <div class="memory-page">
     <a-page-header :title="selected ? selected.name : '记忆库'" :sub-title="selected ? '规则配置' : '管理记忆库与记忆规则'" @back="backToLibraries" :back-icon="selected ? undefined : false">
-      <template #extra><a-space><router-link to="/docs#start">使用文档</router-link></a-space></template>
+      <template #extra><a-space><router-link to="/docs">使用文档</router-link></a-space></template>
     </a-page-header>
     <a-alert type="info" show-icon class="notice" message="智能体挂载后可按规则记录事实、事件、用户画像和明确提供的可复用方法。" />
     <a-alert v-if="loadError" type="error" class="notice" show-icon :message="loadError">

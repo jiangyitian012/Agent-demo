@@ -18,13 +18,22 @@ export default {
     canManageAccess() { return this.identity.subjectTenantId > 0 && this.identity.permissions.includes('tenant.access.read') },
     canWriteAccess() { return this.identity.permissions.includes('tenant.access.write') && this.identity.permissions.includes('tenant.agents.read') }
   },
-  async mounted() {
-    if (this.canManageAccess) await this.refresh(); await this.$nextTick()
-    const parts = window.location.hash.split('#')
-    const target = parts.length > 2 ? document.getElementById(parts[2]) : null
-    if (target) target.scrollIntoView({ block: 'start' })
+  mounted() {
+    // 先定位文档，避免凭据请求完成后打断用户正在阅读的章节。
+    this.showSection(this.$route.hash)
+    if (this.canManageAccess) this.refresh()
   },
   methods: {
+    async showSection(hash) {
+      this.tab = 'guide'
+      this.selectedNode = 'nlu'
+      // 切换页签后再查找章节。普通入口、旧版 #start 和无效锚点都从标题开始。
+      await this.$nextTick()
+      if (!this.$el.isConnected) return
+      const target = hash && hash !== '#start' ? document.getElementById(hash.slice(1)) : null
+      if (target && this.$el.contains(target)) target.scrollIntoView({ block: 'start' })
+      else window.scrollTo(0, 0)
+    },
     jump(id) { document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
     async refresh() {
       try { const results = await Promise.all([this.identity.permissions.includes('tenant.agents.read') ? request('/catalog/agents') : Promise.resolve([]), request('/access-keys')]); this.agents = results[0]; this.keys = results[1] }

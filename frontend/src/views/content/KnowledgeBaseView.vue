@@ -281,7 +281,7 @@ onMounted(async function () {
           <p v-if="selectedKnowledge">
             {{ selectedKnowledge.knowledgeCode }} · {{ knowledgeStatusLabel(KNOWLEDGE_DICT.knowledgeStatus, selectedKnowledge.status) }}
           </p>
-          <p v-else>维护可召回的内容资产，智能体工作台只绑定已启用知识库。 <router-link to="/docs#rag-start">查看使用文档</router-link></p>
+          <p v-else>维护可召回的内容资产，智能体工作台只绑定已启用知识库。 <router-link to="/docs">查看使用文档</router-link></p>
         </div>
       </div>
       <a-button v-if="(!selectedKnowledge) && allowed('ai:knowledge:api:create')" type="primary" @click="openCreateKnowledge">

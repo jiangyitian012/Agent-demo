@@ -9,7 +9,7 @@ const path = require('node:path')
 const base = path.resolve(__dirname, '../dist')
 const permissions = [
   'menu.tenant.graph', 'menu.tenant.docs', 'menu.tenant.agents', 'tenant.graph.run',
-  'menu.tenant.skills', 'tenant.skills.read', 'tenant.skills.run',
+  'menu.tenant.skills', 'tenant.skills.read', 'tenant.skills.run', 'menu.tenant.memory', 'menu.tenant.knowledge',
   'tenant.agents.read', 'tenant.memory.read', 'tenant.knowledge.read', 'tenant.agents.write',
   'tenant.models.read', 'tenant.prompts.read'
 ]
@@ -140,6 +140,18 @@ async function runSuite() {
     }
   })
   function button(name) { return page.getByRole('button', { name, exact: true }) }
+  async function checkDocsStart() {
+    await page.locator('.docs #start').waitFor()
+    assert.equal(await page.locator('.docs .tabs .selected').innerText(), '平台架构')
+    assert.equal(await page.evaluate(function () { return window.scrollY }), 0, '使用文档应从页面顶部开始')
+    assert.ok(!page.url().includes('#entity'), '普通入口不能沿用上次的章节链接')
+  }
+  async function checkMemorySection() {
+    await page.waitForFunction(function () {
+      const section = document.getElementById('entity')
+      return section && window.scrollY > 0 && Math.abs(section.getBoundingClientRect().top) < 30
+    })
+  }
   async function pauseAt(count) {
     await page.locator('.success').filter({ hasText: '命中断点' }).waitFor()
     assert.equal(await page.locator('.timeline-row').count(), count)
@@ -240,6 +252,43 @@ async function runSuite() {
     await page.locator('.docs pre').filter({ hasText: 'event:progress' }).waitFor()
     await page.locator('.docs code').filter({ hasText: '/api/open/v1/pending' }).waitFor()
     console.log('PASS 14 个节点技术文档、7 场景及各文档页签')
+    // 接入凭据尚未返回时，章节也应立即可读。随后返回的数据不能抢回滚动位置。
+    login = { ...owner, permissions: [...permissions, 'tenant.access.read'] }
+    let releaseKeys
+    const keysReady = new Promise(function (resolve) { releaseKeys = resolve })
+    await page.route('**/api/access-keys', async function (route) {
+      await keysReady
+      await route.fulfill({ json: [] })
+    }, { times: 1 })
+    const keysResponse = page.waitForResponse('**/api/access-keys')
+    await page.goto('http://127.0.0.1:18791/#/docs#entity')
+    await page.reload()
+    await checkMemorySection()
+    await button('使用文档').click()
+    await checkDocsStart()
+    releaseKeys()
+    await keysResponse
+    await page.waitForLoadState('networkidle')
+    await checkDocsStart()
+    login = owner
+    // 从智能体的字段示例进入第 4 节后，切回业务页再打开文档应从头开始。
+    await page.goto('http://127.0.0.1:18791/#/docs#entity')
+    await checkMemorySection()
+    await page.locator('.sidebar').getByText('图流程调试', { exact: true }).click()
+    await page.locator('.debug-form').waitFor()
+    await button('使用文档').click()
+    await checkDocsStart()
+    await page.locator('.docs .links a[href="#entity"]').click()
+    await checkMemorySection()
+    await button('第三方接入').click()
+    await button('使用文档').click()
+    await checkDocsStart()
+    for (const [menu, link] of [['记忆库', '使用文档'], ['知识库', '查看使用文档']]) {
+      await page.locator('.sidebar').getByText(menu, { exact: true }).click()
+      await page.getByRole('link', { name: link, exact: true }).click()
+      await checkDocsStart()
+    }
+    console.log('PASS 文档首页、重复点击、知识库和记忆库入口、独立章节链接和目录定位')
     await page.getByText('智能体开发', { exact: true }).click()
     await button('配置').click()
     await page.waitForSelector('#review-mode')
