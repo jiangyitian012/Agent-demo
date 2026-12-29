@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test;
 
 /** 验证章节、问答、表格和自定义重叠不会丢失关键上下文。 */
 class KnowledgeChunkerTest {
+    /**
+     * 验证自动分片保留标题、问题与表格上下文。
+     */
     @Test
     void autoKeepsHeadingQuestionAndTableContext() {
         String text =
@@ -31,6 +34,9 @@ class KnowledgeChunkerTest {
         assertTrue(tableWithHeader);
     }
 
+    /**
+     * 验证自定义分片保留相邻重叠，并避免截断 UTF-16 代理对。
+     */
     @Test
     void customKeepsOverlapAndDoesNotSplitSurrogatePairs() {
         String text = "甲".repeat(90) + "😀" + "乙".repeat(120);
@@ -53,6 +59,9 @@ class KnowledgeChunkerTest {
         assertTrue(chunks.get(0).text().endsWith(chunks.get(1).text().substring(0, 20)));
     }
 
+    /**
+     * 验证无效的分片长度、重叠或策略配置被拒绝。
+     */
     @Test
     void invalidOptionsAreRejected() {
         try {
@@ -63,6 +72,9 @@ class KnowledgeChunkerTest {
         }
     }
 
+    /**
+     * 验证 PDF 目录页不作为正文分片，并保留章节标题与对应内容。
+     */
     @Test
     void pdfPagesDropContentsAndKeepSectionWithItsText() {
         String text =

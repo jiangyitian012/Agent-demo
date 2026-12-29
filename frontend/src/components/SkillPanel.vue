@@ -1,17 +1,21 @@
 <script>
+import ToolApproval from './graph/ToolApproval.vue'
+import { pretty, needsConfirmation, submitTurn, rememberScope } from './graph/flow'
 import { request, jsonRequest, secureOptions } from '../api'
 
 /** 管理技能版本、资源文件、测试用例和运行记录。 */
 export default {
+  components: { ToolApproval },
   props: { identity: { type: Object, required: true } },
   data() {
     return {
       rows: [], agents: [], selected: null, versions: [], cases: [], runs: [], evaluations: { items: [], passed: 0, judged: 0 }, version: null,
       skillForm: null, versionForm: null, caseForm: null, assets: [], reviews: [], scanResult: null, compareId: '', assetFile: null, assetPath: '',
-      query: '', error: '', notice: '', busy: false, testAgent: '', testUser: 'demo-user', testText: '', testInput: '{}', confirmTools: false, testResult: null
+      query: '', error: '', notice: '', busy: false, testAgent: '', testUser: 'demo-user', testText: '', testInput: '{}', testScope: null, owner: sessionStorage.getItem('aic4j:graph-owner'), testResult: null
     }
   },
   computed: {
+    pending() { return this.testScope && needsConfirmation(this.testResult) },
     canWrite() { return this.identity.permissions.includes('tenant.skills.write') },
     canPublish() { return this.identity.permissions.includes('tenant.skills.publish') },
     canRun() { const codes = this.identity.permissions; return ['tenant.skills.run', 'tenant.graph.run', 'tenant.agents.read', 'tenant.knowledge.read', 'tenant.memory.read'].every(function (code) { return codes.includes(code) }) },
@@ -40,6 +44,7 @@ export default {
   },
   async mounted() { await this.refresh() },
   methods: {
+    pretty,
     async refresh() {
       try {
         this.rows = await request('/skills')
@@ -62,6 +67,7 @@ export default {
       catch (error) { this.error = error.message }
     },
     async openSkill(item) {
+      this.testScope = null
       this.selected = item; this.version = null; this.versionForm = null; this.testResult = null
       try {
         const data = await Promise.all([request('/skills/' + item.id + '/versions'), request('/skills/' + item.id + '/cases'), request('/skills/runs?skillId=' + item.id), request('/skills/' + item.id + '/evaluations')])
@@ -153,8 +159,8 @@ export default {
       if (!this.testAgent || !this.testUser.trim()) { this.error = '请选择智能体并填写实体 ID。'; return }
       this.busy = true
       try {
-        const confirmed = this.confirmTools; this.confirmTools = false; this.testText = item.inputText
-        const data = await request('/skills/' + this.selected.id + '/cases/' + item.id + '/run', jsonRequest('POST', { agentId: Number(this.testAgent), userId: this.testUser, skillInput: JSON.parse(this.testInput || '{}'), confirmTools: confirmed }))
+        this.testScope = null; this.testText = item.inputText
+        const data = await request('/skills/' + this.selected.id + '/cases/' + item.id + '/run', jsonRequest('POST', { agentId: Number(this.testAgent), userId: this.testUser, skillInput: JSON.parse(this.testInput || '{}') }))
         this.testResult = data.result; this.notice = '评估结果：' + data.status
         this.evaluations = await request('/skills/' + this.selected.id + '/evaluations'); this.runs = await request('/skills/runs?skillId=' + this.selected.id)
       } catch (error) { this.error = error.message } finally { this.busy = false }
@@ -163,9 +169,19 @@ export default {
       if (!this.testAgent || !this.testUser.trim() || !this.testText.trim()) { this.error = '请选择智能体并填写实体 ID 和测试内容。'; return }
       this.busy = true
       try {
-        const confirmed = this.confirmTools; this.confirmTools = false
-        this.testResult = await request('/graph/chat', jsonRequest('POST', { agentId: Number(this.testAgent), userId: this.testUser, sessionId: crypto.randomUUID(), message: this.testText, skillCode: this.selected.code, skillInput: JSON.parse(this.testInput || '{}'), confirmTools: confirmed, memoryEntities: {} }))
-        this.runs = await request('/skills/runs?skillId=' + this.selected.id); this.notice = '测试已完成，结果和运行记录见下方。'
+        this.testScope = { agentId: Number(this.testAgent), userId: this.testUser, sessionId: crypto.randomUUID(), memoryEntities: {} }
+        const result = await submitTurn(this, this.testScope, {
+          message: this.testText, skillCode: this.selected.code, skillInput: JSON.parse(this.testInput || '{}')
+        })
+        await this.acceptSkill(result)
+      } catch (error) { this.error = error.message } finally { this.busy = false }
+    },
+    async acceptSkill(result) {
+      this.testResult = result
+      rememberScope(this.testScope, result, this.owner)
+      this.notice = this.pending ? '请确认本轮技能需要的工具操作。' : '本次测试已结束，请查看结果和运行记录。'
+      try {
+        this.runs = await request('/skills/runs?skillId=' + this.selected.id)
       } catch (error) { this.error = error.message } finally { this.busy = false }
     }
   }
@@ -197,10 +213,10 @@ description: 根据知识和记忆回答问题
     <div v-if="error" class="error" role="alert">{{ error }} <button @click="error = ''">×</button></div><div v-if="notice" class="notice">{{ notice }} <button @click="notice = ''">×</button></div>
     <div class="panel"><div class="panel-head"><div><h2>技能列表</h2><p>共 {{ filtered.length }} 项</p></div><input v-model="query" placeholder="搜索名称、编码或描述" class="search"></div>
       <div class="table-wrap"><table><thead><tr><th>技能</th><th>编码</th><th>分类</th><th>状态</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="item in filtered" :key="item.id"><td><strong>{{ item.name }}</strong><small>{{ item.description }}</small></td><td>{{ item.code }}</td><td>{{ item.category || '—' }}</td><td>{{ item.enabled ? '启用' : '停用' }}</td><td class="actions"><button @click="openSkill(item)">详情</button><button v-if="canWrite" @click="editSkill(item)">编辑</button><button v-if="canWrite && item.enabled" class="danger-text" @click="disableSkill(item)">停用</button></td></tr>
+        <tr v-for="item in filtered" :key="item.id"><td><strong>{{ item.name }}</strong><small>{{ item.description }}</small></td><td>{{ item.code }}</td><td>{{ item.category || '—' }}</td><td>{{ item.enabled ? '启用' : '停用' }}</td><td class="actions"><button :disabled="!!pending || busy" @click="openSkill(item)">详情</button><button v-if="canWrite" @click="editSkill(item)">编辑</button><button v-if="canWrite && item.enabled" class="danger-text" @click="disableSkill(item)">停用</button></td></tr>
         <tr v-if="!filtered.length"><td colspan="5" class="empty">暂无技能，可创建或导入技能包。</td></tr></tbody></table></div>
     </div>
-    <div v-if="selected" class="panel detail"><div class="panel-head"><div><h2>{{ selected.name }} · 版本与调试</h2><p>{{ selected.description }}</p></div><button class="secondary" @click="selected = null">关闭详情</button></div>
+    <div v-if="selected" class="panel detail"><div class="panel-head"><div><h2>{{ selected.name }} · 版本与调试</h2><p>{{ selected.description }}</p></div><button class="secondary" :disabled="!!pending || busy" @click="selected = null">关闭详情</button></div>
       <div class="detail-grid"><div><div class="section-title"><h3>技能版本</h3><button v-if="canWrite" @click="newVersion(version)">＋ 新建版本</button></div>
         <div v-for="item in versions" :key="item.id" class="version-row" :class="{ active: version && version.id === item.id }" @click="openVersion(item)"><strong>{{ item.versionNo }}</strong><span>{{ item.status === 'DRAFT' ? '草稿' : item.status === 'PENDING' ? '待审核' : item.status === 'PUBLISHED' ? '已发布' : '已下线' }}</span></div><p v-if="!versions.length" class="hint">创建版本并发布后才能绑定到智能体。</p>
         <template v-if="version"><div class="actions version-actions"><button v-if="canWrite && version.status === 'DRAFT'" @click="editVersion(version)">编辑草稿</button><button v-if="canWrite && version.status === 'DRAFT'" @click="changeVersion('submit')">提交审核</button><button v-if="canPublish && version.status === 'PENDING'" @click="changeVersion('publish')">通过并发布</button><button v-if="canPublish && version.status === 'PENDING'" @click="changeVersion('reject')">驳回</button><button v-if="canPublish && version.status === 'PUBLISHED'" @click="changeVersion('offline')">下线</button><button @click="scanVersion">内容检查</button><button @click="exportPackage">导出</button></div>
@@ -217,18 +233,20 @@ description: 根据知识和记忆回答问题
           <details v-if="reviews.length"><summary>审核记录</summary><p v-for="review in reviews" :key="review.id">{{ review.action }} · 操作人 {{ review.operatorId }} · {{ review.createdAt }} {{ review.note }}</p></details>
           <div v-if="canWrite && version.status === 'DRAFT'" class="asset-form"><input v-model="assetPath" placeholder="例如 references/guide.md"><input type="file" @change="chooseAsset"><button @click="uploadAsset">上传资源</button></div>
         </template>
-      </div><div><h3>技能调试</h3><p class="hint">先在智能体配置中绑定此技能的已发布版本。测试使用真实模型和已授权知识、记忆及工具。</p>
-        <label>智能体<select v-model="testAgent"><option value="">请选择智能体</option><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select></label>
-        <label>实体 ID / userId<input v-model="testUser"></label><label>测试内容<textarea v-model="testText" rows="3"></textarea></label><label>技能输入参数（JSON 对象）<textarea v-model="testInput" rows="3"></textarea></label><label><input v-model="confirmTools" type="checkbox"> 同意本次调用技能版本中授权的外部工具</label><button v-if="canRun" class="primary" :disabled="busy" @click="testSkill">运行技能</button>
-        <pre v-if="testResult" class="result">{{ JSON.stringify(testResult, null, 2) }}</pre>
+      </div><div><h3>技能调试</h3><p class="hint">先在智能体配置中绑定此技能的已发布版本。直接运行技能时使用真实模型与已授权资源。外部动作须逐项确认。自动评估不会真实执行外部工具或脚本。</p>
+        <label>智能体<select v-model="testAgent" :disabled="!!pending || busy"><option value="">请选择智能体</option><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select></label>
+        <label>实体 ID / userId<input v-model="testUser" :disabled="!!pending || busy"></label><label>测试内容<textarea v-model="testText" :disabled="!!pending || busy" rows="3"></textarea></label><label>技能输入参数（JSON 对象）<textarea v-model="testInput" :disabled="!!pending || busy" rows="3"></textarea></label>
+        <ToolApproval v-if="canRun && pending" :action="testResult.confirmation" :scope="testScope" @working="busy = $event" @resolved="acceptSkill" />
+        <button v-else-if="canRun" class="primary" :disabled="busy" @click="testSkill">运行技能</button>
+        <pre v-if="testResult" class="result">{{ pretty(testResult) }}</pre>
         <div class="section-title"><h3>测试用例</h3><button v-if="canWrite" @click="caseForm = { name: '', inputText: '', expectedText: '' }">＋ 添加用例</button></div>
-        <div v-for="item in cases" :key="item.id" class="case-row"><button @click="testText = item.inputText">{{ item.name }}</button><span>{{ item.expectedText }}</span><button v-if="canRun" :disabled="busy" @click="evaluateCase(item)">执行评估</button><button v-if="canWrite" @click="caseForm = Object.assign({}, item)">编辑</button><button v-if="canWrite" @click="deleteCase(item)">删除</button></div>
+        <div v-for="item in cases" :key="item.id" class="case-row"><button :disabled="!!pending || busy" @click="testText = item.inputText">{{ item.name }}</button><span>{{ item.expectedText }}</span><button v-if="canRun" :disabled="!!pending || busy" @click="evaluateCase(item)">执行评估</button><button v-if="canWrite" @click="caseForm = Object.assign({}, item)">编辑</button><button v-if="canWrite" @click="deleteCase(item)">删除</button></div>
         <h3>评估结果</h3><p class="hint">最近 200 次：已自动判断 {{ evaluations.judged }} 次，通过 {{ evaluations.passed }} 次；未填写预期文本时为人工评估。Token 未返回时显示为“—”。</p><div v-for="item in evaluations.items" :key="item.id" class="run-row">#{{ item.id }} · {{ item.status }} · {{ item.elapsedMs == null ? '—' : item.elapsedMs + ' ms' }} · 输入/输出 Token：{{ item.inputTokens == null ? '—' : item.inputTokens }}/{{ item.outputTokens == null ? '—' : item.outputTokens }}</div>
-        <h3>运行记录</h3><div v-for="item in runs" :key="item.id" class="run-row"><strong>#{{ item.id }} · {{ item.status }}</strong><span>{{ item.triggerSource }} · {{ item.createdAt }}</span><pre>{{ JSON.stringify(item.detail, null, 2) }}</pre></div><p v-if="!runs.length" class="hint">暂无运行记录。</p>
+        <h3>运行记录</h3><div v-for="item in runs" :key="item.id" class="run-row"><strong>#{{ item.id }} · {{ item.status }}</strong><span>{{ item.triggerSource }} · {{ item.createdAt }}</span><pre>{{ pretty(item.detail) }}</pre></div><p v-if="!runs.length" class="hint">暂无运行记录。</p>
       </div></div>
     </div>
     <div v-if="skillForm" class="overlay" @click.self="skillForm = null"><form class="modal" @submit.prevent="saveSkill"><div class="modal-head"><h2>{{ skillForm.id ? '编辑技能' : '创建技能' }}</h2><button type="button" @click="skillForm = null">×</button></div><label>编码<input v-model="skillForm.code" :disabled="Boolean(skillForm.id)" placeholder="例如 document-summary" required></label><label>名称<input v-model="skillForm.name" required></label><label>适用场景描述<textarea v-model="skillForm.description" rows="3" required></textarea></label><label>分类<input v-model="skillForm.category"></label><label v-if="skillForm.id"><input v-model="skillForm.enabled" type="checkbox"> 启用</label><div class="modal-footer"><button type="button" @click="skillForm = null">取消</button><button class="primary" :disabled="busy">保存</button></div></form></div>
-    <div v-if="versionForm" class="overlay" @click.self="versionForm = null"><form class="modal wide" @submit.prevent="saveVersion"><div class="modal-head"><h2>{{ versionForm.id ? '编辑草稿' : '新建技能版本' }}</h2><button type="button" @click="versionForm = null">×</button></div><label>版本号<input v-model="versionForm.versionNo" :disabled="Boolean(versionForm.id)" placeholder="例如 1.0.0" required></label><label>SKILL.md<textarea v-model="versionForm.markdown" class="editor" rows="12" required></textarea></label><div class="two"><label>触发词（每行一个）<textarea v-model="versionForm.triggersText" rows="3"></textarea></label><label>允许调用的工具编码（每行一个）<textarea v-model="versionForm.toolIdsText" rows="3"></textarea></label></div><div class="two"><label>知识库策略<select v-model="versionForm.knowledgeMode"><option value="INHERIT">继承图流程</option><option value="REQUIRE">必须检索</option><option value="OFF">不检索</option></select></label><label>记忆库策略<select v-model="versionForm.memoryMode"><option value="INHERIT">继承图流程</option><option value="REQUIRE">必须检索</option><option value="OFF">不检索</option></select></label></div><label><input v-model="versionForm.scriptsEnabled" type="checkbox"> 允许执行技能包中的 Python 脚本（必须配置独立隔离沙箱）</label><details><summary>输入输出 Schema</summary><div class="two"><label>输入 JSON Schema<textarea v-model="versionForm.inputSchemaText" rows="4"></textarea></label><label>输出 JSON Schema<textarea v-model="versionForm.outputSchemaText" rows="4"></textarea></label></div></details><div class="modal-footer"><button type="button" @click="versionForm = null">取消</button><button class="primary" :disabled="busy">保存草稿</button></div></form></div>
+    <div v-if="versionForm" class="overlay" @click.self="versionForm = null"><form class="modal wide" @submit.prevent="saveVersion"><div class="modal-head"><h2>{{ versionForm.id ? '编辑草稿' : '新建技能版本' }}</h2><button type="button" @click="versionForm = null">×</button></div><label>版本号<input v-model="versionForm.versionNo" :disabled="Boolean(versionForm.id)" placeholder="例如 1.0.0" required></label><label>SKILL.md<textarea v-model="versionForm.markdown" class="editor" rows="12" required></textarea></label><div class="two"><label>触发提示（作为语义参考，每行一个）<textarea v-model="versionForm.triggersText" rows="3"></textarea></label><label>允许调用的工具编码（每行一个）<textarea v-model="versionForm.toolIdsText" rows="3"></textarea></label></div><div class="two"><label>知识库策略<select v-model="versionForm.knowledgeMode"><option value="INHERIT">继承图流程</option><option value="REQUIRE">必须检索</option><option value="OFF">不检索</option></select></label><label>记忆库策略<select v-model="versionForm.memoryMode"><option value="INHERIT">继承图流程</option><option value="REQUIRE">必须检索</option><option value="OFF">不检索</option></select></label></div><label><input v-model="versionForm.scriptsEnabled" type="checkbox"> 允许执行技能包中的 Python 脚本（必须配置独立隔离沙箱）</label><details><summary>输入输出 Schema</summary><div class="two"><label>输入 JSON Schema<textarea v-model="versionForm.inputSchemaText" rows="4"></textarea></label><label>输出 JSON Schema<textarea v-model="versionForm.outputSchemaText" rows="4"></textarea></label></div></details><div class="modal-footer"><button type="button" @click="versionForm = null">取消</button><button class="primary" :disabled="busy">保存草稿</button></div></form></div>
     <div v-if="caseForm" class="overlay" @click.self="caseForm = null"><form class="modal" @submit.prevent="saveCase"><div class="modal-head"><h2>测试用例</h2><button type="button" @click="caseForm = null">×</button></div><label>名称<input v-model="caseForm.name" required></label><label>输入<textarea v-model="caseForm.inputText" rows="4" required></textarea></label><label>预期结果<textarea v-model="caseForm.expectedText" rows="3"></textarea></label><div class="modal-footer"><button type="button" @click="caseForm = null">取消</button><button class="primary">保存</button></div></form></div>
   </section>
 </template>

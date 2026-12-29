@@ -12,6 +12,9 @@ class MemoryReferenceResolverTest {
     private final MemoryReferenceResolver.Candidate beijing =
             new MemoryReferenceResolver.Candidate(2L, true, List.of("下周四去北京出差"));
 
+    /**
+     * 验证事件指代优先匹配近期消息，并跳过无关轮次。
+     */
     @Test
     void resolvesRecentAndSkipsUnrelatedTurn() {
         assertEquals(
@@ -21,6 +24,9 @@ class MemoryReferenceResolverTest {
         assertTrue(MemoryChange.hasReference("那趟改到下周五"));
     }
 
+    /**
+     * 验证近期消息匹配多个事件或未匹配事件时不继续猜测。
+     */
     @Test
     void ambiguityAndUnmatchedRecentEventPreventGuessing() {
         assertNull(
@@ -32,6 +38,9 @@ class MemoryReferenceResolverTest {
         assertNull(MemoryReferenceResolver.resolve(List.of(), List.of(hangzhou, beijing), true));
     }
 
+    /**
+     * 验证跨会话解析需要允许该方式且只有一个计划事件。
+     */
     @Test
     void crossSessionRequiresAuthorizationAndOnePlan() {
         assertEquals(1L, MemoryReferenceResolver.resolve(List.of(), List.of(hangzhou), true));
@@ -45,6 +54,9 @@ class MemoryReferenceResolverTest {
                         true));
     }
 
+    /**
+     * 验证已有变更记录时仍可通过原始事件内容匹配目标。
+     */
     @Test
     void findsOriginalAfterPreviousChange() {
         MemoryReferenceResolver.Candidate changed =

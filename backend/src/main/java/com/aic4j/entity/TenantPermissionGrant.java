@@ -7,7 +7,10 @@ import com.baomidou.mybatisplus.annotation.TableName;
 /** 平台对租户授予的权限上限。 */
 @TableName("aic4j_rbac_tenant_grant")
 public class TenantPermissionGrant {
+    /** 租户权限授权主键 ID；自动递增。 */
     @TableId(type = IdType.AUTO) public Long id;
+    /** 所属租户 ID；1=aiLanggraph 历史租户。 */
     public Long tenantId;
+    /** 权限编码，关联权限目录；menu=菜单，platform=平台，tenant=租户，tenants=租户管理，graph=图流程，agents=智能体，models=模型，prompts=提示词，knowledge=知识库，memory=记忆库，access=接入凭据，members=成员，roles=角色，permissions=权限，migration=迁移，docs=文档，read=查看，write=维护，recall=召回，run=执行，admin=管理员操作，grant=授权。 */
     public String permissionCode;
 }

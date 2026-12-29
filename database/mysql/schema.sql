@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_external_request (
  INDEX idx_aic4j_tenant (tenant_id)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='开放接口请求幂等表，防止外部记忆写入任务重复提交。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_settings (
- id BIGINT PRIMARY KEY COMMENT '关联的知识库 ID', knowledge_code VARCHAR(120) COMMENT '知识库业务编码；NULL=未设置', business_scope VARCHAR(20) COMMENT '使用范围：AGENT=智能体，GLOBAL=全局，PRIVATE=私有；NULL=未设置', chunk_strategy VARCHAR(20) COMMENT '分片策略：AUTO=自动，CUSTOM=自定义，GENERAL=通用，PARAGRAPH=按段落，QA=问答；NULL=未设置',
+ id BIGINT PRIMARY KEY COMMENT '关联的知识库 ID', knowledge_code VARCHAR(120) COMMENT '知识库业务编码；NULL=未设置', business_scope VARCHAR(20) COMMENT '使用范围：AGENT=智能体，GLOBAL=全局，PRIVATE=私有；NULL=未设置', chunk_strategy VARCHAR(20) COMMENT '分片策略：SMART=智能推荐，ENTRY=按条目，SECTION=按章节条款，QUESTION=按问答，TEXT=按段落，AUTO=原有自动，CUSTOM=自定义长度，GENERAL=原有通用，PARAGRAPH=原有段落，QA=原有问答；NULL=未设置',
  status VARCHAR(20) COMMENT '知识库状态：ACTIVE=启用，INACTIVE=停用，DELETED=已删除；NULL=未设置', remark VARCHAR(500) COMMENT '备注说明；NULL=未设置', vector_instance_id BIGINT COMMENT '向量数据库连接配置 ID；NULL=未设置', embedding_model_id BIGINT COMMENT '向量化（Embedding）模型配置 ID；NULL=未设置', rerank_model_id BIGINT COMMENT '重排序（Rerank）模型配置 ID；NULL=未设置',
  created_at DATETIME COMMENT '创建时间；NULL=未设置', updated_at DATETIME COMMENT '最后更新时间；NULL=未设置',
  UNIQUE KEY uk_aic4j_kb_code (knowledge_code),
@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_document (
 ) DEFAULT CHARSET=utf8mb4 COMMENT='知识文档元数据表，保存来源、状态和当前发布版本。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_version (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识文档版本主键 ID；自动递增', knowledge_id BIGINT NOT NULL COMMENT '关联的知识库 ID', document_id BIGINT NOT NULL COMMENT '关联的知识文档 ID',
- version_no VARCHAR(40) NOT NULL COMMENT '知识文档版本号', chunk_strategy VARCHAR(20) COMMENT '分片策略：AUTO=自动，CUSTOM=自定义，GENERAL=通用，PARAGRAPH=按段落，QA=问答；NULL=未设置', chunk_count INT COMMENT '文档版本的分片数量；NULL=未设置', publish_status VARCHAR(20) COMMENT '发布状态：DRAFT=草稿，PUBLISHED=已发布，OFFLINE=已下线；NULL=未设置',
+ version_no VARCHAR(40) NOT NULL COMMENT '知识文档版本号', chunk_strategy VARCHAR(20) COMMENT '分片策略：SMART=智能推荐，ENTRY=按条目，SECTION=按章节条款，QUESTION=按问答，TEXT=按段落，AUTO=原有自动，CUSTOM=自定义长度，GENERAL=原有通用，PARAGRAPH=原有段落，QA=原有问答；NULL=未设置', chunk_count INT COMMENT '文档版本的分片数量；NULL=未设置', publish_status VARCHAR(20) COMMENT '发布状态：DRAFT=草稿，PUBLISHED=已发布，OFFLINE=已下线；NULL=未设置',
  vector_status VARCHAR(20) COMMENT '向量索引状态：ABSENT=未索引，PENDING=待索引，INDEXING=索引中，INDEXED=已索引，FAILED=失败，OFFLINE=已下线；NULL=未设置', action_reason VARCHAR(500) COMMENT '发布或下线操作填写的原因；NULL=未设置', created_at DATETIME COMMENT '创建时间；NULL=未设置', updated_at DATETIME COMMENT '最后更新时间；NULL=未设置',
  INDEX idx_aic4j_kb_version (document_id,id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
@@ -223,6 +223,21 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_chunk_meta (
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='知识分片元数据表，保存分片对应的结构化来源信息。';
+CREATE TABLE IF NOT EXISTS aic4j_kb_unit (
+ id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '完整知识条目主键 ID；自动递增',
+ knowledge_id BIGINT NOT NULL COMMENT '所属知识库 ID',
+ document_id BIGINT NOT NULL COMMENT '所属文档 ID',
+ version_id BIGINT NOT NULL COMMENT '所属文档版本 ID；不同版本的条目相互独立',
+ unit_no INT NOT NULL COMMENT '完整条目在该文档版本中的顺序，从 1 开始',
+ title VARCHAR(500) NOT NULL COMMENT '完整条目的标题，例如菜品名称或合同条款标题',
+ content MEDIUMTEXT NOT NULL COMMENT '完整条目正文，按原文顺序保存',
+ pages_json TEXT NOT NULL COMMENT '来源 PDF 物理页码数组的 JSON；空数组表示页码未知',
+ source_resource_id BIGINT COMMENT '版本使用的原始文件资源 ID；NULL=未保存关联或旧文档',
+ created_at DATETIME NOT NULL COMMENT '条目创建时间',
+ tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
+ INDEX idx_aic4j_kb_unit_version (tenant_id, version_id, unit_no),
+ INDEX idx_aic4j_kb_unit_document (tenant_id, knowledge_id, document_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='知识文档完整条目表，关联分片并支持按租户和版本回取完整上下文。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_recall (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识召回记录主键 ID；自动递增', knowledge_id BIGINT NOT NULL COMMENT '关联的知识库 ID', request_id VARCHAR(100) COMMENT '本次召回请求的唯一标识；NULL=未设置',
  query_text TEXT NOT NULL COMMENT '召回时输入的查询文本', top_k INT COMMENT '召回或重排序最终返回的最大条数；NULL=未设置', hit_count INT COMMENT '本次召回命中的分片数量；NULL=未设置', latency_ms BIGINT COMMENT '执行耗时，单位毫秒；NULL=未设置', result_status VARCHAR(20) COMMENT '召回结果：HIT=命中，NO_HIT=未命中，FAILED=失败；NULL=未设置',
@@ -479,3 +494,167 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_evaluation (
  completed_at DATETIME NULL COMMENT '评估结束时间；NULL=尚未结束',
  KEY idx_skill_evaluation (tenant_id,skill_id,created_at)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='技能测试评估记录表，保存用例、版本、结果和耗时。';
+
+-- RAG 结构化表格增量补丁。仅创建新表，不修改、删除或迁移既有记录。
+-- 租户 ID 必须由服务端可信上下文写入，不能使用固定默认租户。
+CREATE TABLE IF NOT EXISTS aic4j_rag_table (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '结构化表格主键，自动递增',
+  tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端认证上下文写入',
+  knowledge_id BIGINT NOT NULL COMMENT '所属知识库 ID',
+  document_id BIGINT NOT NULL COMMENT '所属文档 ID',
+  version_id BIGINT NOT NULL COMMENT '所属文档版本 ID',
+  sheet_name VARCHAR(255) NOT NULL COMMENT '原始工作表名称或文档表格的来源名称',
+  sheet_index INT NOT NULL COMMENT '原始工作表或文档表格序号，从 0 开始',
+  header_row INT NOT NULL COMMENT '候选表头的原始行号，从 1 开始',
+  row_count INT NOT NULL DEFAULT 0 COMMENT '已读取的数据行数，Excel 跳过全空行；默认 0 表示尚无数据行',
+  column_count INT NOT NULL DEFAULT 0 COMMENT '候选表头范围内的列数；默认 0 表示尚无列',
+  complete TINYINT(1) NOT NULL DEFAULT 0 COMMENT '解析状态：0=尚未完整读取，1=已完整读取；默认 0',
+  complex_header TINYINT(1) NOT NULL DEFAULT 0 COMMENT '结构可靠性：0=未检测到不确定结构，1=包含合并或图片等不确定结构；默认 0',
+  hidden_sheet TINYINT(1) NOT NULL DEFAULT 0 COMMENT '工作表可见性：0=可见，1=隐藏；默认 0',
+  created_at DATETIME NOT NULL COMMENT '创建时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rag_table_sheet (tenant_id, version_id, sheet_index),
+  KEY idx_rag_table_knowledge (tenant_id, knowledge_id, version_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格，记录文档来源、版本和解析状态';
+
+CREATE TABLE IF NOT EXISTS aic4j_rag_column (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '结构化表格列主键，自动递增',
+  tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端认证上下文写入',
+  table_id BIGINT NOT NULL COMMENT '所属结构化表格 ID',
+  source_column INT NOT NULL COMMENT '原始列号，从 1 开始',
+  header_text VARCHAR(1024) NOT NULL COMMENT '原始表头文本，空字符串表示表头为空',
+  reliable TINYINT(1) NOT NULL DEFAULT 1 COMMENT '精确匹配可靠性：0=存在不确定内容，1=当前值可直接匹配；默认 1',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rag_column_source (tenant_id, table_id, source_column),
+  KEY idx_rag_column_table (tenant_id, table_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格列，保留原始列号及表头';
+
+CREATE TABLE IF NOT EXISTS aic4j_rag_cell (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '结构化表格单元格主键，自动递增',
+  tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端认证上下文写入',
+  table_id BIGINT NOT NULL COMMENT '所属结构化表格 ID',
+  column_id BIGINT NOT NULL COMMENT '所属表格列 ID',
+  source_row INT NOT NULL COMMENT '原始行号，从 1 开始',
+  source_column INT NOT NULL COMMENT '原始列号，从 1 开始',
+  value_type VARCHAR(16) NOT NULL COMMENT '值类型：MISSING=缺失，EMPTY=空值，TEXT=文本，NUMBER=数值，DATETIME=日期，BOOLEAN=布尔，ERROR=错误',
+  raw_value MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL COMMENT '单元格原始内容；空字符串表示原值为空或不可读取',
+  display_value MEDIUMTEXT NOT NULL COMMENT '按照源文档格式生成的显示值',
+  number_value VARCHAR(128) DEFAULT NULL COMMENT '可靠数值的十进制文本；NULL=没有可用数值',
+  date_value DATETIME(6) DEFAULT NULL COMMENT '可靠的日期时间；NULL=没有可用日期',
+  formula_text TEXT NOT NULL COMMENT '原始公式；空字符串表示单元格不是公式',
+  reliable TINYINT(1) NOT NULL DEFAULT 1 COMMENT '值可靠性：0=公式、错误或精度不确定，1=可直接匹配；默认 1',
+  hidden_row TINYINT(1) NOT NULL DEFAULT 0 COMMENT '行可见性：0=可见，1=隐藏；默认 0',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rag_cell_position (tenant_id, table_id, source_row, source_column),
+  KEY idx_rag_cell_query (tenant_id, table_id, column_id, reliable, source_row)
+) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格单元格，保留原始行列和值';
+
+-- RAG 自动导入增量补丁，只创建新表，不更改现有业务数据。
+
+CREATE TABLE IF NOT EXISTS aic4j_rag_import_job (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '文档导入任务主键，自动递增',
+  tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端认证上下文写入',
+  knowledge_id BIGINT NOT NULL COMMENT '目标知识库 ID',
+  resource_id BIGINT NOT NULL COMMENT '已保存的原始文件资源 ID',
+  version_id BIGINT DEFAULT NULL COMMENT '生成的草稿版本 ID；NULL=尚未生成',
+  title VARCHAR(200) NOT NULL COMMENT '导入文件的显示标题',
+  request_key VARCHAR(80) NOT NULL COMMENT '同租户和知识库范围内的请求幂等键',
+  status VARCHAR(24) NOT NULL COMMENT '任务状态：QUEUED=等待，PROCESSING=解析中，INDEXING=索引中，READY=可发布，READY_WITH_WARNING=可发布但存在提示，FAILED=失败',
+  stage VARCHAR(24) NOT NULL COMMENT '处理阶段：PARSE=解析，OCR=图文识别，VERIFY=校验写入，INDEX=索引，DONE=完成',
+  lease_token VARCHAR(64) NOT NULL DEFAULT '' COMMENT '当前任务租约标识；默认空字符串表示无租约',
+  lease_until DATETIME DEFAULT NULL COMMENT '租约到期时间；NULL=没有租约',
+  retry_count INT NOT NULL DEFAULT 0 COMMENT '已发生的恢复次数；默认 0 表示尚未恢复',
+  warning_text VARCHAR(500) NOT NULL DEFAULT '' COMMENT '文档质量提示；默认空字符串表示没有已发现的提示',
+  last_error VARCHAR(500) NOT NULL DEFAULT '' COMMENT '面向用户的错误摘要；默认空字符串表示无错误',
+  created_at DATETIME NOT NULL COMMENT '任务创建时间',
+  updated_at DATETIME NOT NULL COMMENT '任务最后更新时间',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rag_import_request (tenant_id, knowledge_id, request_key),
+  KEY idx_rag_import_poll (tenant_id, status, lease_until, id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 文件自动导入任务，记录租户、来源及处理状态';
+
+-- 已有文档的新版本导入目标。仅创建新表，不修改现有文档或版本。
+CREATE TABLE IF NOT EXISTS aic4j_rag_import_target (
+  job_id BIGINT NOT NULL COMMENT '关联的导入任务 ID，同时作为主键',
+  tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端认证上下文写入',
+  knowledge_id BIGINT NOT NULL COMMENT '目标知识库 ID',
+  document_id BIGINT NOT NULL COMMENT '需要创建新版本的已有文档 ID',
+  expected_version_id BIGINT DEFAULT NULL COMMENT '任务创建时当前发布版本 ID；NULL=当时没有发布版本',
+  draft_version_id BIGINT DEFAULT NULL COMMENT '本次任务生成的草稿版本 ID；NULL=草稿尚未创建',
+  PRIMARY KEY (job_id),
+  UNIQUE KEY uk_rag_target_version (tenant_id, draft_version_id),
+  KEY idx_rag_target_document (tenant_id, knowledge_id, document_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 已有文档版本导入目标，记录发布版本快照以检测并发变化';
+
+-- 仅创建自动导入的局部 OCR 断点，不修改任何历史文件、租户或知识版本。
+CREATE TABLE IF NOT EXISTS aic4j_rag_ocr_checkpoint (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT 'OCR 断点主键，自动递增',
+  tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，从后台任务上下文获取',
+  job_id BIGINT NOT NULL COMMENT '自动导入任务 ID，仅在本次任务重试时复用',
+  image_hash CHAR(64) NOT NULL COMMENT '图片内容 SHA-256 十六进制摘要，同一任务内定位相同图像',
+  engine_version VARCHAR(40) NOT NULL COMMENT '本地识别模型及预处理版本，版本变化后重新识别',
+  recognized_text MEDIUMTEXT NOT NULL COMMENT '已确认完成的图片识别文本，空文本表示没有检测到文字',
+  created_at DATETIME NOT NULL COMMENT '断点写入时间，任务提交后删除临时识别数据',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rag_ocr_unit (tenant_id, job_id, image_hash, engine_version)
+) DEFAULT CHARSET=utf8mb4 COMMENT='自动文档导入的局部 OCR 恢复断点';
+
+-- RAG 授权按租户、第三方凭据与发布版本隔离。未授权的自动导入资料默认不对第三方开放。
+CREATE TABLE IF NOT EXISTS aic4j_rag_grant (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '版本授权记录主键，自动递增',
+  tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端可信身份写入',
+  key_id BIGINT NOT NULL COMMENT '第三方接入凭据 ID，不使用共享身份空间代替',
+  version_id BIGINT NOT NULL COMMENT '授权的文档版本 ID，新版本须重新授权',
+  allow_text TINYINT(1) NOT NULL DEFAULT 0 COMMENT '全文召回权限，包含可能敏感的表格原文：0=禁止，1=允许，默认禁止',
+  allow_stats TINYINT(1) NOT NULL DEFAULT 0 COMMENT '全表统计权限：0=禁止，1=允许，默认禁止，不包含明细权限',
+  updated_by BIGINT NOT NULL COMMENT '最近操作的租户成员账号 ID',
+  updated_at DATETIME(6) NOT NULL COMMENT '授权最近修改时间，精确至微秒',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rag_grant (tenant_id, key_id, version_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='第三方自动导入资料授权，正文和统计分别授予，未配置时均禁止';
+
+-- 仅新建策略表。原智能体没有行时仍按命中知识才校对，首次主动保存后才插入。
+CREATE TABLE IF NOT EXISTS aic4j_graph_policy (
+    id BIGINT NOT NULL PRIMARY KEY COMMENT '关联的智能体 ID，沿用智能体主键',
+    tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由当前授权上下文提供',
+    review_mode VARCHAR(16) NOT NULL DEFAULT 'EVIDENCE' COMMENT '回答校对策略，EVIDENCE=有知识证据时校对（默认），ALWAYS=始终校对，OFF=不额外调用模型校对',
+    INDEX idx_graph_policy_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体图流程策略，控制回答是否经过模型校对';
+
+
+-- 新增对话工具动作账本。保持已存在工具、技能、会话及记忆数据不变。
+CREATE TABLE IF NOT EXISTS aic4j_tool_operation (
+    operation_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '动作摘要，绑定主体、轮次、工具配置与最终参数。同一轮重复动作沿用相同 ID',
+    tenant_id BIGINT NOT NULL COMMENT '服务端认证的租户 ID，由租户拦截器写入，禁止使用调用方传入值',
+    agent_id BIGINT NOT NULL COMMENT '本次对话使用的智能体 ID',
+    scope_hash CHAR(64) NOT NULL COMMENT '租户、调用方、实体、智能体、会话与轮次的 SHA-256 摘要，不保存原始用户标识',
+    tool_id VARCHAR(128) NOT NULL COMMENT '工具挂载编码，skill_run_script 表示经授权的技能脚本',
+    token_hash CHAR(64) NOT NULL COMMENT '一次性确认凭据的 SHA-256 摘要，防止确认其他动作或复用旧授权',
+    status VARCHAR(16) NOT NULL COMMENT 'WAITING=等待确认，RUNNING=已领取执行权，SUCCESS=成功，UNKNOWN=结果未知须核对，CANCELLED=已取消，EXPIRED=授权已过期',
+    result_cipher MEDIUMTEXT NULL COMMENT '成功后可重用的加密工具结果，NULL 表示无已确认结果',
+    expires_at DATETIME(3) NOT NULL COMMENT '确认凭据失效的 UTC 时间，过期后不再领取执行权',
+    created_at DATETIME(3) NOT NULL COMMENT '创建待确认动作的 UTC 时间',
+    updated_at DATETIME(3) NOT NULL COMMENT '最后一次状态变更的 UTC 时间',
+    PRIMARY KEY (operation_id),
+    KEY idx_tool_operation_scope (tenant_id, agent_id, scope_hash),
+    KEY idx_tool_operation_status (tenant_id, status, expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体外部工具及技能脚本执行账本，跨检查点恢复时防止重复执行';
+
+
+-- 独立行列授权。没有记录时禁止第三方结构化明细，旧版全文及统计授权按原规则运行。
+CREATE TABLE IF NOT EXISTS aic4j_rag_window (
+  id BIGINT NOT NULL AUTO_INCREMENT COMMENT '行列授权主键，自增',
+  tenant_id BIGINT NOT NULL COMMENT '可信租户编号，禁止客户端指定',
+  key_id BIGINT NOT NULL COMMENT '接入凭据编号，不共享其他凭据的权限',
+  version_id BIGINT NOT NULL COMMENT '发布版本编号，发布新版本后须重新设置',
+  table_id BIGINT NOT NULL COMMENT '本版本内唯一获准访问的表格编号',
+  first_row INT NOT NULL COMMENT '授权起始原始行号，包含本行，不得包含表头',
+  last_row INT NOT NULL COMMENT '授权结束原始行号，包含本行，空白行不计入快照',
+  row_count INT NOT NULL COMMENT '授权时核对的有效数据行数，读取时必须一致',
+  column_list VARCHAR(5376) NOT NULL COMMENT '允许读取和计算的字段编号，英文逗号分隔，禁止空集合',
+  allow_rows TINYINT(1) NOT NULL DEFAULT 0 COMMENT '投影明细权限，0=禁止，1=允许，默认禁止',
+  allow_stats TINYINT(1) NOT NULL DEFAULT 0 COMMENT '授权行列内统计，0=禁止，1=允许，默认禁止',
+  allow_group TINYINT(1) NOT NULL DEFAULT 0 COMMENT '分组统计，0=禁止，1=允许，默认禁止且必须先开统计',
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_rag_window (tenant_id,key_id,version_id)
+) DEFAULT CHARSET=utf8mb4 COMMENT='第三方表格授权范围，与整版全文和整版统计互斥，更新人及时间见版本授权表';

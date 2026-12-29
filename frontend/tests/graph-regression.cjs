@@ -1,0 +1,320 @@
+/**
+ * 构建后执行的图调试界面回归。需要本机 Playwright 和 Chromium，浏览器路径可由
+ * CHROME_PATH 指定。启动命令为 node tests/graph-regression.cjs。
+ * 所有 URL 均由 Playwright 截获，调试步进与操作确认使用内存数据，绝不访问实际服务。
+ */
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const path = require('node:path')
+const base = path.resolve(__dirname, '../dist')
+const permissions = [
+  'menu.tenant.graph', 'menu.tenant.docs', 'menu.tenant.agents', 'tenant.graph.run',
+  'menu.tenant.skills', 'tenant.skills.read', 'tenant.skills.run',
+  'tenant.agents.read', 'tenant.memory.read', 'tenant.knowledge.read', 'tenant.agents.write',
+  'tenant.models.read', 'tenant.prompts.read'
+]
+const owner = {
+  userId: 2, username: '审计账号', role: 'TENANT_ADMIN', subjectTenantId: 1,
+  workspaceTenantId: 1, workspaceName: '测试工作区', permissions, csrfToken: 'test-csrf'
+}
+const agent = { id: 7, name: '测试助手', provider: 'DEMO', model: 'local' }
+const steps = ['nlu','dst','dpl','skill','context','observe','context','observe','build','nlg','verify','commit']
+const runId = '1'.repeat(32)
+const debugPath = '/api/graph/debug/' + runId
+let login = owner
+let run
+let pending
+let wanted
+let reads = 0
+let chats = 0
+let saved
+let deleted = false
+let rejectNext = false
+let rejectChat = false
+let lastRequest = ''
+const decisions = []
+const errors = []
+
+/** 只返回模拟节点的结构化摘要，刻意让两次 Context 具有不同的尝试序号。 */
+function output(node, index) {
+  if (node === 'context') {
+    const retry = index === 6
+    const branches = [{ branch: 'knowledge', status: 'HIT', latencyMs: 5, startedAt: 10, finishedAt: 15, hitCount: 1, attempt: retry ? 2 : 1 }]
+    if (!retry) branches.push({ branch: 'memory', status: 'READ', latencyMs: 2, startedAt: 11, finishedAt: 13, hitCount: 1, attempt: 1 })
+    return { retrieval: { executionMode: retry ? 'RETRY' : 'PARALLEL', branches }, contextDetail: { branches } }
+  }
+  if (node === 'observe') return { observation: { route: index === 5 ? 'RETRY' : 'CONTINUE', missing: [], retryCount: index === 5 ? 0 : 1 } }
+  if (node === 'build') return { build: { limit: 512, total: 123, knowledge: 70, memory: 33 } }
+  if (node === 'commit') return { response: '调试回答' }
+  if (node === 'nlg') return { nlg: { provider: 'DEMO', reviewRequired: true }, draft: '草稿内容' }
+  return { [node]: { planningRequestId: 'plan-once' } }
+}
+
+/** 模拟 Redis 的乐观锁和本轮确认契约，前端使用过期检查点时应先刷新。 */
+function serve(request, resource) {
+  const body = request.postDataJSON() || {}
+  if (request.method() !== 'GET') assert.equal(request.headers()['x-aic4j-csrf'], owner.csrfToken)
+  if (resource === '/api/auth/session') return login
+  if (resource === '/api/catalog/agents') return [agent]
+  if (resource === '/api/agents/7/options') return { historyTurns: 6, reviewMode: 'EVIDENCE', voiceMode: 'CASCADE', asrConfigId: 4, ttsConfigId: 5 }
+  if (resource === '/api/skills') return [{ id: 3, name: '提醒技能', code: 'remind', enabled: true }]
+  if (resource === '/api/tool-models') return [{ id: 4, capability: 'ASR' }, { id: 5, capability: 'TTS' }]
+  if (resource === '/api/agents/7/options/workspace') { saved = body.options; return saved }
+  if (resource === '/api/graph/debug') {
+    assert.equal(body.agentId, agent.id)
+    assert.equal(body.memoryEntities.customerId, 'user-a')
+    run = { ...body, runId, checkpointId: 'cp0', status: 'PAUSED', nextNode: steps[0], trace: [] }
+    return run
+  }
+  if (resource === debugPath && request.method() === 'GET') { reads++; return run }
+  if (resource === debugPath && request.method() === 'DELETE') { deleted = true; return {} }
+  if (resource === debugPath + '/step') {
+    const index = run.trace.length
+    assert.equal(body.checkpointId, run.checkpointId)
+    const node = run.nextNode
+    run.trace.push({ node, input: {}, changes: {}, output: output(node, index), durationMs: index + 1, modelCalls: node === 'nlu' ? 1 : 0 })
+    run.nextNode = steps[index + 1]
+    run.checkpointId = 'cp' + run.trace.length
+    if (!run.nextNode) { run.status = 'COMPLETED'; run.response = '调试回答' }
+    return run
+  }
+  if (resource === '/api/graph/chat') {
+    assert.ok(body.requestId)
+    if (body.skillCode) assert.equal(body.skillCode, 'remind')
+    assert.equal(body.confirmTools, undefined)
+    chats++
+    wanted = { agentId: body.agentId, userId: body.userId, memoryEntities: body.memoryEntities, sessionId: body.sessionId }
+    pending = {
+      status: 'NEEDS_CONFIRMATION', requestId: body.requestId,
+      confirmation: { name: '创建提醒', toolId: 'alert', token: 'local-confirmation-secret',
+        checkpointId: 'pending-cp', operationId: 'job-' + chats, arguments: { time: '9:00' },
+        protocol: 'HTTP', target: '本地日历', expiresAt: '2035-01-01T00:00:00Z' }
+    }
+    return pending
+  }
+  if (resource === '/api/graph/pending') { assert.deepEqual(body, wanted); return pending }
+  if (resource === '/api/graph/confirm') {
+    assert.deepEqual(body, { ...wanted, checkpointId: 'pending-cp', token: pending.confirmation.token, approved: body.approved })
+    decisions.push(body.approved)
+    pending = null
+    return { response: body.approved ? '提醒已创建' : '已取消提醒', trace: [{ node: 'commit' }] }
+  }
+  return []
+}
+
+async function runSuite() {
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 940 }, serviceWorkers: 'block' })
+  const page = await context.newPage()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', function (error) { errors.push(error.message) })
+  await context.route('**/*', async function (route) {
+    const resource = new URL(route.request().url()).pathname
+    try {
+      if (resource.startsWith('/api/')) {
+        if (resource === '/api/voice/asr') {
+          assert.ok(route.request().postDataBuffer().includes(Buffer.from('RIFF')))
+          return await route.fulfill({ json: { text: '模拟语音提醒' } })
+        }
+        if (resource === '/api/graph/chat' && rejectChat) {
+          rejectChat = false
+          lastRequest = route.request().postDataJSON().requestId
+          return await route.fulfill({ status: 503, json: { message: '模拟临时错误' } })
+        }
+        if (resource === '/api/graph/chat' && lastRequest) {
+          assert.equal(lastRequest, route.request().postDataJSON().requestId)
+          lastRequest = ''
+        }
+        if (rejectNext && resource.endsWith('/step')) {
+          rejectNext = false
+          return await route.fulfill({ status: 409, json: { message: '检查点已更新' } })
+        }
+        return await route.fulfill({ json: serve(route.request(), resource) })
+      }
+      if (resource !== '/' && !resource.startsWith('/assets/')) return await route.fulfill({ status: 404 })
+      const asset = resource === '/' ? 'index.html' : resource.slice(1)
+      return await route.fulfill({ path: path.join(base, asset) })
+    } catch (error) {
+      errors.push(resource + ' ' + error.message)
+      await route.fulfill({ status: 500, json: { message: error.message } })
+    }
+  })
+  function button(name) { return page.getByRole('button', { name, exact: true }) }
+  async function pauseAt(count) {
+    await page.locator('.success').filter({ hasText: '命中断点' }).waitFor()
+    assert.equal(await page.locator('.timeline-row').count(), count)
+  }
+  async function ordinary() { await page.locator('.tabs button').filter({ hasText: '普通对话' }).click() }
+  async function send() {
+    await page.fill('.composer textarea', '明早九点提醒我')
+    await button('发送消息').click()
+    await page.getByText('本地日历', { exact: true }).waitFor()
+    assert.equal((await page.locator('body').innerText()).includes('local-confirmation-secret'), false)
+    assert.equal(await page.evaluate(function () { return JSON.stringify(sessionStorage).includes('local-confirmation-secret') }), false)
+  }
+  try {
+    await page.goto('http://127.0.0.1:18791/')
+    await page.waitForSelector('.debug-form option', { state: 'attached' })
+    assert.equal(await page.locator('.debug-status').innerText(), '未开始')
+    const toggle = page.getByLabel('Observe 断点', { exact: true })
+    await toggle.check()
+    await page.fill('.debug-form textarea', '请帮我对照偏好和资料')
+    await page.locator('.extra summary').click()
+    await page.fill('.extra input', '{"customerId":"user-a"}')
+    await button('开始调试').click()
+    rejectNext = true
+    await button('执行下一步').click()
+    await page.getByText('检查点已更新', { exact: true }).waitFor()
+    await button('刷新检查点').click()
+    await button('继续运行').click()
+    await pauseAt(5)
+    await page.reload()
+    await page.waitForSelector('.timeline-row')
+    assert.equal(await toggle.isChecked(), true)
+    assert.equal(await page.locator('.extra input').inputValue(), '{"customerId":"user-a"}')
+    assert.equal(await page.locator('.timeline-row').count(), 5)
+    assert.equal(reads, 2)
+    await button('继续运行').click()
+    await pauseAt(7)
+    assert.match(await page.locator('.step-content .branches').innerText(), /只读补查/)
+    await page.locator('.hops button').nth(4).click()
+    assert.match(await page.locator('.step-content .branches').innerText(), /知识与记忆并行/)
+    await button('继续运行').click()
+    await page.waitForSelector('.answer')
+    assert.equal(await page.locator('.timeline-row').count(), steps.length)
+    await page.locator('.timeline-row').nth(8).click()
+    assert.equal(await page.locator('.cost progress').count(), 7)
+    console.log('PASS 过期冲突、刷新恢复、两次断点、分支回放、上下文预算、完成')
+    const before = reads
+    login = { ...owner, userId: 10 }
+    await page.reload()
+    await page.waitForSelector('.debug-form textarea')
+    assert.equal(await toggle.isChecked(), false)
+    assert.equal(reads, before)
+    login = owner
+    await page.reload()
+    await page.waitForSelector('.answer')
+    await button('停止并清理').click()
+    await page.getByText('未开始', { exact: true }).waitFor()
+    assert.equal(deleted, true)
+    console.log('PASS 同租户账号间断点隔离、重新读取已完成记录和清理')
+    await ordinary()
+    rejectChat = true
+    await page.fill('.composer textarea', '明早九点提醒我')
+    await button('发送消息').click()
+    await page.getByText('模拟临时错误', { exact: true }).waitFor()
+    await send()
+    assert.equal(lastRequest, '')
+    login = { ...owner, workspaceTenantId: 11, subjectTenantId: 11 }
+    await page.reload()
+    await ordinary()
+    assert.equal(await page.locator('.resume-actions').count(), 0)
+    login = owner
+    await page.reload()
+    await ordinary()
+    await page.locator('.resume-actions button').click()
+    await button('确认并继续').click()
+    await page.getByText('提醒已创建', { exact: true }).waitFor()
+    await send()
+    await button('刷新待办').click()
+    await button('取消操作').click()
+    await page.getByText('已取消提醒', { exact: true }).waitFor()
+    assert.deepEqual(decisions, [true, false])
+    assert.equal(chats, 2)
+    console.log('PASS 请求编号重试、跨租户隐藏待办、凭据隐藏、刷新恢复、批准与取消不重复发问')
+    await button('使用文档').click()
+    await page.waitForSelector('#path-comparison .question')
+    assert.equal(await page.locator('#guide-graph .node-row').count(), 14)
+    assert.match(await page.locator('#path-comparison .question').innerText(), /第三章/)
+    assert.equal(await page.locator('#path-comparison option').count(), 7)
+    const questions = new Set()
+    for (let i = 0; i < 7; i++) {
+      await page.selectOption('#path-comparison select', { index: i })
+      questions.add(await page.locator('#path-comparison .question').innerText())
+      assert.ok(await page.locator('#path-comparison .now li').count() >= 2)
+    }
+    assert.equal(questions.size, 7)
+    await button('功能详解').click()
+    await button('技能库').click()
+    await button('第三方接入').click()
+    await page.locator('.docs pre').filter({ hasText: 'event:progress' }).waitFor()
+    await page.locator('.docs code').filter({ hasText: '/api/open/v1/pending' }).waitFor()
+    console.log('PASS 14 个节点技术文档、7 场景及各文档页签')
+    await page.getByText('智能体开发', { exact: true }).click()
+    await button('配置').click()
+    await page.waitForSelector('#review-mode')
+    await page.selectOption('#review-mode', 'ALWAYS')
+    await button('保存配置').click()
+    await page.getByText('智能体配置已保存', { exact: false }).waitFor()
+    assert.equal(saved.reviewMode, 'ALWAYS')
+    await page.fill('textarea[placeholder="输入消息"]', '明早九点提醒我')
+    await button('发送').click()
+    await page.getByText('本地日历', { exact: true }).waitFor()
+    await button('← 返回智能体').click()
+    await button('配置').click()
+    await page.locator('.resume-tools button').click()
+    await button('取消操作').click()
+    await page.getByText('已取消提醒', { exact: true }).waitFor()
+    assert.deepEqual(decisions, [true, false, false])
+    console.log('PASS 智能体校对策略保存与真实会话入口的确认交互')
+    // 模拟一帧静音 PCM，仅检验识别后的图交互，完全不访问物理麦克风。
+    await page.evaluate(function () {
+      navigator.mediaDevices.getUserMedia = async function () { return { getTracks() { return [] } } }
+      window.AudioContext = class {
+        sampleRate = 16000
+        async resume() {}
+        close() {}
+        createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+        createScriptProcessor() {
+          return {
+            disconnect() {},
+            connect() {
+              const source = this
+              setTimeout(function () {
+                source.onaudioprocess({ inputBuffer: { getChannelData() { return new Float32Array(8000) } } })
+                window.sampleReady = true
+              }, 0)
+            }
+          }
+        }
+      }
+    })
+    await button('语音调试').click()
+    await page.locator('.voice-actions .primary').click()
+    await page.waitForFunction(function () { return window.sampleReady })
+    await button('结束录音并发送').click()
+    await page.getByText('模拟语音提醒', { exact: true }).waitFor()
+    await button('取消操作').click()
+    await page.locator('.voice-debug').getByText('已取消提醒', { exact: true }).waitFor()
+    assert.equal(await button('文本调试').isEnabled(), true)
+    console.log('PASS 模拟录音、语音识别后使用同一图、操作取消和解锁')
+    await page.getByText('技能库', { exact: true }).first().click()
+    await button('详情').click()
+    await page.locator('.detail label select').selectOption('7')
+    await page.getByLabel('测试内容', { exact: true }).fill('请创建明天的提醒')
+    await button('运行技能').click()
+    await button('取消操作').click()
+    await page.locator('.result').filter({ hasText: '已取消提醒' }).waitFor()
+    assert.deepEqual(decisions, [true, false, false, false, false])
+    console.log('PASS 手动技能测试使用具体操作确认')
+    login = { ...owner, permissions: ['menu.tenant.graph'] }
+    await page.reload()
+    await page.getByText('当前账号需要图运行', { exact: false }).waitFor()
+    assert.equal(await page.locator('.debug-form').count(), 0)
+    await page.evaluate(function () { location.hash = '#/docs' })
+    await page.waitForLoadState('networkidle')
+    assert.equal(await page.locator('#path-comparison').count(), 0)
+    console.log('PASS 未授权图调试与文档路由')
+    assert.deepEqual(errors, [])
+  } catch (error) {
+    console.error('页面错误', errors, error.message)
+    if (!page.isClosed()) {
+      const detail = await page.locator('body').innerText({timeout: 1000}).catch(function () { return '' })
+      console.error(detail.slice(0, 750))
+    }
+    throw error
+  } finally {
+    await browser.close()
+  }
+}
+runSuite().catch(function (error) { console.error(error); process.exitCode = 1 })

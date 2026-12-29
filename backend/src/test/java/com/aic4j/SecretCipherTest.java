@@ -14,6 +14,10 @@ import org.junit.jupiter.api.io.TempDir;
 class SecretCipherTest {
     @TempDir Path temporaryDirectory;
 
+    /**
+     * 验证配置保持一致时，加密保存的值在重新创建组件后仍可读取。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void encryptedValueCanBeReadAfterRestart() throws Exception {
         Path keyFile = temporaryDirectory.resolve("master.key");

@@ -17,7 +17,10 @@ import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-/** 检索模型密钥和向量存储凭据均加密保存。 */
+/**
+ * 管理向量化、重排序模型及 Milvus 连接配置，并通过服务商适配器执行检索模型调用。
+ * 模型密钥和向量存储凭据加密保存；调用前再次检查目标地址是否属于平台允许的主机。
+ */
 @Service
 public class RetrievalModelServiceImpl implements RetrievalModelService {
     private final RetrievalModelMapper models;
@@ -34,6 +37,16 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
     private final HttpClient client =
             HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
+    /**
+     * 注入检索配置、资源引用、凭据保护、JSON 和服务商适配器依赖。
+     * @param models 检索模型配置表，保存向量化与重排序模型连接配置对应的数据访问接口。
+     * @param vectors 向量数据库连接配置表，保存连接地址和加密后的访问凭据对应的数据访问接口。
+     * @param knowledge 知识库检索设置表，保存切片策略、向量模型和重排序模型对应的数据访问接口。
+     * @param memoryConfigs 记忆语义索引配置表，保存向量模型和启用状态对应的数据访问接口。
+     * @param cipher 加密和解密受保护配置或任务载荷的组件。
+     * @param json 处理 JSON 序列化和解析的工具。
+     * @param adapters 各服务商的向量化和重排序适配器列表
+     */
     public RetrievalModelServiceImpl(
             RetrievalModelMapper models,
             VectorConfigMapper vectors,
@@ -51,6 +64,11 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         this.adapters = adapters;
     }
 
+    /**
+     * 查询当前租户的检索模型，按标识倒序返回，结果不包含密钥。
+     *
+     * @return 向量化和重排序模型的配置视图列表
+     */
     public List<Map<String, Object>> list() {
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
         for (RetrievalModel item :
@@ -59,6 +77,14 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return result;
     }
 
+    /**
+     * 创建或更新向量化、重排序模型，校验服务商适配器、地址及向量维度。
+     * 模型已被知识库或记忆库引用时，禁止直接修改模型、服务商、类型、地址或维度。
+     *
+     * @param id 更新时的模型配置标识；null 表示创建
+     * @param body 名称、类型、服务商、模型、地址、维度及可选新密钥
+     * @return 不包含密钥的检索模型配置视图
+     */
     public Map<String, Object> save(Long id, JsonNode body) {
         RetrievalModel old = id == null ? null : require(id, null);
         RetrievalModel item = old == null ? new RetrievalModel() : old;
@@ -98,12 +124,23 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return view(item);
     }
 
+    /**
+     * 删除未被知识库或记忆库引用的检索模型配置。
+     *
+     * @param id 待删除的检索模型配置标识
+     */
     public void delete(long id) {
         require(id, null);
         if (used(id)) throw new IllegalArgumentException("模型已被知识库或记忆库使用，请先解除引用");
         models.deleteById(id);
     }
 
+    /**
+     * 执行一次真实模型连通测试：向量模型生成测试向量，重排序模型对两段文本排序。
+     *
+     * @param id 待测试的检索模型配置标识
+     * @return 连通状态及返回维度或排序结果数量的提示
+     */
     public Map<String, Object> test(long id) {
         RetrievalModel model = require(id, null);
         if ("EMBEDDING".equals(model.modelType)) {
@@ -114,6 +151,13 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return Map.of("connected", true, "message", "重排序模型连接成功，返回 " + result.size() + " 条结果");
     }
 
+    /**
+     * 读取检索模型配置，并按需检查模型类型。
+     *
+     * @param id 检索模型配置标识
+     * @param type 要求的 EMBEDDING 或 RERANK 类型；null 表示不限制
+     * @return 校验通过的检索模型实体
+     */
     public RetrievalModel require(long id, String type) {
         RetrievalModel item = models.selectById(id);
         if (item == null || (type != null && !type.equals(item.modelType)))
@@ -121,12 +165,29 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return item;
     }
 
+    /**
+     * 检查向量模型及服务地址，解密密钥并委托对应适配器向量化文本。
+     *
+     * @param id EMBEDDING 模型配置标识
+     * @param texts 待向量化文本列表
+     * @param query 是否将文本作为检索问题而非待索引文档
+     * @return 与输入文本对应的浮点向量列表
+     */
     public List<List<Double>> embed(long id, List<String> texts, boolean query) {
         RetrievalModel item = require(id, "EMBEDDING");
         allowedUrl(item.baseUrl, false);
         return adapter(item.provider).embed(item, cipher.decrypt(item.keyCiphertext), texts, query);
     }
 
+    /**
+     * 检查重排序模型及服务地址，解密密钥并委托对应适配器排序候选文本。
+     *
+     * @param id RERANK 模型配置标识
+     * @param query 用户检索问题
+     * @param documents 待排序的候选文本
+     * @param topN 最多保留的结果数
+     * @return 适配器返回的候选索引和相关性分数等信息
+     */
     public List<Map<String, Object>> rerank(
             long id, String query, List<String> documents, int topN) {
         RetrievalModel item = require(id, "RERANK");
@@ -135,12 +196,21 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
                 .rerank(item, cipher.decrypt(item.keyCiphertext), query, documents, topN);
     }
 
-    /** 原始租户沿用原有配置 ID，其他工作区使用独立的配置行。 */
+    /**
+     * 根据当前租户确定向量数据库配置行；平台范围使用 -1，其余租户使用各自标识。
+     *
+     * @return 当前范围的向量配置行标识
+     */
     private long vectorConfigId() {
         long tenant = TenantContext.require();
         return tenant == 0 ? -1L : tenant;
     }
 
+    /**
+     * 读取当前租户的向量数据库连接信息；未配置时返回默认展示地址及 configured=false。
+     *
+     * @return 不包含凭据的配置视图
+     */
     public Map<String, Object> vectorConfig() {
         VectorConfig item = vectors.selectById(vectorConfigId());
         if (item == null)
@@ -149,6 +219,13 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return Map.of("id", item.id, "configured", true, "name", item.name, "baseUrl", item.baseUrl);
     }
 
+    /**
+     * 创建或更新当前租户的 Milvus 连接配置，校验允许的主机并加密保存新凭据。
+     * 更新时未提供凭据则保留原值。
+     *
+     * @param body 包含名称、baseUrl 和可选 token 的请求
+     * @return 不包含凭据的向量数据库配置视图
+     */
     public Map<String, Object> saveVectorConfig(JsonNode body) {
         VectorConfig item = vectors.selectById(vectorConfigId());
         boolean create = item == null;
@@ -169,11 +246,24 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return vectorConfig();
     }
 
+    /**
+     * 请求 Milvus 集合列表，验证当前租户的向量数据库连接。
+     *
+     * @return 成功状态及提示信息
+     */
     public Map<String, Object> testVectorConfig() {
         vectorRequest("/v2/vectordb/collections/list", Map.of());
         return Map.of("connected", true, "message", "Milvus 连接成功");
     }
 
+    /**
+     * 使用当前租户的配置向 Milvus 发送 JSON 请求，并校验 HTTP 状态与业务错误码。
+     * 仅允许预定接口前缀和平台允许的服务主机；线程中断时恢复中断标记。
+     *
+     * @param path 以 /v2/vectordb/ 开头的接口路径
+     * @param body 可序列化为 JSON 的请求体
+     * @return Milvus 响应中的 data 节点
+     */
     public JsonNode vectorRequest(String path, Object body) {
         VectorConfig item = vectors.selectById(vectorConfigId());
         if (item == null) throw new IllegalStateException("请先在模型配置中配置向量数据库");
@@ -209,6 +299,12 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         }
     }
 
+    /**
+     * 检查检索模型是否被知识库或长期记忆语义配置引用。
+     *
+     * @param id 检索模型配置标识
+     * @return 被任一向量化或重排序配置引用时为 true
+     */
     private boolean used(long id) {
         return knowledge.selectCount(
                                 new QueryWrapper<KnowledgeSettings>().eq("embedding_model_id", id))
@@ -226,11 +322,23 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
                         > 0;
     }
 
+    /**
+     * 按服务商编码选择检索模型适配器，没有匹配实现时拒绝调用。
+     *
+     * @param provider 模型服务商编码
+     * @return 匹配的向量化和重排序适配器
+     */
     private RetrievalAdapter adapter(String provider) {
         for (RetrievalAdapter item : adapters) if (item.provider().equals(provider)) return item;
         throw new IllegalArgumentException("暂不支持该检索模型服务商");
     }
 
+    /**
+     * 将模型配置转换为不暴露密钥的接口视图。
+     *
+     * @param item 检索模型配置实体
+     * @return 模型名称、类型、服务商、地址及维度等字段
+     */
     private Map<String, Object> view(RetrievalModel item) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("id", item.id);
@@ -244,6 +352,14 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return result;
     }
 
+    /**
+     * 读取并校验必填文本，去除首尾空白，拒绝空值或超长值。
+     *
+     * @param body 请求 JSON 数据
+     * @param key 字段名称
+     * @param max 最大字符数
+     * @return 规范化后的文本
+     */
     private String required(JsonNode body, String key, int max) {
         String value = body.path(key).asText("").trim();
         if (value.isEmpty() || value.length() > max)
@@ -251,6 +367,12 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return value;
     }
 
+    /**
+     * 校验服务 URL 的协议和组成：远程要求 HTTPS，本地允许 HTTP，不接受用户信息、查询或片段。
+     *
+     * @param value 请求的服务地址
+     * @return 去除尾部斜杠后的地址
+     */
     private String safeUrl(String value) {
         URI uri;
         try {
@@ -270,7 +392,14 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         return value.replaceAll("/+$", "");
     }
 
-    /** 租户配置只能访问平台允许的服务地址，避免借配置访问服务器内部网络。 */
+    /**
+     * 校验 URL 路径，并根据调用类型检查主机和端口是否在平台允许列表中。
+     * 向量数据库地址不能包含非根路径。
+     *
+     * @param value 待校验的服务地址
+     * @param vector true 使用向量数据库主机列表，false 使用检索模型主机列表
+     * @return 校验后的服务地址
+     */
     private String allowedUrl(String value, boolean vector) {
         String normalized = safeUrl(value);
         URI uri = URI.create(normalized);

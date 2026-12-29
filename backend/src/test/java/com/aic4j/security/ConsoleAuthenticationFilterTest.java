@@ -22,8 +22,15 @@ class ConsoleAuthenticationFilterTest {
     private final PermissionService permissions = mock(PermissionService.class);
     private final ConsoleAuthenticationFilter filter = new ConsoleAuthenticationFilter(auth, new ObjectMapper(), permissions);
 
+    /**
+     * 处理清理相关数据，并返回处理结果。
+     */
     @AfterEach void clean() { TenantContext.clear(); ConsoleContext.clear(); }
 
+    /**
+     * 验证未登录请求和不符合来源校验的登录请求被拒绝。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void rejectsAnonymousAndForgedLoginForms() throws Exception {
         MockHttpServletResponse anonymous = run("GET", "/api/catalog/agents", null, null, new Capture());
         assertEquals(401, anonymous.getStatus());
@@ -31,6 +38,10 @@ class ConsoleAuthenticationFilterTest {
         assertEquals(403, login.getStatus());
     }
 
+    /**
+     * 验证普通成员不能越权写入，也不能通过请求头选择其他租户。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void memberCannotWriteAndCannotChooseTenantByHeader() throws Exception {
         ConsoleIdentity member = new ConsoleIdentity(10, 23, 23, "member", "TENANT_MEMBER", false, "session", "csrf-value");
         when(auth.authenticate("session-token")).thenReturn(member);
@@ -45,12 +56,20 @@ class ConsoleAuthenticationFilterTest {
         assertEquals(403, denied.getStatus());
     }
 
+    /**
+     * 验证平台管理接口要求平台工作区身份。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void platformApisRequirePlatformWorkspace() throws Exception {
         ConsoleIdentity operator = new ConsoleIdentity(1, 0, 1, "admin", "PLATFORM_ADMIN", false, "session", "csrf-value");
         when(auth.authenticate("session-token")).thenReturn(operator);
         assertEquals(403, run("GET", "/api/platform/tenants", "session-token", null, new Capture()).getStatus());
     }
 
+    /**
+     * 验证平台账号不能进入租户业务接口，未登记路由默认拒绝。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void platformCannotEnterBusinessAndUnknownRoutesFailClosed() throws Exception {
         ConsoleIdentity operator = new ConsoleIdentity(1, 0, 0, "admin", "PLATFORM_ADMIN", false, "session", "csrf-value");
         when(auth.authenticate("session-token")).thenReturn(operator);
@@ -61,6 +80,10 @@ class ConsoleAuthenticationFilterTest {
         assertEquals(403, run("GET", "/api/future-unregistered", "session-token", null, new Capture()).getStatus());
     }
 
+    /**
+     * 验证权限撤销后立即生效，图执行同时检查依赖的知识和记忆读取权限。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void revokedPermissionsAndGraphResourceDependenciesAreCheckedOnEveryRequest() throws Exception {
         ConsoleIdentity member = new ConsoleIdentity(10, 23, 23, "member", "TENANT_MEMBER", false, "session", "csrf-value");
         when(auth.authenticate("session-token")).thenReturn(member);
@@ -70,6 +93,10 @@ class ConsoleAuthenticationFilterTest {
         assertEquals(403, run("POST", "/api/graph/chat", "session-token", "csrf-value", new Capture()).getStatus());
     }
 
+    /**
+     * 验证只有指定的百炼兼容 POST 调用入口交由其自身执行凭据校验。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void onlyDashscopeCompletionPostReachesItsOwnCredentialValidation() throws Exception {
         PublicCapture allowed = new PublicCapture();
         MockHttpServletRequest post = new MockHttpServletRequest("POST", "/api/v1/apps/9/completion");
@@ -91,6 +118,10 @@ class ConsoleAuthenticationFilterTest {
         assertFalse(denied.called); assertEquals(401, response.getStatus());
     }
 
+    /**
+     * 验证插件配置接口需要相应智能体权限。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void pluginConfigurationRequiresAgentPermissions() throws Exception {
         ConsoleIdentity member = new ConsoleIdentity(10, 23, 23, "member", "TENANT_MEMBER", false, "session", "csrf-value");
         when(auth.authenticate("session-token")).thenReturn(member);
@@ -99,6 +130,16 @@ class ConsoleAuthenticationFilterTest {
         assertEquals(403, run("POST", "/api/agents/9/plugins", "session-token", "csrf-value", new Capture()).getStatus());
     }
 
+    /**
+     * 执行当前操作并返回处理结果。
+     * @param method HTTP 请求方法。
+     * @param path 请求路径。
+     * @param token 访问令牌文本。
+     * @param csrf CSRF文本值。
+     * @param capture 本次处理使用的capture对象。
+     * @return 返回本次处理得到的控制台Authentication过滤测试操作对象或结果。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
     private MockHttpServletResponse run(String method, String path, String token, String csrf, Capture capture) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest(method, path); request.setRequestURI(path);
         request.addHeader("X-Tenant-ID", "999");
@@ -106,14 +147,31 @@ class ConsoleAuthenticationFilterTest {
         if (csrf != null) request.addHeader("X-AIC4J-CSRF", csrf);
         MockHttpServletResponse response = new MockHttpServletResponse(); filter.doFilter(request, response, capture); return response;
     }
+    /**
+     * 后端数据或处理对象，负责承载Capture相关信息。
+     */
     private static class Capture implements FilterChain {
         long tenant = -1;
+        /**
+         * 处理执行过滤相关数据，并返回处理结果。
+         * @param request 当前 HTTP 请求。
+         * @param response 当前 HTTP 响应。
+         * @throws IOException 文件或流读写失败时抛出。
+         */
         public void doFilter(ServletRequest request, ServletResponse response) throws IOException {
             tenant = TenantContext.require();
         }
     }
+    /**
+     * 后端数据或处理对象，负责承载Public Capture相关信息。
+     */
     private static class PublicCapture implements FilterChain {
         boolean called;
+        /**
+         * 处理执行过滤相关数据，并返回处理结果。
+         * @param request 当前 HTTP 请求。
+         * @param response 当前 HTTP 响应。
+         */
         public void doFilter(ServletRequest request, ServletResponse response) { called = true; }
     }
 }

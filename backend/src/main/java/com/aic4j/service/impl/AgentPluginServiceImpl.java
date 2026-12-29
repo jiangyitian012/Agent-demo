@@ -32,18 +32,36 @@ public class AgentPluginServiceImpl implements AgentPluginService {
     private final AgentMapper agents;
     private final ModelService models;
     private final SecretCipher cipher;
-    private final SafeRemoteClient remote;
+    private final PluginTransport transport;
     private final ObjectMapper json;
     private final SkillRuntimeService skills;
     private final SkillSandboxService sandbox;
     private final SchemaRegistry schemas = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
 
+    /**
+     * 注入智能体工具、模型、远程调用、技能和脚本沙箱依赖。
+     * @param plugins 智能体自定义工具挂载配置表对应的数据访问接口。
+     * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
+     * @param models 统一调用对话模型的服务。
+     * @param cipher 加密和解密受保护配置或任务载荷的组件。
+     * @param remote 执行远程插件请求的安全客户端
+     * @param json 处理 JSON 序列化和解析的工具。
+     * @param skills 技能选择、执行授权和运行记录服务。
+     * @param sandbox 技能脚本沙箱执行服务。
+     */
     public AgentPluginServiceImpl(AgentPluginMapper plugins, AgentMapper agents, ModelService models,
             SecretCipher cipher, SafeRemoteClient remote, ObjectMapper json, SkillRuntimeService skills, SkillSandboxService sandbox) {
         this.plugins = plugins; this.agents = agents; this.models = models; this.cipher = cipher;
-        this.remote = remote; this.json = json; this.skills = skills; this.sandbox = sandbox;
+        this.transport = new PluginTransport(remote, cipher, json);
+        this.json = json; this.skills = skills; this.sandbox = sandbox;
     }
 
+    /**
+     * 校验智能体存在后，查询其全部工具配置；接口视图不返回凭据。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @return 智能体工具配置列表
+     */
     public List<Map<String, Object>> list(long agentId) {
         requireAgent(agentId);
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
@@ -51,6 +69,14 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         return result;
     }
 
+    /**
+     * 创建或更新智能体工具，校验标识、协议、服务地址及输入 Schema；凭据加密保存。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param id 工具挂载配置标识；创建时为 null
+     * @param body 工具配置 JSON
+     * @return 不包含凭据的工具配置视图
+     */
     @Transactional
     public Map<String, Object> save(long agentId, Long id, JsonNode body) {
         requireAgent(agentId);
@@ -95,9 +121,22 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         return view(plugin);
     }
 
+    /**
+     * 校验工具属于指定智能体后删除挂载配置。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param id 待检查的工具配置标识
+     */
     @Transactional
     public void delete(long agentId, long id) { plugins.deleteById(requirePlugin(agentId, id).id); }
 
+    /**
+     * 校验调用方提供的工具参数属于已启用的智能体工具，跳过内置知识和记忆工具参数。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param parameters 调用方提供的工具参数 JSON 对象
+     * @return 工具标识到参数对象副本的映射
+     */
     public Map<String, JsonNode> validateParameters(long agentId, JsonNode parameters) {
         Map<String, JsonNode> result = new LinkedHashMap<String, JsonNode>();
         if (parameters.isMissingNode() || parameters.isNull()) return result;
@@ -117,17 +156,87 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         return result;
     }
 
+    /**
+     * 委托统一工具执行流程；未提供的技能、确认或规划参数采用该重载的默认值。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param provider 对话模型服务商
+     * @param model 对话模型名称
+     * @param system 模型系统提示词
+     * @param input 本轮用户输入
+     * @param parameters 工具标识到调用方提供的参数对象映射
+     * @return 各已执行工具、技能资源或脚本的结果文本；没有输出时为空字符串
+     */
+    @Deprecated
     public String run(long agentId, String provider, String model, String system, String input,
             Map<String, JsonNode> parameters) {
         return run(agentId, provider, model, system, input, parameters, 0, false);
     }
 
+    /**
+     * 委托统一工具执行流程；未提供的技能、确认或规划参数采用该重载的默认值。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param provider 对话模型服务商
+     * @param model 对话模型名称
+     * @param system 模型系统提示词
+     * @param input 本轮用户输入
+     * @param parameters 工具标识到调用方提供的参数对象映射
+     * @param skillRunId 关联的技能运行标识；0 表示无技能运行
+     * @param toolsConfirmed 调用方是否确认外部工具执行
+     * @return 各已执行工具、技能资源或脚本的结果文本；没有输出时为空字符串
+     */
+    @Deprecated
     public String run(long agentId, String provider, String model, String system, String input,
             Map<String, JsonNode> parameters, long skillRunId, boolean toolsConfirmed) {
+        return runInternal(agentId, provider, model, system, input, parameters, skillRunId, toolsConfirmed, null);
+    }
+
+    /**
+     * 委托统一工具执行流程；未提供的技能、确认或规划参数采用该重载的默认值。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param provider 对话模型服务商
+     * @param model 对话模型名称
+     * @param system 模型系统提示词
+     * @param input 本轮用户输入
+     * @param parameters 工具标识到调用方提供的参数对象映射
+     * @param skillRunId 关联的技能运行标识；0 表示无技能运行
+     * @param toolsConfirmed 调用方是否确认外部工具执行
+     * @param plannedToolIds 本轮规划允许的工具标识；null 在此重载中按空列表处理
+     * @return 各已执行工具、技能资源或脚本的结果文本；没有输出时为空字符串
+     */
+    @Deprecated
+    public String run(long agentId, String provider, String model, String system, String input,
+            Map<String, JsonNode> parameters, long skillRunId, boolean toolsConfirmed, List<String> plannedToolIds) {
+        return runInternal(agentId, provider, model, system, input, parameters, skillRunId, toolsConfirmed,
+                plannedToolIds == null ? List.of() : plannedToolIds);
+    }
+
+    /**
+     * 筛选已启用、已规划并经确认的工具，按技能授权约束调用模型；最多四轮、八次工具调用。执行前再次检查挂载和授权，合并参数并按 Schema 校验。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param provider 对话模型服务商
+     * @param model 对话模型名称
+     * @param system 模型系统提示词
+     * @param input 本轮用户输入
+     * @param parameters 工具标识到调用方提供的参数对象映射
+     * @param skillRunId 关联的技能运行标识；0 表示无技能运行
+     * @param toolsConfirmed 调用方是否确认外部工具执行
+     * @param plannedToolIds 规划允许的工具标识；null 表示旧式未限定计划
+     * @return 各工具、技能资源或脚本的结果文本
+     */
+    private String runInternal(long agentId, String provider, String model, String system, String input,
+            Map<String, JsonNode> parameters, long skillRunId, boolean toolsConfirmed, List<String> plannedToolIds) {
         List<AgentPlugin> enabled = new ArrayList<AgentPlugin>();
         List<String> allowed = skillRunId > 0 ? skills.allowedTools(skillRunId, agentId) : null;
-        for (AgentPlugin item : configured(agentId, true))
-            if ((allowed == null || allowed.contains(item.toolId)) && (skillRunId == 0 || toolsConfirmed)) enabled.add(item);
+        // 同时考虑智能体启用状态、本轮计划、用户确认以及技能声明的工具范围。
+        for (AgentPlugin item : configured(agentId, true)) {
+            boolean planned = plannedToolIds == null || plannedToolIds.contains(item.toolId);
+            boolean confirmed = plannedToolIds == null ? skillRunId == 0 || toolsConfirmed : toolsConfirmed;
+            if (planned && confirmed && (allowed == null || allowed.contains(item.toolId))) enabled.add(item);
+        }
         for (String requested : parameters.keySet()) {
             boolean exists = false;
             for (AgentPlugin plugin : enabled) if (requested.equals(plugin.toolId)) { exists = true; break; }
@@ -166,6 +275,7 @@ public class AgentPluginServiceImpl implements AgentPluginService {
                 content = parts;
             }
             messages.add(Map.of("role", "user", "content", content));
+            // 限制模型与工具的往返轮数和总调用次数，防止一次请求无限循环。
             List<String> outputs = new ArrayList<String>(); int count = 0;
             for (int round = 0; round < 4; round++) {
                 JsonNode response = json.valueToTree(models.toolStep(provider, model, messages, tools));
@@ -199,19 +309,24 @@ public class AgentPluginServiceImpl implements AgentPluginService {
                         messages.add(Map.of("role", "tool", "tool_call_id", callId, "content", output)); count++; continue;
                     }
                     if (plugin == null) throw new IllegalStateException("模型请求了未授权工具");
+                    // 执行前重新读取挂载，防止规划与执行之间工具被停用或替换。
+                    AgentPlugin current = requirePlugin(agentId, plugin.id);
+                    if (!Boolean.TRUE.equals(current.enabled) || !current.toolId.equals(plugin.toolId)
+                            || (plannedToolIds != null && !plannedToolIds.contains(current.toolId)))
+                        throw new SecurityException("工具授权已撤销或不在本轮计划中");
                     if (skillRunId > 0) {
                         skills.authorize(skillRunId, agentId);
-                        AgentPlugin current = requirePlugin(agentId, plugin.id);
                         if (!Boolean.TRUE.equals(current.enabled) || !skills.allowedTools(skillRunId, agentId).contains(current.toolId))
                             throw new SecurityException("技能工具授权已撤销");
-                        plugin = current;
                     }
+                    plugin = current;
+                    // 调用方显式提供的参数覆盖模型生成的同名字段，再统一执行 Schema 校验。
                     ObjectNode merged = ((ObjectNode) arguments).deepCopy();
                     JsonNode supplied = parameters.get(plugin.toolId);
                     if (supplied != null) merged.setAll((ObjectNode) supplied);
                     if (merged.toString().length() > 32000 || !schemas.getSchema(json.readTree(plugin.schemaJson)).validate(merged).isEmpty())
                         throw new IllegalArgumentException("工具参数不符合已配置的输入 Schema");
-                    String output = invoke(plugin, merged);
+                    String output = transport.invoke(plugin, merged, null);
                     if (skillRunId > 0) skills.recordStep(skillRunId, agentId, "TOOL", plugin.toolId, "SUCCESS");
                     if (output.length() > 16000) throw new IllegalStateException("工具结果超过 16000 字符");
                     outputs.add("工具 " + plugin.name + " 的结果：\n" + output);
@@ -224,41 +339,12 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         catch (Exception error) { throw new IllegalStateException("工具执行失败，请检查工具配置"); }
     }
 
-    private String invoke(AgentPlugin plugin, ObjectNode arguments) throws Exception {
-        String token = plugin.authCipher == null || plugin.authCipher.isBlank() ? "" : cipher.decrypt(plugin.authCipher);
-        if ("HTTP_JSON".equals(plugin.protocol))
-            return remote.postPlugin(plugin.endpointUrl, json.writeValueAsString(arguments), token, null, null, null).body();
-        Map<String, Object> initialize = Map.of("jsonrpc", "2.0", "id", 1, "method", "initialize", "params",
-                Map.of("protocolVersion", "2025-03-26", "capabilities", Map.of(),
-                        "clientInfo", Map.of("name", "ai-center-langgraph4j", "version", "1.0")));
-        SafeRemoteClient.PluginResponse hello = remote.postPlugin(plugin.endpointUrl,
-                json.writeValueAsString(initialize), token, null, null, 1L);
-        JsonNode initResult = rpcResult(hello.body(), 1);
-        String version = initResult.path("protocolVersion").asText("");
-        if (!List.of("2025-03-26", "2025-06-18", "2025-11-25").contains(version))
-            throw new IllegalStateException("MCP 版本不受支持");
-        String session = hello.sessionId();
-        if (session != null && (session.length() > 200 || session.contains("\r") || session.contains("\n")))
-            throw new IllegalStateException("MCP 会话标识无效");
-        Map<String, Object> initialized = Map.of("jsonrpc", "2.0", "method", "notifications/initialized");
-        remote.postPlugin(plugin.endpointUrl, json.writeValueAsString(initialized), token, session, version, null);
-        Map<String, Object> call = Map.of("jsonrpc", "2.0", "id", 2, "method", "tools/call",
-                "params", Map.of("name", plugin.remoteName, "arguments", arguments));
-        SafeRemoteClient.PluginResponse reply = remote.postPlugin(plugin.endpointUrl,
-                json.writeValueAsString(call), token, session, version, 2L);
-        JsonNode result = rpcResult(reply.body(), 2);
-        if (result.path("isError").asBoolean(false)) throw new IllegalStateException("MCP 工具返回错误");
-        return json.writeValueAsString(result);
-    }
-
-    private JsonNode rpcResult(String body, long expectedId) throws Exception {
-        JsonNode result = json.readTree(body);
-        if (!"2.0".equals(result.path("jsonrpc").asText()) || result.path("id").asLong(-1) != expectedId
-                || result.hasNonNull("error") || !result.path("result").isObject())
-            throw new IllegalStateException("MCP 工具响应格式或状态无效");
-        return result.path("result");
-    }
-
+    /**
+     * 递归检查输入 Schema 的嵌套深度，禁止外部引用和外部标识。
+     *
+     * @param node 待检查的输入 Schema 节点
+     * @param depth 当前递归深度
+     */
     private void checkReferences(JsonNode node, int depth) {
         if (depth > 16) throw new IllegalArgumentException("Schema 嵌套层级过深");
         if (node.isObject()) {
@@ -275,17 +361,41 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         } else if (node.isArray()) for (JsonNode item : node) checkReferences(item, depth + 1);
     }
 
+    /**
+     * 按智能体查询工具配置，可选择只返回启用项。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param enabled 是否只查询启用的工具
+     * @return 按标识升序排列的工具配置实体
+     */
     private List<AgentPlugin> configured(long agentId, boolean enabled) {
         QueryWrapper<AgentPlugin> query = new QueryWrapper<AgentPlugin>().eq("agent_id", agentId);
         if (enabled) query.eq("enabled", true);
         return plugins.selectList(query.orderByAsc("id"));
     }
+    /**
+     * 检查当前租户内的智能体存在，不存在时拒绝操作。
+     *
+     * @param agentId 当前租户内的智能体标识
+     */
     private void requireAgent(long agentId) { if (agents.selectById(agentId) == null) throw new IllegalArgumentException("智能体不存在"); }
+    /**
+     * 读取工具配置并校验其属于指定智能体。
+     *
+     * @param agentId 当前租户内的智能体标识
+     * @param id 待检查的工具配置标识
+     * @return 校验归属后的工具配置
+     */
     private AgentPlugin requirePlugin(long agentId, long id) {
         AgentPlugin plugin = plugins.selectById(id);
         if (plugin == null || plugin.agentId != agentId) throw new IllegalArgumentException("工具不存在或未挂载");
         return plugin;
     }
+    /**
+     * 检查工具地址为不含凭据、查询参数或片段的 HTTP(S) URL。
+     *
+     * @param address 工具服务的 HTTP(S) 地址
+     */
     private void validateEndpoint(String address) {
         try {
             HttpUrl url = HttpUrl.get(address);
@@ -294,12 +404,26 @@ public class AgentPluginServiceImpl implements AgentPluginService {
                 throw new IllegalArgumentException("插件地址只能使用不含凭据、查询参数和片段的 HTTP(S) URL");
         } catch (IllegalArgumentException error) { throw new IllegalArgumentException("插件地址格式无效"); }
     }
+    /**
+     * 读取必填文本字段，拒绝非文本、空白和超长内容。
+     *
+     * @param body 请求 JSON 对象
+     * @param key 字段名称
+     * @param max 字段最大字符数
+     * @return 请求中的文本值
+     */
     private String required(JsonNode body, String key, int max) {
         JsonNode node = body.path(key);
         if (!node.isTextual() || node.asText().isBlank() || node.asText().length() > max)
             throw new IllegalArgumentException(key + " 不能为空且不能超过 " + max + " 字符");
         return node.asText();
     }
+    /**
+     * 将工具配置转换为接口视图；返回凭据是否配置但不返回凭据内容。
+     *
+     * @param plugin 当前智能体的工具配置
+     * @return 工具名称、协议、地址、输入 Schema 和状态等展示字段
+     */
     private Map<String, Object> view(AgentPlugin plugin) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("id", plugin.id); result.put("agentId", plugin.agentId); result.put("toolId", plugin.toolId);

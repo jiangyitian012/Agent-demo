@@ -20,24 +20,48 @@ import org.junit.jupiter.api.Test;
 
 /** 验证真正的节点暂停与恢复，不依赖数据库和外部模型。 */
 class GraphBreakpointTest {
+    /**
+     * 后端数据或处理对象，负责承载Factory相关信息。
+     */
     private static class Factory implements AgentStateFactory<AgentState> {
+        /**
+         * 执行当前操作并返回处理结果。
+         * @param state 当前图共享状态。
+         * @return 返回本次处理得到的Factory操作对象或结果。
+         */
         public AgentState apply(Map<String, Object> state) {
             return new AgentState(state);
         }
     }
 
+    /**
+     * 后端数据或处理对象，负责承载步骤相关信息。
+     */
     private static class Step implements NodeAction<AgentState> {
         private final String name;
 
+        /**
+         * 创建该组件实例并接收运行所需的依赖对象。
+         * @param name 对象名称。
+         */
         Step(String name) {
             this.name = name;
         }
 
+        /**
+         * 执行当前操作并返回处理结果。
+         * @param state 当前图共享状态。
+         * @return 返回本次操作生成的结果字段映射。
+         */
         public Map<String, Object> apply(AgentState state) {
             return Map.of(name, "已执行");
         }
     }
 
+    /**
+     * 验证调试图在首个节点前及指定节点后按断点返回。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void interruptsBeforeFirstAndAfterEachNode() throws Exception {
         StateGraph<AgentState> builder = new StateGraph<AgentState>(new Factory());

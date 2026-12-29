@@ -91,6 +91,9 @@ class MemoryEventIntegrationTest {
     private final List<String[]> sessions = new ArrayList<String[]>();
     private final Answers answers = new Answers();
 
+    /**
+     * 更新setup并返回处理结果。
+     */
     @BeforeEach
     void setup() {
         TenantContext.set(1);
@@ -124,6 +127,9 @@ class MemoryEventIntegrationTest {
         memory.saveMount(agentId, libraryId, mount);
     }
 
+    /**
+     * 每个测试后清除本测试登记的图会话检查点和记忆任务，并移除线程身份上下文。
+     */
     @AfterEach
     void cleanupCheckpoints() {
         try {
@@ -133,6 +139,45 @@ class MemoryEventIntegrationTest {
         } finally { TenantContext.clear(); ConsoleContext.clear(); }
     }
 
+    /** 重放控制器构造的可信请求，测试不依赖前端可以看到图状态。 */
+    private Map<String, Object> replayInternal(String subject, Map<String, Object> key, OpenChatController.ChatRequest request) {
+        return graph.run(new com.aic4j.service.GraphTurn(agentId, subject, request.sessionId(), request.message(),
+                Map.of("userId", subject), request.userId(), Map.of(), Map.of(), null, false,
+                ((Number) key.get("id")).longValue(), null, null, null, request.requestId(), null, false));
+    }
+
+    /**
+     * 同一请求号重放只读取回执，不重复增加会话轮数和记忆抽取任务。
+     * 清除历史之后，即使重用请求号也不能读到之前的回答。
+     */
+    @Test
+    void idempotentChatAndHistoryCleanup() {
+        String user = "回执测试";
+        String session = session(user);
+        String id = UUID.randomUUID().toString();
+        com.aic4j.service.GraphTurn turn = new com.aic4j.service.GraphTurn(agentId, user, session,
+                "我喜欢茉莉花茶", Map.of(), user, Map.of(), Map.of(), null, false, 0, null, null, null, id, null, false);
+        Map<String, Object> first = graph.run(turn);
+        Map<String, Object> replay = graph.run(turn);
+        assertEquals(first.get("turnId"), replay.get("turnId"));
+        assertEquals(first.get("response"), replay.get("response"));
+        assertEquals(1L, tasks.selectCount(new QueryWrapper<MemoryTask>().eq("library_id", libraryId)
+                .eq("source_id", first.get("turnId"))));
+        Map<String, Object> next = graph.chat(agentId, user, session, "你好", Map.of());
+        assertEquals(2, ((Map<?, ?>) next.get("dst")).get("turn"));
+        graph.clearHistory(agentId, user, session);
+        assertTrue(graph.history(agentId, user, session).isEmpty());
+        com.aic4j.service.GraphTurn clean = new com.aic4j.service.GraphTurn(agentId, user, session,
+                "你好", Map.of(), user, Map.of(), Map.of(), null, false, 0, null, null, null, id, null, false);
+        Map<String, Object> fresh = graph.run(clean);
+        assertNotEquals(first.get("turnId"), fresh.get("turnId"));
+        assertEquals(1, ((Map<?, ?>) fresh.get("dst")).get("turn"));
+        assertEquals("NOT_QUEUED", ((Map<?, ?>) fresh.get("memoryWrite")).get("status"));
+    }
+
+    /**
+     * 验证不同第三方接入方的实体隔离，凭据轮换后仍保留原有命名空间。
+     */
     @Test
     void externalClientsAreIsolatedAndRotationKeepsTheirNamespace() {
         Map<String, Object> firstKey = accessKeys.create("接入方甲", agentId);
@@ -159,22 +204,40 @@ class MemoryEventIntegrationTest {
         String firstInternal = externalSubjects.scoped(((Number) firstKey.get("id")).longValue(), "相同用户");
         String secondInternal = externalSubjects.scoped(((Number) secondKey.get("id")).longValue(), "相同用户");
         sessions.add(new String[] {firstInternal, session}); sessions.add(new String[] {secondInternal, session});
-        OpenChatController.ChatRequest request = new OpenChatController.ChatRequest(agentId, null, "相同用户", session, "我喜欢什么茶？", Map.of());
+        OpenChatController.ChatRequest request = new OpenChatController.ChatRequest(agentId, null, "相同用户", session, "我喜欢什么茶？", Map.of(), null, null, null, "same-question");
         Map<String, Object> firstChat = openChat.chat(first, request);
         Map<String, Object> secondChat = openChat.chat(second, request);
-        assertTrue(String.valueOf(firstChat.get("memories")).contains("茉莉花茶"));
-        assertTrue(((List<?>) secondChat.get("memories")).isEmpty());
+        // 开放接口隐藏原始记忆。通过同一请求的内部加密回执检查两位主体实际召回的数据。
+        for (Map<String, Object> chat : List.of(firstChat, secondChat)) {
+            assertEquals("same-question", chat.get("requestId"));
+            for (String name : List.of("memories", "trace", "threadId", "dpl", "skill", "tool"))
+                assertFalse(chat.containsKey(name));
+        }
+        Map<String, Object> firstState = replayInternal(firstInternal, firstKey, request);
+        Map<String, Object> secondState = replayInternal(secondInternal, secondKey, request);
+        assertTrue(String.valueOf(firstState.get("memories")).contains("茉莉花茶"));
+        assertTrue(((List<?>) secondState.get("memories")).isEmpty());
+        assertEquals(firstChat.get("response"), firstState.get("response"));
+        assertEquals(secondChat.get("response"), secondState.get("response"));
         Map<?, ?> write = (Map<?, ?>) firstChat.get("memoryWrite");
         Map<?, ?> task = (Map<?, ?>) ((List<?>) write.get("tasks")).get(0);
         long taskId = ((Number) task.get("taskId")).longValue();
         assertEquals("PENDING", openMemory.task(agentId, libraryId, taskId, first, subject).get("status"));
-        assertThrows(MemoryAccessDeniedException.class, new org.junit.jupiter.api.function.Executable() {
+        assertThrows(MemoryAccessDeniedException.class, new org.junit.jupiter.api.function.Executable()
+        {
+            /**
+             * 使用另一接入方的用户令牌查询任务，供断言验证任务隔离。
+             */
             public void execute() { openMemory.task(agentId, libraryId, taskId, second, subject); }
         });
         Map<String, Object> rotated = accessKeys.rotate(((Number) firstKey.get("id")).longValue());
         String replacementCredential = "Bearer " + rotated.get("token");
         String replacement = "Bearer " + userTokens.issue(replacementCredential, agentId, "相同用户", 900).get("accessToken");
-        assertThrows(SecurityException.class, new org.junit.jupiter.api.function.Executable() {
+        assertThrows(SecurityException.class, new org.junit.jupiter.api.function.Executable()
+        {
+            /**
+             * 使用已轮换的旧接入凭据进行认证，供断言验证旧凭据失效。
+             */
             public void execute() { accessKeys.authenticate(firstCredential, agentId); }
         });
         assertEquals(1, ((List<?>) openMemory.search(agentId, libraryId, replacement, subject).get("items")).size());
@@ -182,6 +245,9 @@ class MemoryEventIntegrationTest {
         assertEquals(1L, ((Number) memory.subjects(libraryId, "相同用户", 1, 20).get("total")).longValue());
     }
 
+    /**
+     * 验证已有会话切换到其他自定义记忆实体时要求新建会话。
+     */
     @Test
     void switchingCustomEntityRequiresNewSession() {
         ObjectNode mount = json.createObjectNode(); mount.put("accessMode", "READ_WRITE");
@@ -189,7 +255,11 @@ class MemoryEventIntegrationTest {
         memory.saveMount(agentId, libraryId, mount);
         String session = session("操作员");
         graph.chat(agentId, "操作员", session, "我喜欢绿茶", Map.of("customerId", "客户甲"));
-        assertThrows(MemoryConflictException.class, new org.junit.jupiter.api.function.Executable() {
+        assertThrows(MemoryConflictException.class, new org.junit.jupiter.api.function.Executable()
+        {
+            /**
+             * 在已有会话内改用另一记忆实体，供断言验证实体绑定冲突。
+             */
             public void execute() { graph.chat(agentId, "操作员", session, "继续", Map.of("customerId", "客户乙")); }
         });
         String other = session("操作员");
@@ -197,6 +267,9 @@ class MemoryEventIntegrationTest {
         assertTrue(((List<?>) result.get("memories")).isEmpty());
     }
 
+    /**
+     * 验证实际实体未变化时，可省略可选的实体别名。
+     */
     @Test
     void unchangedEffectiveEntityCanOmitOptionalAlias() {
         String session = session("甲");
@@ -205,6 +278,9 @@ class MemoryEventIntegrationTest {
         assertEquals(2, ((Map<?, ?>) result.get("dst")).get("turn"));
     }
 
+    /**
+     * 验证会话只有一个实体时，自定义实体可以使用近期原话解析事件指代。
+     */
     @Test
     void customEntityCanResolveRecentEventWhenSessionHasOneSubject() {
         ObjectNode mount = json.createObjectNode(); mount.put("accessMode", "READ_WRITE");
@@ -223,6 +299,9 @@ class MemoryEventIntegrationTest {
         assertEquals("下周五", valueFor(rows, beijing, "eventTime"));
     }
 
+    /**
+     * 验证缺少记忆写权限的管理端对话不能创建长期记忆写入任务。
+     */
     @Test
     void consoleConversationCannotWriteMemoryWithoutPermission() {
         String sessionId = session("只读用户");
@@ -233,6 +312,9 @@ class MemoryEventIntegrationTest {
         assertEquals(0L, tasks.selectCount(new QueryWrapper<MemoryTask>().eq("library_id", libraryId)));
     }
 
+    /**
+     * 验证无关的长期记忆不会进入本轮图上下文。
+     */
     @Test
     void unrelatedMemoryIsNotPassedIntoTheGraph() {
         ObjectNode input = json.createObjectNode(); input.put("entityId", "甲"); input.put("ruleId", ruleId);
@@ -242,6 +324,9 @@ class MemoryEventIntegrationTest {
         assertTrue(memory.recall(agentId, "甲", Map.of(), "我喜欢什么茶").toString().contains("茉莉花茶"));
     }
 
+    /**
+     * 验证历史画像只在明确询问历史时返回，并保持实体隔离。
+     */
     @Test
     void historicalProfileRequiresExplicitHistoryQuestionAndRemainsIsolated() {
         ObjectNode rule = json.createObjectNode();
@@ -265,6 +350,9 @@ class MemoryEventIntegrationTest {
         assertTrue(memory.recall(agentId, "乙", Map.of(), "我以前喜欢什么讲解语言").isEmpty());
     }
 
+    /**
+     * 验证一个实体的等待任务不会阻塞其他实体的任务。
+     */
     @Test
     void waitingTasksForOneEntityDoNotBlockAnotherEntity() {
         for (int index = 0; index < 6; index++) {
@@ -279,6 +367,51 @@ class MemoryEventIntegrationTest {
         assertTrue(foundOther);
     }
 
+    /**
+     * 复现文档中的“上次提到的那本书”案例。两本资料均有第三章，只有甲拥有书名记忆。
+     * 验证乙不会得到甲的书名，甲也不能混入另一份已发布文档。
+     *
+     * @throws Exception 预览、发布或执行图失败时报告测试错误
+     */
+    @Test
+    void locateOnlyTheRememberedBookBeforeLookingUpChapter() throws Exception {
+        long kb = ((Number) knowledge.save(null, json.createObjectNode()
+                .put("knowledgeName", "图依赖检索案例")).get("knowledgeId")).longValue();
+        ObjectNode reason = json.createObjectNode().put("reason", "限定文档测试");
+        long selected = 0;
+        for (String title : List.of("图编排指南", "向量检索指南")) {
+            Map<String, Object> upload = uploadText(kb, UUID.randomUUID().toString(),
+                    "第三章讲了什么？第三章专门说明" + title + "的实现原理。", title);
+            long version = ((Number) ((Map<?, ?>) upload.get("version")).get("versionId")).longValue();
+            knowledge.versionAction(version, "PUBLISHED", reason);
+            if ("图编排指南".equals(title)) selected = version;
+        }
+        Agent agent = agents.selectById(agentId);
+        agent.knowledgeId = kb;
+        agents.updateById(agent);
+        ObjectNode fact = json.createObjectNode().put("entityId", "甲").put("ruleId", ruleId)
+                .put("type", "FACT").put("content", "我上次提到的书名是《图编排指南》");
+        externalMemory.add(agentId, libraryId, "target-book", fact, false);
+        String question = "上次我提到的那本书，第三章讲了什么？";
+        Map<String, Object> result = graph.chat(agentId, "甲", session("甲"), question, Map.of());
+        assertEquals("MEMORY_FIRST", ((Map<?, ?>) result.get("dpl")).get("dependency"));
+        assertEquals("RESOLVED", ((Map<?, ?>) result.get("retrieval")).get("documentResolution"),
+                String.valueOf(result.get("retrieval")));
+        List<?> references = (List<?>) result.get("evidence");
+        assertFalse(references.isEmpty());
+        for (Object item : references)
+            assertEquals(selected, ((Number) ((Map<?, ?>) item).get("versionId")).longValue());
+        Map<String, Object> other = graph.chat(agentId, "乙", session("乙"), question, Map.of());
+        assertEquals("CLARIFIED", ((Map<?, ?>) other.get("commit")).get("status"));
+        assertTrue(((List<?>) other.get("evidence")).isEmpty());
+        assertFalse(other.get("response").toString().contains("图编排指南"));
+        assertEquals("NOT_QUEUED", ((Map<?, ?>) other.get("memoryWrite")).get("status"));
+    }
+
+    /**
+     * 验证图流程可组合知识证据和当前实体的长期记忆。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void graphCombinesKnowledgeAndTheSameEntityMemory() throws Exception {
         ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "联合调用知识库");
@@ -298,7 +431,9 @@ class MemoryEventIntegrationTest {
         assertEquals("CONTEXT", ((Map<?, ?>) result.get("dpl")).get("mode"));
     }
 
-    /** 验证技能同时使用授权知识与当前实体记忆，其他实体不能读到该记忆。 */
+    /** 验证技能同时使用授权知识与当前实体记忆，其他实体不能读到该记忆。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
     @Test
     void skillGraphUsesAuthorizedKnowledgeAndOnlyCurrentEntityMemory() throws Exception {
         ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "技能联合知识库");
@@ -338,6 +473,10 @@ class MemoryEventIntegrationTest {
         assertFalse(other.get("memories").toString().contains("茉莉花茶"));
     }
 
+    /**
+     * 验证新版本切换期间保留旧索引，重排序失败时保留向量召回结果。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void versionSwitchKeepsOldIndexAndRerankFailureKeepsVectorHits() throws Exception {
         ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "无空档版本测试");
@@ -347,7 +486,14 @@ class MemoryEventIntegrationTest {
         RetrievalModel model = new RetrievalModel(); model.id = 123L; model.dimension = 3;
         when(retrieval.require(123L, "EMBEDDING")).thenReturn(model);
         when(retrieval.vectorRequest(anyString(), any())).thenReturn(json.createObjectNode().put("has", true));
-        when(retrieval.embed(eq(123L), anyList(), eq(false))).thenAnswer(new Answer<List<List<Double>>>() {
+        when(retrieval.embed(eq(123L), anyList(), eq(false))).thenAnswer(new Answer<List<List<Double>>>()
+        {
+            /**
+             * 模拟向量模型：为每条输入文本返回一条固定的三维向量。
+             *
+             * @param call Mockito 捕获的向量化调用，第二个参数为输入文本列表
+             * @return 数量与输入一致的测试向量列表
+             */
             public List<List<Double>> answer(InvocationOnMock call) {
                 List<?> texts = call.getArgument(1); List<List<Double>> vectors = new ArrayList<List<Double>>();
                 for (Object ignored : texts) vectors.add(List.of(0.1, 0.2, 0.3)); return vectors;
@@ -392,6 +538,10 @@ class MemoryEventIntegrationTest {
         assertEquals("HIT", knowledge.recall(vectorQuery).get("resultStatus"));
     }
 
+    /**
+     * 验证重新分片创建草稿版本时不会替换当前已发布版本。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void rechunkCreatesDraftWithoutReplacingPublishedVersion() throws Exception {
         ObjectNode kbBody = json.createObjectNode(); kbBody.put("knowledgeName", "安全分片测试");
@@ -411,20 +561,41 @@ class MemoryEventIntegrationTest {
         assertEquals("PUBLISHED", knowledgeVersions.selectById(firstVersion).publishStatus);
         assertEquals(2L, ((Number) knowledge.versions(docId, 1, 20).get("total")).longValue());
         params.put("previewHash", "invalid");
-        assertThrows(IllegalArgumentException.class, new org.junit.jupiter.api.function.Executable() {
+        assertThrows(IllegalArgumentException.class, new org.junit.jupiter.api.function.Executable()
+        {
+            /**
+             * 提交不匹配的预览指纹，供断言验证不会创建新版本。
+             */
             public void execute() { knowledge.createRechunkVersion(docId, params); }
         });
         assertEquals(2L, ((Number) knowledge.versions(docId, 1, 20).get("total")).longValue());
     }
 
+    /**
+     * 构造文本文件，等待异步预览完成后提交，用于准备知识库集成测试数据。
+     *
+     * @param kb 目标知识库标识
+     * @param code 文档编码
+     * @param text 文件正文
+     * @return 已保存的文档、草稿版本和分片信息
+     * @throws Exception 预览等待或提交失败时交由测试框架报告
+     */
     private Map<String, Object> uploadText(long kb, String code, String text) throws Exception {
+        return uploadText(kb, code, text, "测试文档");
+    }
+
+    /** 指定真实的文档标题，使多个已发布版本可用于检验标题消歧。 */
+    private Map<String, Object> uploadText(long kb, String code, String text, String title) throws Exception {
         Map<String, String> params = new LinkedHashMap<String, String>(); params.put("knowledgeId", String.valueOf(kb));
-        params.put("title", "测试文档"); params.put("documentCode", code); params.put("chunkStrategy", "AUTO");
+        params.put("title", title); params.put("documentCode", code); params.put("chunkStrategy", "AUTO");
         MockMultipartFile file = new MockMultipartFile("file", "test.txt", "text/plain", text.getBytes(StandardCharsets.UTF_8));
         String token = String.valueOf(previews.submit(file, params).get("jobId")); awaitPreview(token);
         return previews.commit(token);
     }
 
+    /**
+     * 验证跨轮事件代词可以解析，同时不同用户的事件相互隔离。
+     */
     @Test
     void resolvesPronounAcrossTurnsAndSeparatesUsers() {
         String session = session("甲");
@@ -449,6 +620,9 @@ class MemoryEventIntegrationTest {
                         .size());
     }
 
+    /**
+     * 验证多个事件存在歧义时需要人工选择，候选限定在同一实体内。
+     */
     @Test
     void ambiguityRequiresManualSelectionWithinTheSameEntity() {
         String session = session("甲");
@@ -477,6 +651,9 @@ class MemoryEventIntegrationTest {
         assertEquals(1, memory.history(libraryId, hangzhou).size());
     }
 
+    /**
+     * 验证原事件较晚完成抽取时，可继续处理时间更晚的待关联变更。
+     */
     @Test
     void lateOriginalResolvesEarlierDeferredChange() {
         answers.failuresRemaining = 3;
@@ -504,6 +681,9 @@ class MemoryEventIntegrationTest {
         assertEquals("SUPERSEDED", valueFor(rows, idWith(rows, "status", "SUPERSEDED"), "status"));
     }
 
+    /**
+     * 验证短期记忆轮数限制同时作用于会话消息和槽位。
+     */
     @Test
     void shortMemoryWindowLimitsMessagesAndSlots() {
         ObjectNode options = json.createObjectNode();
@@ -533,6 +713,9 @@ class MemoryEventIntegrationTest {
         assertEquals(Map.of("新值", "测试"), latestSlots);
     }
 
+    /**
+     * 验证较早会话摘录按智能体配置启用，并能关闭。
+     */
     @Test
     void earlierConversationExcerptsAreEnabledPerAgentAndCanBeTurnedOff() {
         ObjectNode options = json.createObjectNode();
@@ -549,6 +732,9 @@ class MemoryEventIntegrationTest {
         assertEquals(0, ((Map<?, ?>) fourth.get("dst")).get("archiveCount"));
     }
 
+    /**
+     * 验证一条消息按多个规则创建的任务共享来源标识，且任务可查询。
+     */
     @Test
     void oneMessageSharesSourceAcrossRulesAndTaskCanBeQueried() {
         ObjectNode rule = json.createObjectNode(); rule.put("name", "第二条事实规则");
@@ -564,6 +750,9 @@ class MemoryEventIntegrationTest {
         assertEquals("PENDING", memory.task(libraryId, taskId).get("status"));
     }
 
+    /**
+     * 验证第三方记忆写入遵循实体、规则授权和幂等要求。
+     */
     @Test
     void externalMemoryHonorsEntityRulesAndIdempotency() {
         ObjectNode input = json.createObjectNode();
@@ -612,6 +801,9 @@ class MemoryEventIntegrationTest {
         }
     }
 
+    /**
+     * 验证第三方异步任务报告完成状态，并拒绝其他实体查询。
+     */
     @Test
     void externalAsyncReportsCompletionAndRejectsOtherEntities() {
         ObjectNode input = json.createObjectNode();
@@ -643,6 +835,10 @@ class MemoryEventIntegrationTest {
         }
     }
 
+    /**
+     * 验证异步预览只提交已审核内容，并避免重复提交。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void asyncPreviewCommitsExactlyTheReviewedContentOnce() throws Exception {
         ObjectNode body = json.createObjectNode();
@@ -694,7 +890,19 @@ class MemoryEventIntegrationTest {
                                 .get("list");
         assertEquals(samples.get(0).get("chunkText"), stored.get(0).get("chunkText"));
         assertTrue(String.valueOf(samples.get(0).get("metadataJson")).contains("设备管理"));
-        assertEquals(samples.get(0).get("metadataJson"), stored.get(0).get("metadataJson"));
+        // 预览尚未写库，以 unitKey 表示条目。提交才会生成 unitId，召回阶段靠它回取完整条目。
+        // 单独核实这个新增外键实际指向审核的文档、版本和标题，其余字段按完整 JSON 树逐项比较。
+        ObjectNode reviewed = (ObjectNode) json.readTree(String.valueOf(samples.get(0).get("metadataJson")));
+        ObjectNode saved = (ObjectNode) json.readTree(String.valueOf(stored.get(0).get("metadataJson")));
+        assertFalse(reviewed.has("unitId"));
+        assertTrue(saved.path("unitId").isIntegralNumber() && saved.path("unitId").asLong() > 0);
+        Map<String, Object> unit = knowledge.unit(saved.path("unitId").asLong());
+        assertEquals(kb, unit.get("knowledgeId"));
+        assertEquals(document.get("documentId"), unit.get("documentId"));
+        assertEquals(version.get("versionId"), unit.get("versionId"));
+        assertEquals(reviewed.path("unitTitle").asText(), unit.get("title"));
+        assertEquals(unit.get("unitId"), saved.remove("unitId").asLong());
+        assertEquals(reviewed, saved);
         ObjectNode reason = json.createObjectNode();
         reason.put("reason", "测试发布");
         long firstVersion = ((Number) version.get("versionId")).longValue();
@@ -725,6 +933,13 @@ class MemoryEventIntegrationTest {
         }
     }
 
+    /**
+     * 轮询异步预览结果，最多等待 15 秒；超时则使测试失败。
+     *
+     * @param token 当前租户的预览任务标识
+     * @return 解析完成后的预览结果
+     * @throws InterruptedException 测试等待期间线程被中断时抛出
+     */
     private Map<String, Object> awaitPreview(String token) throws InterruptedException {
         long end = System.currentTimeMillis() + 15000;
         while (System.currentTimeMillis() < end) {
@@ -736,16 +951,35 @@ class MemoryEventIntegrationTest {
         return Map.of();
     }
 
+    /**
+     * 生成测试会话标识，并登记用户和会话，供测试结束后清理检查点。
+     *
+     * @param user 会话使用的用户或实体标识
+     * @return 新生成的会话标识
+     */
     private String session(String user) {
         String id = UUID.randomUUID().toString();
         sessions.add(new String[] {user, id});
         return id;
     }
 
+    /**
+     * 使用测试智能体发送一轮对话，不额外指定记忆实体字段。
+     *
+     * @param user 会话使用的用户或实体标识
+     * @param session 测试会话标识
+     * @param message 本轮用户原话
+     */
     private void chat(String user, String session, String message) {
         graph.chat(agentId, user, session, message, Map.of());
     }
 
+    /**
+     * 查询测试记忆库中指定实体的第一页记忆条目。
+     *
+     * @param user 长期记忆实体标识
+     * @return 当前页记忆条目视图
+     */
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> entries(String user) {
         ObjectNode input = json.createObjectNode();
@@ -754,6 +988,14 @@ class MemoryEventIntegrationTest {
         return (List<Map<String, Object>>) memory.entries(libraryId, input).get("items");
     }
 
+    /**
+     * 在测试结果中查找指定字段包含目标文本的条目，找不到时使测试失败。
+     *
+     * @param rows 记忆条目视图列表
+     * @param key 要检查的字段名称
+     * @param text 字段中应包含的文本
+     * @return 首个匹配条目的数字标识
+     */
     private long idWith(List<Map<String, Object>> rows, String key, String text) {
         for (Map<String, Object> row : rows)
             if (String.valueOf(row.get(key)).contains(text))
@@ -762,6 +1004,14 @@ class MemoryEventIntegrationTest {
         return 0;
     }
 
+    /**
+     * 按条目标识读取测试结果中的指定字段，找不到条目时使测试失败。
+     *
+     * @param rows 记忆条目视图列表
+     * @param id 目标记忆条目标识
+     * @param key 要读取的字段名称
+     * @return 指定字段的值
+     */
     private Object valueFor(List<Map<String, Object>> rows, long id, String key) {
         for (Map<String, Object> row : rows)
             if (Long.parseLong(String.valueOf(row.get("entryId"))) == id) return row.get(key);
@@ -769,9 +1019,19 @@ class MemoryEventIntegrationTest {
         return null;
     }
 
+    /**
+     * 模拟模型对固定消息的回答与事件提取结果，支持人为触发临时失败以验证重试。
+     */
     private static final class Answers implements Answer<String> {
         int failuresRemaining;
 
+        /**
+         * 根据系统提示词和用户原话返回预设回答或事件抽取 JSON。
+         * 配置了剩余失败次数时，指定消息先抛出模拟异常。
+         *
+         * @param call Mockito 捕获的模型调用，包含系统提示词和用户消息
+         * @return 固定回答或测试用事件抽取 JSON
+         */
         public String answer(InvocationOnMock call) {
             String system = call.getArgument(2);
             String message = call.getArgument(3);

@@ -10,8 +10,17 @@ flowchart TB
   C --> G["GraphService：LangGraph4j StateGraph"]
   G --> NLU["NLU 理解"] --> DST["DST 状态"] --> DPL["DPL 路由"]
   DPL --> SKILL["Skill 授权选择"]
-  SKILL -->|DIRECT| NLG["NLG 生成"]
-  SKILL -->|CONTEXT| CTX["Context 检索"] --> NLG
+  SKILL -->|直接回答| BUILD["Build 预算与上下文"]
+  SKILL -->|需要检索| CTX["Context 按依赖检索"] --> OBS["Observe 证据检查"]
+  OBS -->|继续| BUILD
+  OBS -->|最多补查一次| CTX
+  OBS -->|缺少必要信息| ASK["Clarify 澄清"]
+  OBS -->|动作| TOOL["Tool 规划及逐项确认"]
+  SKILL -->|动作| TOOL
+  TOOL -->|确认后的结果| BUILD
+  BUILD --> NLG["NLG 生成"]
+  NLG --> VERIFY["按策略 Verify 或直接提交"] --> FINAL["Commit 提交"]
+  ASK --> FINAL
   CTX --> KB["知识库：候选召回 20 / 重排序 5"]
   CTX --> MEM["长期记忆：记忆库 + 实体 ID"]
   NLG --> MA["模型适配：DeepSeek / GLM / 百炼"]
@@ -19,27 +28,18 @@ flowchart TB
   KB --> MILVUS["Milvus：知识分片向量"]
   KB --> MYSQL["MySQL：文档、分片、版本、配置"]
   MEM --> MYSQL
-  G -->|"回答后异步抽取"| TASK["记忆任务：原文校验 / 规则 / 审核"] --> MEM
+  FINAL -->|"回答后按权限异步抽取"| TASK["记忆任务：原文校验 / 规则 / 审核"] --> MEM
 ```
 
 主要分层：`controller` 是 HTTP 边界；`service` 定义能力；`service/impl` 组织图、知识、记忆、模型调用；`mapper` 使用 MyBatis-Plus 访问本项目数据表；`graph` 提供 LangGraph4j 节点；`model` 是对话与检索模型适配器。后台作业处理索引和抽取。前端仅访问本项目 `/api`。
 
 ## 从零理解图是怎样构建的
 
-图的核心是 **State（共享数据）、Node（执行逻辑）、Edge（确定下一步）**。START 和 END 是图的特殊入口与出口标记，不是实际调用模型的节点。下面是本项目的真实路径：
-
-```mermaid
-flowchart LR
- START([START]) --> NLU[NLU] --> DST[DST] --> DPL[DPL]
- DPL --> SKILL[Skill：选择技能]
- SKILL -->|DIRECT| NLG[NLG]
- SKILL -->|CONTEXT| C[Context：知识与记忆] --> NLG
- NLG --> END([END])
-```
+图的核心是 **State（共享数据）、Node（执行逻辑）、Edge（确定下一步）**。START 和 END 是图的特殊入口与出口标记，不是实际调用模型的节点。完整路径和中断位置见[主图及断点操作](langgraph4j-guide.md)。
 
 ### 1. State：节点之间带着什么数据
 
-本项目用 `AgentState` 保存键值状态。传入的本轮消息、模型和智能体配置进入状态后，后续节点都能读取；每个节点返回需要更新的 Map，图引擎合并更新。当前图使用默认覆盖方式：同名字段的新值替换旧值，DST / NLG 先复制历史列表，再返回更新后的列表。框架也支持通过状态通道配置其他合并策略，不能把所有 LangGraph4j 图都理解成一律覆盖。
+本项目用 `AgentState` 保存键值状态。传入的本轮消息、模型和智能体配置进入状态后，后续节点都能读取；每个节点返回需要更新的 Map，图引擎合并更新。当前图使用默认覆盖方式：同名字段的新值替换旧值，DST / Commit 先复制历史列表，再返回更新后的列表。框架也支持通过状态通道配置其他合并策略，不能把所有 LangGraph4j 图都理解成一律覆盖。
 
 一次示意：
 
@@ -49,7 +49,7 @@ NLU 返回：nlu = {intent, summary, sentiment, entities: {语言: 中文}}
 DST 返回：slots = {语言: 中文}，turn = 1，history = [...]
 DPL 返回：route = DIRECT 或 CONTEXT
 Context 返回：evidence = [...]，memories = [...]
-NLG 返回：response = "..."，history = [...]
+NLG 返回 draft，Verify 按配置生成 checkedText，Commit 返回 response 和更新后的 history
 ```
 
 其中 `route`、`evidence` 和 `response` 分别负责路由、提供证据和返回答案。上述是字段示意；真实模型的理解结果以本次执行为准。检查点中的状态可能包含问题、提示词、知识与记忆内容，应按敏感数据保护。
@@ -60,38 +60,31 @@ NLG 返回：response = "..."，history = [...]
 
 ### 3. Edge：下一步去哪
 
-`GraphServiceImpl.createGraph` 添加以下节点和边：
+`graph/ConversationGraph.compile` 为普通图和单步调试注册相同节点，以下是部分连线。
 
 ```java
-StateGraph<AgentState> builder = new StateGraph<AgentState>(new StateFactory());
-builder.addNode("nlu", node_async(debugNode("nlu", nlu, debug)));
-builder.addNode("dst", node_async(debugNode("dst", dst, debug)));
-builder.addNode("dpl", node_async(debugNode("dpl", dpl, debug)));
-builder.addNode("skill", node_async(debugNode("skill", skill, debug)));
-builder.addNode("context", node_async(debugNode("context", context, debug)));
-builder.addNode("nlg", node_async(debugNode("nlg", nlg, debug)));
-builder.addEdge(START, "nlu");
-builder.addEdge("nlu", "dst");
-builder.addEdge("dst", "dpl");
-builder.addEdge("dpl", "skill");
-builder.addConditionalEdges("skill", edge_async(new ContextRoute()),
-        Map.of("CONTEXT", "context", "DIRECT", "nlg"));
-builder.addEdge("context", "nlg");
-builder.addEdge("nlg", END);
+graph.addEdge("nlu", "dst");
+graph.addEdge("dst", "dpl");
+graph.addEdge("dpl", "skill");
+branch(graph, "skill", "context", "tool", "build");
+graph.addEdge("context", "observe");
+branch(graph, "observe", "context", "clarify", "tool", "build");
+branch(graph, "build", "clarify", "nlg");
+branch(graph, "nlg", "verify", "commit");
 ```
 
-普通边固定选择下一个节点。条件边让 `ContextRoute` 读取 DPL 写入的 `route`，再从映射选择目标。`DIRECT` 和 `CONTEXT` 是本项目定义的路由值，不是框架强制规定的业务语义。
-`debugNode` 在调试模式包装真实节点记录过程，在普通模式直接返回原节点。
+`branch` 通过 `addConditionalEdges` 注册出口。`Route` 只读取服务端已校验的状态。检索补查只能从 Observe 返回 Context，不能再次执行 DST 或外部工具。
 
 ### 4. 编译、执行、中断与恢复
 
 `compile` 将定义好的状态图与 `CompileConfig` 组合为可执行图，并检查节点、边和中断等配置。正常图配置 RedisSaver 后通过 `invoke` 运行。不同请求根据智能体、用户和会话计算线程标识，RedisSaver 用于保存与恢复该线程的检查点；检查点是执行状态，不是完整业务数据库。
 
 ```java
+String[] stops = actions.keySet().toArray(new String[0]); // 最后一个节点为 commit
 CompileConfig config = CompileConfig.builder().checkpointSaver(redisSaver)
         .releaseThread(false).interruptBefore("nlu")
-        .interruptAfter("nlu", "dst", "dpl", "context").build();
-CompiledGraph<AgentState> debugGraph = builder.compile(config);
+        .interruptAfter(java.util.Arrays.copyOf(stops, stops.length - 1)).build();
+CompiledGraph<AgentState> debugGraph = graph.compile(config);
 debugGraph.invoke(input, runnableConfig);                 // 暂停在 NLU 前
 debugGraph.invoke(GraphInput.resume(), runnableConfig);   // 恢复并执行一个节点
 ```
@@ -104,23 +97,17 @@ debugGraph.invoke(GraphInput.resume(), runnableConfig);   // 恢复并执行一�
 
 ## 为什么使用 NLU / DST / DPL / NLG
 
-四阶段是将复杂对话拆分为可理解、可观测的职责，不是框架规定的唯一架构。NLU 理解本轮、DST 维护当前会话、DPL 根据配置和轻量意图规则选路、NLG 结合上下文生成。拆分使你能够比较节点结果、定位错误、替换检索或模型策略；LangGraph4j 用共享状态、节点、边和检查点描述执行过程。
+四阶段是将复杂对话拆分为可理解、可观测的职责，不是框架规定的唯一架构。NLU 理解本轮、DST 维护当前会话、DPL 根据语义计划和授权配置选路、NLG 结合上下文生成。拆分使你能够比较节点结果、定位错误、替换检索或模型策略；LangGraph4j 用共享状态、节点、边和检查点描述执行过程。
 
-1. **NLU 自然语言理解：** `graph/NluNode.java` 读取本轮 message 和配置允许的最近 0–30 轮历史，历史输入受长度预算约束，生成意图、摘要、实体及独立检索问题 `searchQuery`。解析失败使用原文和本地规则兜底；短期记忆为 0 时不使用旧历史，检索问题最多 2000 字符。
-2. **DST 对话状态跟踪：** `graph/DstNode.java` 从恢复的状态取历史、轮次和每轮实体，按智能体配置保留最近 0–30 轮用户和助手消息，合并当前实体并加入用户消息；0 轮只保留当前输入。可选的较早对话摘录默认关闭，开启后保存有限原文片段而非模型生成摘要；0 轮不使用摘录。`NlgNode` 在回答后再加入助手消息。槽位由窗口内的同名新值覆盖。
-3. **DPL 对话策略规划：** `graph/DplNode.java` 结合资源挂载和明确的个人或文档问题，输出 CONTEXT 或 DIRECT；混合或不明确问题同时使用可用的知识和记忆。当前是可读的启发式规则，可能误判复杂意图，不是自主工具规划；每轮清空旧证据。
-4. **Skill 技能选择：** `graph/SkillNode.java` 从当前智能体和调用方获授权的已发布版本中匹配技能，按版本策略调整知识与记忆检索。技能正文在生成时重新授权加载。
-5. **Context 上下文：** `graph/ContextNode.java` 使用 NLU 的检索问题查询知识，改写问题无命中时最多以原话补查一次，并按接入方和实体读取长期记忆；默认候选 20、最终 5。节点返回知识模式、降级原因、记忆状态和实际证据。
-6. **NLG 自然语言生成：** `graph/NlgNode.java` 把历史以原生用户/助手角色发送，再组合提示词、技能说明、槽位、完整证据和记忆。默认输入预算估算为 12000 token，实际分词数由厂商决定；超预算时优先保留当前问题和近期完整轮次，并标明未发送的证据。知识不足时提示模型说明不足，仍须检验模型输出。
+1. **NLU 理解与提议** 读取允许的 0–30 轮历史和资源目录，一次模型请求生成语义理解与候选计划。独立寒暄可走本地规划。格式异常时最多进行一次受限回退。
+2. **DST 更新状态** 合并本轮用户消息与槽位，按 `turnId` 避免重复更新。窗口为零时不使用以前的对话和摘录。
+3. **DPL 裁决** 根据当前权限、资源配置和资料依赖限制候选。用户只要求复述刚才明确表达的偏好时，使用上一轮原话。没有该原话或另有任务时保留正常规划。
+4. **Skill 选择版本** 检查智能体挂载、技能发布状态、第三方范围和输入结构。必选资源不足时必须停下。
+5. **Context 和 Observe** 独立请求可并行，需要先确认书名时先查用户记忆。资料定位只接受唯一可见版本。单个只读分支可以补查一次，无法安全拆分查询时澄清。
+6. **Tool、Await 和 Execute** 纯说明技能可跳过工具推理。外部工具和技能脚本需要逐项确认，操作账本阻止重复发出结果未明的调用。
+7. **Build 和 NLG** 默认按 12000 Token 估算预算，记录资料、记忆、历史、附件和工具结果的占用。必选资料被裁掉会走 Clarify，否则生成草稿。
+8. **Verify、Clarify 和 Commit** 根据策略校对或直接使用澄清文本，校验引用与技能输出格式，最终只提交一次回复。第三方仅接收白名单字段，节点明细留在获授权的控制台。
 
-`service/impl/GraphServiceImpl.java` 创建 `StateGraph<AgentState>`，通过 `addNode` 注册实现 `NodeAction` 的节点，通过 `addEdge` 和 `addConditionalEdges` 建边，再通过 `CompileConfig` 编译。每个节点读取共享状态、返回需要更新的 Map。执行路径：
-
-```text
-START → NLU → DST → DPL → Skill ┬─ DIRECT ─────────────→ NLG → END
-                                └─ CONTEXT → Context ──→ NLG → END
-```
-
-`ContextRoute` 根据 Skill 节点确认的 route 选择分支，图完成后返回 `nlu`、`dst`、`dpl`、`skill`、`nlg`、`evidence`、`memories` 与回答。提示词模板支持 `{{user_key}}` 和 `{{message}}` 替换。图流程调试页面可观察节点结果和检查点。
 
 ## Redis 检查点与会话
 
@@ -142,11 +129,13 @@ flowchart LR
 
 **解析**是把 TXT、Markdown、DOC、DOCX、PDF、XLS、XLSX 等文件转换成文本，使用 Apache Tika，文件最大 32 MB。扫描文件可选择配置的 OCR 按页解析；复杂排版还原仍不保证完整。
 
-**分片**是把长文拆成可以检索的小段。自动策略保留可识别的章节、问答、表格和列表，超长内容在自然边界附近切分；自定义策略根据长度和重叠切分。默认最大 500 字符、重叠参数 20 字符，可在文档处理时调整。章节路径、类型和块范围作为元数据保存；可识别的 OCR 页码记录为来源，符合目录特征的目录页不进入正文分片。该识别依赖解析文本格式，需人工抽查。预览和正式入库使用同一份解析结果。文档、分片及版本数据在 MySQL，发布后生成索引任务；索引成功后可参与检索。已有文档可在文档列表预览重新分片并创建草稿，原文、旧分片和当前生效版本不被覆盖，新版本发布且索引成功后才切换。
+**分片**是把长文拆成可以检索的小段。上传和重新分片可选择智能推荐、条目、章节条款、问答、段落和自定义长度；原有自动策略继续保留。新结构化策略使用标题、编号和问句规则识别完整条目，页码只作为来源而不是直接边界。预览只读分页展示实际检索子片，无需逐条确认即可创建草稿；切换策略可复用同一份 OCR 解析文本。智能推荐不保证识别准确，表格与复杂 PDF 应对照原文检查。默认子片最大 500 字符、重叠参数 20 字符，可调整；重叠仅发生在同一条目的子片内。文档、条目、分片及版本数据在 MySQL，发布后生成索引任务；已有文档创建新草稿时不覆盖原文、旧分片和当前生效版本，新版本发布且索引成功后才切换。
+
+新增 `aic4j_kb_unit` 表保存完整条目、物理页码及新版本的原始文件资源关联；分片元数据引用该条目。向量与 BM25 初筛、重排序后按条目去重并在同租户、同知识库、同文档和同版本内回取条目正文；旧分片没有关联时继续返回原分片。图生成阶段完整条目超出预算时回退到命中片段并提示；管理端可查看完整条目，模型回答仍需核对原文。初始化脚本和 `database/mysql/upgrade_knowledge_units.sql` 只补建新表，不迁移或重写旧记录。
 
 **向量化**把一段文字映射为一组数字，本项目建议百炼 `text-embedding-v4` 的 1024 维配置。相近语义通常能在向量空间中被找回，但数字不是原文和事实保证。索引用的文档模型和查询模型必须兼容，维度必须与集合一致；切换模型、维度或资源后应重新构建索引。
 
-**召回**是根据问题初步寻找候选，不是直接生成答案。问题向量在 Milvus 中与已生效版本的分片向量比较，同时使用 BM25 匹配 MySQL 分片文本，并以 RRF 融合排名，默认最多取 20 条；候选数量只是上限。向量路默认最低 0.25，重排序默认最低 0.40；分数含义受模型影响，应使用实际问题评测后调整。**重排序**把问题和候选交给重排序模型重新评分，默认选择最多 5 条作为 NLG 证据。这两步在质量与计算成本之间提供调整空间；分片、数据质量和提问方式同样影响效果。
+**召回**是根据问题初步寻找候选，不是直接生成答案。问题向量在 Milvus 中与已生效版本的分片向量比较，同时使用 BM25 匹配 MySQL 分片文本，并以 RRF 融合排名，默认最多取 20 条；候选数量只是上限。向量路默认最低 0.25，重排序默认最低 0.40；分数含义受模型影响，应使用实际问题评测后调整。**重排序**把问题和候选交给重排序模型重新评分，再按所属条目去重回取，图流程默认最多 5 条证据。这两步在质量与计算成本之间提供调整空间；分片、数据质量和提问方式同样影响效果。
 
 `KnowledgeManagementServiceImpl` 维护资源、版本、发布和召回；后台任务从 PENDING 变为 CLAIMED，成功后完成，失败被隔离为 QUARANTINED，可在处理任务中重试；超时的任务可恢复。新版本索引完成前，旧索引继续生效，完成后在数据库事务中切换；Milvus 与 MySQL 之间不构成跨库事务。重排序失败保留融合候选；允许降级时向量检索失败可退回 SQL 文本匹配，实际模式和原因写入召回记录。独立调度线程避免大文档索引阻塞记忆抽取。当前 BM25 会读取有效版本的分片到应用内计算，适合现阶段规模；大规模接入应迁移到专门的倒排索引服务。参数可通过 `app.knowledge.min-vector-score`、`app.knowledge.min-rerank-score` 和 `app.graph.max-context-estimated-tokens` 调整。
 
@@ -173,13 +162,13 @@ flowchart LR
 
 读取时 `MemoryManagementServiceImpl` 先根据挂载、库、实体 ID 和已启用规则过滤，再排除待确认、过期或无效记录。启用语义检索后，`MemorySemanticServiceImpl` 使用向量初排最多 20 条，再由所选重排序模型评分；具体问题默认重排分数最低 0.50 且距最高分不超过 0.22，最多保留 5 条。未选择模型且租户恰有一个重排序模型时自动选择；服务不可用时降级并记录原因。记忆向量保存在本项目 MySQL，与知识库 Milvus 索引是两套机制。对话返回 `memoryWrite` 状态及任务 ID，同轮任务共享来源 ID；任务异步执行，QUEUED 不代表已经生效。
 
-知识重排序对段落/列表去掉索引时附加的重复章节标题，以正文评分，但保留原始内容、标题及页码用于引用；默认相对最高分最多相差 0.25。NLG 对含知识证据的回答进行一次模型复核，记录 `nlg.validationStatus`；复核失败会显示提示。模型复核仍可能出错，且产生额外费用和延迟。
+知识重排序对段落/列表去掉索引时附加的重复章节标题，以正文评分，但保留原始内容、标题及页码用于引用；默认相对最高分最多相差 0.25。Verify 默认对含知识证据的回答进行一次模型复核，记录 `nlg.validationStatus`；复核失败会显示提示。模型复核仍可能出错，且产生额外费用和延迟。
 
 第三方身份流程：接入方服务端自行验证登录用户，使用智能体接入凭据请求 `POST /api/open/v1/user-tokens`，提交 `agentId` 和 `userId`；平台签发默认 15 分钟、最长 1 小时的用户令牌，只保存令牌摘要。业务接口认证令牌并检查所属租户、凭据版本、智能体及用户，停用/轮换接入凭据立即失效。客户端只持有短期令牌，接入凭据仅限可信服务端，公网必须使用 HTTPS。接入凭据持有者可以为其接入方的任意用户签发令牌，平台无法代替接入方验证其登录过程。原版业务接口直接使用接入凭据已不再允许，需要迁移。
 
 ## 模型适配与密钥
 
-`ModelAdapter` 统一聊天接口，DeepSeek、GLM、百炼各有实现，公共实现处理 OpenAI 兼容调用。NLU 与 NLG 均使用智能体选择的模型；读写记忆的抽取任务也调用模型。百炼向量及重排序使用 DashScope Java SDK，分别在模型配置页测试。密钥与 Milvus 凭据 AES-GCM 加密后存 MySQL，接口不回显；`backend/data/master.key` 是解密所需的主密钥，必须与数据库分开安全备份。
+`ModelAdapter` 统一聊天接口，DeepSeek、GLM、百炼各有实现，公共实现处理 OpenAI 兼容调用。NLU 联合规划与 NLG 使用智能体选择的模型，DPL 本地裁决；记忆抽取任务也调用模型，因此可能产生额外费用。百炼向量及重排序使用 DashScope Java SDK，分别在模型配置页测试。密钥与 Milvus 凭据 AES-GCM 加密后存 MySQL，接口不回显；`backend/data/master.key` 是解密所需的主密钥，必须与数据库分开安全备份。
 
 第三方在所属租户控制台创建绑定智能体的接入凭据，明文只显示一次，数据库保存哈希。可信服务端可以调用百炼兼容接口，也可以签发绑定最终用户的短期令牌。对外部署时，应使用 HTTPS 网关，并落实最终用户身份验证、限流、审计及数据保留策略；当前没有完整高可用机制。
 
@@ -189,7 +178,7 @@ flowchart LR
 
 `input.biz_params.user_defined_params.builtin_tools_agentstudio_memory.memory_stores` 中，每项包含已挂载的 `memory_store_id` 和 4～64 字符的 `entity_id`。请求为指定库覆盖默认实体，未列出的库沿用挂载默认值，既无指定值也无默认值时跳过该库。一个库不能重复配置；同一会话的全部库实体必须保持一致。实体先映射到接入方命名空间，再按租户、库、规则和实体读取或写入长期记忆。同一实体可跨会话读取长期记忆。
 
-首次调用由服务端创建随机 session ID，并绑定租户、智能体、接入方、用户令牌主体和各库实体；续接时逐项校验，连续一小时无请求后失效。图使用独立的 RedisSaver 键，检查点和索引在授权会话到期后自动过期，不改动原控制台检查点。`X-DashScope-SSE: enable` 接收真实模型流；增量模式拼接片段，累计模式取最新文本。知识回答先生成草稿，再流式输出模型对照证据后的校对结果。DeepSeek 和兼容的百炼模型支持按请求设置思考模式；只有 `has_thoughts=true` 才返回模型提供的思考内容。`usage.models` 汇总对话模型实际上报的用量，不包含向量和重排用量。
+首次调用由服务端创建随机 session ID，并绑定租户、智能体、接入方、用户令牌主体和各库实体；续接时逐项校验，连续一小时无请求后失效。图使用独立的 RedisSaver 键，检查点和索引在授权会话到期后自动过期，不改动原控制台检查点。`X-DashScope-SSE: enable` 接收真实模型流；增量模式拼接片段，累计模式取最新文本。检索、生成和校对通过独立的 progress 事件报告。知识回答通过校验后再发送正文。DeepSeek 和兼容的百炼模型支持按请求设置思考模式；只有 `has_thoughts=true` 才返回模型提供的思考内容。`usage.models` 汇总对话模型实际上报的用量，不包含向量和重排用量。
 
 百炼 Java SDK 可使用自定义地址（以下 ID 和环境变量均为示例）：
 
@@ -219,12 +208,14 @@ flowchart LR
   FETCH --> TEMP[Redis 会话附件：加密与过期]
   PARAM --> FILTER[发布版本按标签过滤]
   FILTER --> RETRIEVE[向量 / BM25 召回与重排序]
-  TEMP --> NLG[NLG 图节点]
-  RETRIEVE --> NLG
-  NLG --> PLAN[模型原生工具规划]
-  PLAN --> TOOL[已挂载 HTTP JSON / MCP 工具]
-  TOOL --> NLG
-  NLG --> RESPONSE[真实模型同步或 SSE 回答]
+  TEMP --> BUILD[Build 上下文组装]
+  RETRIEVE --> OBS[Observe 依据检查]
+  OBS -->|无动作| BUILD
+  OBS -->|需要动作| PLAN[Tool 规划并核验参数]
+  PLAN --> TOOL[逐项确认后执行 HTTP JSON / MCP]
+  TOOL --> BUILD
+  BUILD --> NLG[NLG 与按需校对]
+  NLG --> RESPONSE[Commit 交付正文]
 ```
 
 `file_list` 接受最多 5 个文件 URL，单文件上限 32MB；使用 Tika 解析文本，解析后会话总文本上限 50 万字。超过上下文预算的长文件先按问题检索摘录，摘要问题均匀抽样；结果明确标记为部分摘录，因此不能保证长文件全文总结完整。`image_list` 接受 URL 或 PNG/JPEG/WebP/GIF Data URL，单张最多 8MB、会话最多 10 张且编码总量最多 12MB；图像以 OpenAI 兼容多模态内容块发送给所选模型。扫描文档无文本时明确报错，音视频文件预解析未接入。
@@ -233,7 +224,7 @@ flowchart LR
 
 知识文档的 `tags_json` 保存标签数组；查询从 `builtin_tools_search_knowledgebases.kb_search_configs` 解析标签后，先限定允许的文档和已发布版本，再执行向量与 BM25 召回。标签同组 OR、跨组 AND。非标签条件会被拒绝，标签筛选不能代替最终用户权限校验。
 
-智能体的 `aic4j_agent_plugin` 保存工具 ID、HTTP JSON 或 MCP Streamable HTTP 地址、说明和输入 JSON Schema；Bearer 凭据加密保存。模型使用原生工具调用选择启用的工具，第三方的 `user_defined_params.<TOOL_ID>` 覆盖同名模型参数；服务端进行 JSON Schema 校验后向固定地址请求，工具结果作为不可信数据传给最终回答模型。每次最多 8 次工具调用。插件默认不能访问本机或私网，管理员可通过 `APP_PLUGINS_TRUSTED_PRIVATE_HOSTS` 明确授权；不随客户端参数修改地址或鉴权。当前不支持旧式 MCP SSE、音视频预解析及非标签知识过滤，也不等同于百炼全部插件市场与发布管理功能。
+智能体的 `aic4j_agent_plugin` 保存工具 ID、HTTP JSON 或 MCP Streamable HTTP 地址、说明和输入 JSON Schema；Bearer 凭据加密保存。模型先规划工具，外部调用必须得到本次确认并限制在计划和授权范围内；第三方的 `user_defined_params.<TOOL_ID>` 可覆盖同名模型参数。服务端进行 JSON Schema 校验后向固定地址请求，工具结果作为不可信数据传给最终回答模型。百炼兼容入口使用本平台扩展 `parameters.aic4j_confirmation`。传空对象查询待办，提供 `checkpointId`、`token`、`approved` 处理当前动作。旧布尔开关不能作为授权。每次最多 8 次工具调用。插件默认不能访问本机或私网，管理员可通过 `APP_PLUGINS_TRUSTED_PRIVATE_HOSTS` 明确授权；不随客户端参数修改地址或鉴权。当前不支持旧式 MCP SSE、音视频预解析及非标签知识过滤，也不等同于百炼全部插件市场与发布管理功能。
 
 ## 租户、管理端认证与历史迁移
 

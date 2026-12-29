@@ -18,7 +18,10 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** 三家服务均可使用各自的 OpenAI 兼容聊天接口。 */
+/**
+ * 为模型服务商提供 OpenAI 兼容的文本对话、流式输出和工具规划请求。
+ * 子类提供服务商编码和必要的请求字段；模型用量与最终思考过程交给当前调用上下文统计。
+ */
 public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
     private static final Logger LOGGER = LoggerFactory.getLogger(OpenAiCompatibleAdapter.class);
     private final String url;
@@ -27,25 +30,93 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
     private final HttpClient client =
             HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
+    /**
+     * 保存服务地址、默认密钥和 JSON 工具，供具体服务商适配器复用。
+     *
+     * @param url 对话接口地址
+     * @param key 可被调用参数覆盖的默认模型密钥
+     * @param json JSON 序列化和解析工具
+     */
     protected OpenAiCompatibleAdapter(String url, String key, ObjectMapper json) {
         this.url = url;
         this.key = key;
         this.json = json;
     }
 
+    /**
+     * 检查适配器是否配置了非空默认密钥。
+     *
+     * @return 默认密钥非空时为 true
+     */
     public boolean configured() {
         return key != null && !key.isBlank();
     }
 
+    /**
+     * 对非流式模型请求设置覆盖响应正文的时间上限。
+     * <p>部分服务商会先返回响应头，再持续发送空白字符等待生成。仅设置请求头超时
+     * 不能约束这种情况。超时或调用线程中断时取消本次请求，防止后台继续占用连接。
+     *
+     * @param request 已设置服务商地址、凭据与超时时间的单次请求
+     * @return 完整的模型响应，状态码仍由调用方检查
+     * @throws InterruptedException 调用线程被取消
+     * @throws java.io.IOException 请求超时或底层传输失败
+     */
+    private HttpResponse<String> readFullResponse(HttpRequest request)
+            throws InterruptedException, java.io.IOException {
+        var pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            long timeout = request.timeout().orElse(Duration.ofSeconds(120)).toMillis();
+            return pending.get(timeout, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            pending.cancel(true);
+            throw new java.net.http.HttpTimeoutException("模型未在时限内返回完整响应");
+        } catch (InterruptedException interrupted) {
+            pending.cancel(true);
+            throw interrupted;
+        } catch (java.util.concurrent.ExecutionException failed) {
+            throw new java.io.IOException("模型响应读取失败", failed.getCause());
+        }
+    }
+
+    /**
+     * 使用默认密钥和 2048 的输出 Token 上限，发送一条用户消息。
+     *
+     * @param model 服务商模型名称
+     * @param system 系统提示词
+     * @param message 用户输入
+     * @return 模型回答文本
+     */
     public String chat(String model, String system, String message) {
         return chatWithKey(model, system, message, null, 2048);
     }
 
+    /**
+     * 使用指定或默认密钥发送一条用户消息，复用多消息对话实现。
+     *
+     * @param model 服务商模型名称
+     * @param system 系统提示词
+     * @param message 用户输入
+     * @param apiKey 可选的本次模型密钥；为空时使用默认密钥
+     * @param maxTokens 最大输出 Token 数
+     * @return 模型回答文本
+     */
     public String chatWithKey(
             String model, String system, String message, String apiKey, int maxTokens) {
         return chatMessagesWithKey(model, system, List.of(Map.of("role", "user", "content", message)), apiKey, maxTokens);
     }
 
+    /**
+     * 构造非流式聊天请求并读取首个回答，记录实际用量、结束原因和可用的思考内容。
+     * 输出因长度限制结束时附加不完整提示；密钥和请求正文不主动写入日志。
+     *
+     * @param model 服务商模型名称
+     * @param system 系统提示词
+     * @param messages 按顺序排列的用户和助手消息
+     * @param apiKey 可选的本次模型密钥；为空时使用默认密钥
+     * @param maxTokens 最大输出 Token 数
+     * @return 非空模型回答文本
+     */
     public String chatMessagesWithKey(
             String model, String system, List<Map<String, String>> messages, String apiKey, int maxTokens) {
         String activeKey = apiKey == null || apiKey.isBlank() ? key : apiKey;
@@ -68,8 +139,14 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
                             .header("Authorization", "Bearer " + activeKey)
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();
-            HttpResponse<String> response =
-                    client.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = readFullResponse(request);
+            // 仅重试一次未取得有效响应的纯文本推理。工具、流式传输、鉴权和配额错误不重放。
+            int status = response.statusCode();
+            if (status == 500 || status == 502 || status == 503 || status == 504) {
+                LOGGER.warn("{} 非流式文本推理暂时不可用，HTTP {}，将重试一次", code(), status);
+                Thread.sleep(700);
+                response = readFullResponse(request);
+            }
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw new IllegalStateException(
                         code() + " 返回 HTTP " + response.statusCode() + "，请检查模型、密钥、余额和权限");
@@ -103,7 +180,17 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
         }
     }
 
-    /** 逐条读取上游 SSE；网络错误不会将半截文本伪装为完整回复。 */
+    /**
+     * 逐条读取上游 SSE，将回答增量交给当前调用上下文，并累计返回完整文本。
+     * 未收到结束标记或没有回答内容时报告失败，避免把中断的半截文本当作完整回答。
+     *
+     * @param model 服务商模型名称
+     * @param system 系统提示词
+     * @param messages 按顺序排列的用户和助手消息
+     * @param apiKey 可选的本次模型密钥；为空时使用默认密钥
+     * @param maxTokens 最大输出 Token 数
+     * @return 所有回答增量拼接后的文本
+     */
     public String streamMessagesWithKey(
             String model, String system, List<Map<String, String>> messages, String apiKey, int maxTokens) {
         String activeKey = apiKey == null || apiKey.isBlank() ? key : apiKey;
@@ -154,20 +241,61 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
         }
     }
 
-    /** 非流式工具规划；最终回答仍由独立的真实流式请求生成。 */
+    /**
+     * 使用非流式请求执行一次工具调用步骤；最终回答可由后续独立请求生成。
+     *
+     * @param model 服务商模型名称
+     * @param messages 已组装的对话和工具结果消息
+     * @param tools 提供给模型选择的工具定义
+     * @param apiKey 可选的本次模型密钥
+     * @param maxTokens 最大输出 Token 数
+     * @return 模型返回的消息字段，可能包含 tool_calls
+     */
     public Map<String, Object> toolStepWithKey(String model, List<Map<String, Object>> messages,
             List<Map<String, Object>> tools, String apiKey, int maxTokens) {
+        return toolRequest(model, messages, tools, apiKey, maxTokens, false);
+    }
+
+    /**
+     * 使用非流式请求生成工具计划，并将采样温度设置为 0。
+     *
+     * @param model 服务商模型名称
+     * @param messages 已组装的对话消息
+     * @param tools 提供给模型选择的工具定义
+     * @param apiKey 可选的本次模型密钥
+     * @param maxTokens 最大输出 Token 数
+     * @return 模型返回的消息字段，可能包含 tool_calls
+     */
+    public Map<String, Object> toolPlanWithKey(String model, List<Map<String, Object>> messages,
+            List<Map<String, Object>> tools, String apiKey, int maxTokens) {
+        return toolRequest(model, messages, tools, apiKey, maxTokens, true);
+    }
+
+    /**
+     * 构造非流式工具请求，要求模型自动选择工具，解析首个消息并记录实际用量。
+     *
+     * @param model 服务商模型名称
+     * @param messages 已组装的对话消息
+     * @param tools 允许模型选择的工具定义
+     * @param apiKey 可选的本次模型密钥；为空时使用默认密钥
+     * @param maxTokens 最大输出 Token 数
+     * @param planning true 时将采样温度设置为 0
+     * @return 首个模型消息的字段映射
+     */
+    private Map<String, Object> toolRequest(String model, List<Map<String, Object>> messages,
+            List<Map<String, Object>> tools, String apiKey, int maxTokens, boolean planning) {
         String activeKey = apiKey == null || apiKey.isBlank() ? key : apiKey;
         if (activeKey == null || activeKey.isBlank()) throw new IllegalStateException(code() + " 未配置 API Key");
         try {
             Map<String, Object> payload = new LinkedHashMap<String, Object>();
             payload.put("model", model); payload.put("stream", false); payload.put("max_tokens", maxTokens);
             payload.put("messages", messages); payload.put("tools", tools); payload.put("tool_choice", "auto");
+            if (planning) payload.put("temperature", 0);
             customize(payload);
             HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(120))
                     .header("Content-Type", "application/json").header("Authorization", "Bearer " + activeKey)
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = readFullResponse(request);
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new IllegalStateException(code() + " 工具规划返回 HTTP " + response.statusCode());
             JsonNode body = json.readTree(response.body());
@@ -181,10 +309,21 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
         catch (Exception error) { throw new IllegalStateException("工具规划调用失败，请检查模型和网络"); }
     }
 
-    /** 子类只添加厂商明确支持的请求字段。 */
+    /**
+     * 扩展服务商专用请求字段；默认实现不修改请求。
+     *
+     * @param payload 待发送的请求字段映射
+     */
     protected void customize(Map<String, Object> payload) {}
 
-    /** 图像仅随最终生成和证据校对发送，不参与结构化 NLU。 */
+    /**
+     * 组装系统消息和历史消息，并校验历史角色仅为 user 或 assistant。
+     * 当前阶段允许图片且最后一条消息为用户消息时，将图片附加到该消息。
+     *
+     * @param system 系统提示词
+     * @param messages 对话消息列表
+     * @return 服务商接口需要的消息结构
+     */
     private List<Map<String, Object>> requestMessages(String system, List<Map<String, String>> messages) {
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
         result.add(Map.of("role", "system", "content", system));
@@ -206,7 +345,11 @@ public abstract class OpenAiCompatibleAdapter implements ModelAdapter {
         return result;
     }
 
-    /** 最终回答的思考开关按厂商协议转换，不影响结构化 NLU。 */
+    /**
+     * 将最终回答阶段的可选思考开关转换成服务商对应的请求字段。
+     *
+     * @param payload 待发送的请求字段映射
+     */
     private void customizeThinking(Map<String, Object> payload) {
         Boolean enabled = ModelCallContext.thinkingOverride();
         if (enabled == null) return;

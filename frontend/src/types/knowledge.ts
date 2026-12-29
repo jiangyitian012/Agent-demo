@@ -145,6 +145,24 @@ export interface KnowledgeDocumentChunkPreviewResult {
   textSummary?: string
   estTokensRough?: number
   contentBuffered?: boolean
+  unitCount?: number
+  unitStart?: number
+  unitSamples?: KnowledgeUnitPreview[]
+  reviewCount?: number
+  recommendedStrategy?: string
+  recommendation?: string
+  sourceAvailable?: boolean
+}
+
+/** 上传预览中的完整条目，来源页使用 PDF 物理页码。 */
+export interface KnowledgeUnitPreview {
+  unitNo: number
+  unitKey: string
+  title: string
+  content: string
+  sourcePages: number[]
+  needsReview: boolean
+  chunkCount: number
 }
 
 export interface KnowledgeDocumentResourcePreviewPayload {

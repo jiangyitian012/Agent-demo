@@ -1,4 +1,5 @@
 <script>
+import { sessionNamespace } from './components/graph/flow'
 import ResourcePanel from './components/ResourcePanel.vue'
 import GraphConsole from './components/GraphConsole.vue'
 import ModelConfigPanel from './components/ModelConfigPanel.vue'
@@ -57,7 +58,7 @@ export default {
     window.addEventListener('aic4j:unauthorized', this.unauthorizedHandler)
     window.addEventListener('storage', this.storageHandler)
     this.syncLocation()
-    try { await this.acceptIdentity(await request('/auth/session')) } catch (error) { this.identity = null; sessionStorage.removeItem('aic4j:csrf'); sessionStorage.removeItem('aic4j:role') }
+    try { await this.acceptIdentity(await request('/auth/session')) } catch (error) { this.sessionExpired() }
     finally { this.loading = false }
   },
   beforeUnmount() {
@@ -68,8 +69,10 @@ export default {
   methods: {
     syncLocation() {
       const hash = window.location.hash
-      if (hash.startsWith('#/docs')) this.page = 'docs'
-      else if (hash.startsWith('#/development/memory')) this.page = 'memory-libraries'
+      // 登录前由 acceptIdentity 统一校验，登录后的哈希导航也必须符合菜单授权。
+      const target = hash.startsWith('#/docs') ? 'docs' : hash.startsWith('#/development/memory') ? 'memory-libraries' : ''
+      const page = this.pages.find(function (item) { return item.id === target })
+      if (page && (!this.identity || this.canOpen(page))) this.page = target
     },
     canOpen(item) {
       if (!this.identity || !item) return false
@@ -78,6 +81,8 @@ export default {
     },
     canWrite(group) { return this.identity.permissions.includes('tenant.' + group + '.write') },
     async acceptIdentity(value) {
+      // 刷新时按登录人和工作区匹配断点与待确认操作，切换身份时不复用上个账号的会话。
+      sessionStorage.setItem('aic4j:graph-owner', sessionNamespace(value))
       this.identity = value; this.workspaceId = value.workspaceTenantId; sessionStorage.setItem('aic4j:csrf', value.csrfToken); sessionStorage.setItem('aic4j:role', value.role); sessionStorage.setItem('aic4j:permissions', JSON.stringify(value.permissions || []))
       const selected = this.pages.find(function (item) { return item.id === this.page }, this)
       if (!this.canOpen(selected)) this.page = this.visiblePages.length ? this.visiblePages[0].id : (this.docsAllowed ? 'docs' : 'none')
@@ -85,7 +90,7 @@ export default {
     async loggedIn(value) {
       await this.acceptIdentity(value); localStorage.setItem('aic4j:identity-change', String(Date.now()))
     },
-    sessionExpired() { this.identity = null; this.changePassword = false; sessionStorage.removeItem('aic4j:csrf'); sessionStorage.removeItem('aic4j:role'); sessionStorage.removeItem('aic4j:permissions') },
+    sessionExpired() { this.identity = null; sessionStorage.removeItem('aic4j:graph-owner'); this.changePassword = false; sessionStorage.removeItem('aic4j:csrf'); sessionStorage.removeItem('aic4j:role'); sessionStorage.removeItem('aic4j:permissions') },
     storageChanged(event) { if (event.key === 'aic4j:identity-change') window.location.reload() },
     async switchWorkspace() {
       try {
@@ -122,7 +127,7 @@ export default {
             <span>{{ identity.workspaceName }}</span><span>{{ identity.username }}</span><button class="docs-link" @click="changePassword = true">改密</button><button class="docs-link" @click="logout">退出</button></div>
         </header>
         <main class="main"><div v-if="error" class="error">{{ error }}</div>
-          <GraphConsole v-if="page === 'graph'" /><ModelConfigPanel v-else-if="page === 'models'" />
+          <GraphConsole v-if="page === 'graph'" :identity="identity" :key="identity.workspaceTenantId + ':' + identity.userId" /><ModelConfigPanel v-else-if="page === 'models'" />
           <SkillPanel v-else-if="page === 'skills'" :identity="identity" />
           <KnowledgeBaseView v-else-if="page === 'knowledge'" /><MemoryLibraryView v-else-if="page === 'memory-libraries'" />
           <DocsPanel v-else-if="page === 'docs'" :identity="identity" /><TenantPanel v-else-if="page === 'tenants'" :identity="identity" />

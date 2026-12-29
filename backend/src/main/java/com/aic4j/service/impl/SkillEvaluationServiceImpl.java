@@ -25,11 +25,27 @@ public class SkillEvaluationServiceImpl implements SkillEvaluationService {
     private final SkillEvaluationMapper evaluations;
     private final GraphService graph;
     private final ObjectMapper json;
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     * @param skills 技能库基础信息表，按租户保存可复用技能对应的数据访问接口。
+     * @param cases 技能测试用例表，供调试和回归评估使用对应的数据访问接口。
+     * @param bindings 智能体技能挂载表，控制技能版本、触发方式和优先级对应的数据访问接口。
+     * @param evaluations 技能测试评估记录表，保存用例、版本、结果和耗时对应的数据访问接口。
+     * @param graph LangGraph4j 图对象。
+     * @param json 处理 JSON 序列化和解析的工具。
+     */
     public SkillEvaluationServiceImpl(SkillMapper skills, SkillTestCaseMapper cases, AgentSkillMapper bindings,
             SkillEvaluationMapper evaluations, GraphService graph, ObjectMapper json) {
         this.skills = skills; this.cases = cases; this.bindings = bindings; this.evaluations = evaluations; this.graph = graph; this.json = json;
     }
 
+    /**
+     * 执行当前操作并返回处理结果。
+     * @param skillId 技能标识。
+     * @param caseId 调试用例标识。
+     * @param body 当前请求 JSON 数据。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     public Map<String, Object> run(long skillId, long caseId, JsonNode body) {
         Skill skill = skills.selectById(skillId); SkillTestCase test = cases.selectById(caseId);
         if (skill == null || test == null || !test.skillId.equals(skillId)) throw new IllegalArgumentException("技能或测试用例不存在");
@@ -48,8 +64,10 @@ public class SkillEvaluationServiceImpl implements SkillEvaluationService {
         evaluation.caseId = caseId; evaluation.agentId = agentId; evaluation.status = "RUNNING"; evaluation.createdAt = LocalDateTime.now();
         evaluations.insert(evaluation); long started = System.nanoTime();
         try (ModelCallContext context = ModelCallContext.open(null, null, null, false)) {
-            Map<String, Object> result = graph.chatWithSkill(agentId, userId, UUID.randomUUID().toString(), test.inputText,
-                    Map.of(), skill.code, values, body.path("confirmTools").asBoolean(false));
+            // 评测输入不属于正式对话。工具和脚本只走模拟路径，也不能产生长期记忆。
+            Map<String, Object> result = graph.run(new com.aic4j.service.GraphTurn(agentId, userId,
+                    UUID.randomUUID().toString(), test.inputText, Map.of(), userId, Map.of(), Map.of(), null,
+                    false, 0L, skill.code, null, values, null, null, true));
             String answer = String.valueOf(result.get("response"));
             evaluation.status = test.expectedText.isBlank() ? "MANUAL" : answer.contains(test.expectedText) ? "PASS" : "FAIL";
             recordUsage(evaluation, context.usage());
@@ -62,6 +80,11 @@ public class SkillEvaluationServiceImpl implements SkillEvaluationService {
         }
     }
 
+    /**
+     * 查询当前组件管理的数据列表。
+     * @param skillId 技能标识。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     public Map<String, Object> list(long skillId) {
         if (skills.selectById(skillId) == null) throw new IllegalArgumentException("技能不存在");
         List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>(); int passed = 0, judged = 0;
@@ -75,6 +98,11 @@ public class SkillEvaluationServiceImpl implements SkillEvaluationService {
         return Map.of("items", rows, "passed", passed, "judged", judged, "scope", "最近 200 次");
     }
 
+    /**
+     * 执行用量处理并返回相应结果。
+     * @param evaluation 本次处理使用的evaluation对象。
+     * @param usage 模型用量统计。
+     */
     private void recordUsage(SkillEvaluation evaluation, Map<String, Object> usage) {
         Object raw = usage.get("models"); if (!(raw instanceof List<?>) || ((List<?>) raw).isEmpty()) return;
         long input = 0, output = 0;

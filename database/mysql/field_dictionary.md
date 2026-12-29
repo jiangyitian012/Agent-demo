@@ -634,3 +634,27 @@
 | `updated_at` | 最后更新时间 |
 | `tenant_id` | 所属租户 ID；1=aiLanggraph 历史租户；默认 1 |
 
+
+## aic4j_graph_policy
+
+| 字段 | 中文含义 |
+|---|---|
+| id | 关联的智能体 ID，沿用智能体主键 |
+| tenant_id | 所属租户 ID，由当前授权上下文提供 |
+| review_mode | 回答校对策略，EVIDENCE=有知识证据时校对（默认），ALWAYS=始终校对，OFF=不额外调用模型校对 |
+
+## aic4j_tool_operation
+
+| 字段 | 中文含义 |
+|---|---|
+| operation_id | 动作摘要，绑定主体、轮次、工具配置与最终参数。同一轮重复动作沿用相同 ID |
+| tenant_id | 服务端认证的租户 ID，由租户拦截器写入，禁止使用调用方传入值 |
+| agent_id | 本次对话使用的智能体 ID |
+| scope_hash | 租户、调用方、实体、智能体、会话与轮次的 SHA-256 摘要，不保存原始用户标识 |
+| tool_id | 工具挂载编码，skill_run_script 表示经授权的技能脚本 |
+| token_hash | 一次性确认凭据的 SHA-256 摘要，防止确认其他动作或复用旧授权 |
+| status | WAITING=等待确认，RUNNING=已领取执行权，SUCCESS=成功，UNKNOWN=结果未知须核对，CANCELLED=已取消，EXPIRED=授权已过期 |
+| result_cipher | 成功后可重用的加密工具结果，NULL 表示无已确认结果 |
+| expires_at | 确认凭据失效的 UTC 时间，过期后不再领取执行权 |
+| created_at | 创建待确认动作的 UTC 时间 |
+| updated_at | 最后一次状态变更的 UTC 时间 |

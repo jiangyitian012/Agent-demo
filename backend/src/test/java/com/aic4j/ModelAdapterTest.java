@@ -26,12 +26,22 @@ class ModelAdapterTest {
     private JsonNode received;
     private final ObjectMapper json = new ObjectMapper();
 
+    /**
+     * 执行Server处理并返回相应结果。
+     * @throws IOException 文件或流读写失败时抛出。
+     */
     @BeforeEach
     void startServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext(
                 "/chat",
-                new HttpHandler() {
+                new HttpHandler()
+                {
+                    /**
+                     * 执行当前对象操作处理并返回相应结果。
+                     * @param exchange 本次处理使用的exchange对象。
+                     * @throws IOException 文件或流读写失败时抛出。
+                     */
                     public void handle(HttpExchange exchange) throws IOException {
                         authorization = exchange.getRequestHeaders().getFirst("Authorization");
                         received = json.readTree(exchange.getRequestBody());
@@ -47,11 +57,17 @@ class ModelAdapterTest {
         url = "http://127.0.0.1:" + server.getAddress().getPort() + "/chat";
     }
 
+    /**
+     * 删除或清理Server。
+     */
     @AfterEach
     void stopServer() {
         if (server != null) server.stop(0);
     }
 
+    /**
+     * 验证对话适配器发送 Bearer 凭据及聊天消息。
+     */
     @Test
     void adaptersSendBearerAndChatMessages() {
         ModelAdapter[] adapters = {
@@ -71,6 +87,9 @@ class ModelAdapterTest {
         }
     }
 
+    /**
+     * 验证模型适配器保留多轮消息中的原始角色顺序。
+     */
     @Test
     void adapterPreservesNativeHistoryRoles() {
         ModelAdapter adapter = new DeepSeekAdapter(url, "test-key", json);
@@ -84,13 +103,34 @@ class ModelAdapterTest {
         assertEquals("follow up", received.path("messages").path(3).path("content").asText());
     }
 
+    /**
+     * 验证规划调用使用较低随机度，普通工具调用参数保持独立。
+     */
+    @Test
+    void routePlanningUsesLowRandomnessWithoutChangingRegularTools() {
+        ModelAdapter adapter = new DeepSeekAdapter(url, "test-key", json);
+        java.util.List<java.util.Map<String, Object>> messages = java.util.List.of(java.util.Map.of("role", "user", "content", "test"));
+        java.util.List<java.util.Map<String, Object>> tools = java.util.List.of(java.util.Map.of("type", "function"));
+        adapter.toolStepWithKey("test-model", messages, tools, null, 64);
+        assertFalse(received.has("temperature"));
+        adapter.toolPlanWithKey("test-model", messages, tools, null, 64);
+        assertEquals(0, received.path("temperature").asInt(-1));
+    }
+
+    /**
+     * 验证缺少模型密钥时明确返回配置错误。
+     */
     @Test
     void missingKeyFailsExplicitly() {
         ModelAdapter adapter = new DeepSeekAdapter(url, "", json);
         assertFalse(adapter.configured());
         assertThrows(
                 IllegalStateException.class,
-                new org.junit.jupiter.api.function.Executable() {
+                new org.junit.jupiter.api.function.Executable()
+                {
+                    /**
+                     * 执行当前操作并返回处理结果。
+                     */
                     public void execute() {
                         adapter.chat("model", "system", "hello");
                     }

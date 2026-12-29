@@ -14,7 +14,10 @@ import java.util.Set;
 import org.apache.tika.Tika;
 import org.springframework.stereotype.Service;
 
-/** 文件按真实内容解析；图片转换为受限 Data URL 发送给视觉模型。 */
+/**
+ * 解析对话附件：远程文件先安全下载，再根据实际内容识别为文档或图片。
+ * 文档提取文本供上下文检索，图片转换为受大小与类型限制的 Data URL。
+ */
 @Service
 public class AttachmentServiceImpl implements AttachmentService {
     private static final int IMAGE_LIMIT = 8 * 1024 * 1024;
@@ -25,8 +28,20 @@ public class AttachmentServiceImpl implements AttachmentService {
     private final SafeRemoteClient remote;
     private final Tika detector = new Tika();
 
+    /**
+     * 注入带地址校验与大小限制的远程文件下载客户端。
+     *
+     * @param remote 安全远程下载客户端
+     */
     public AttachmentServiceImpl(SafeRemoteClient remote) { this.remote = remote; }
 
+    /**
+     * 解析本轮文件地址与图片来源；远程文件按内容检测类型，图片也可使用 Data URL。
+     *
+     * @param fileUrls 待下载的文件地址列表
+     * @param images 图片地址或 Data URL 列表
+     * @return 通过会话数量与大小检查的文档文本和图片集合
+     */
     public Bundle resolve(List<String> fileUrls, List<String> images) {
         List<String> documents = new ArrayList<String>();
         List<String> pictures = new ArrayList<String>();
@@ -46,7 +61,13 @@ public class AttachmentServiceImpl implements AttachmentService {
         return merge(new Bundle(List.of(), List.of()), new Bundle(documents, pictures));
     }
 
-    /** 同一授权会话保留历史附件；超限时明确拒绝，避免静默丢失。 */
+    /**
+     * 合并同一授权会话的历史附件和当前附件；超过数量或大小上限时拒绝，不静默丢弃。
+     *
+     * @param previous 已保存的历史文档和图片集合
+     * @param current 本轮解析出的文档和图片集合
+     * @return 合并后的不可变附件集合
+     */
     public Bundle merge(Bundle previous, Bundle current) {
         List<String> documents = new ArrayList<String>(previous.documents());
         documents.addAll(current.documents());
@@ -62,7 +83,14 @@ public class AttachmentServiceImpl implements AttachmentService {
         return new Bundle(List.copyOf(documents), List.copyOf(images));
     }
 
-    /** 长文件按问题检索摘录，避免把整个文件盲目塞进模型上下文。 */
+    /**
+     * 文档总长在上下文预算内时直接返回；超长时按 850 字符切分并保留 80 字符重叠。
+     * 总结问题均匀选取最多五段，其他问题按文本相关性选取，并提示结果只是部分摘录。
+     *
+     * @param documents 已解析的附件文档文本
+     * @param query 本轮用户问题
+     * @return 在 4400 字符预算内的文档原文或摘录列表
+     */
     public List<String> context(List<String> documents, String query) {
         int size = 0;
         for (String document : documents) size += document.length();
@@ -106,6 +134,15 @@ public class AttachmentServiceImpl implements AttachmentService {
         return result;
     }
 
+    /**
+     * 根据检测出的 MIME 类型检查文档格式，再用 Tika 提取文本并附加文件名。
+     * 结果为空或超过 50 万字符时拒绝，避免生成不可用或过大的上下文。
+     *
+     * @param bytes 文件原始字节
+     * @param filename 原始文件名，用于展示
+     * @param detected 根据文件内容检测出的 MIME 类型
+     * @return 带文件名称的解析文本
+     */
     private String document(byte[] bytes, String filename, String detected) {
         String type = detected.toLowerCase(Locale.ROOT);
         if (!(type.startsWith("text/") || type.equals("application/pdf") || type.equals("application/json")
@@ -126,6 +163,12 @@ public class AttachmentServiceImpl implements AttachmentService {
         catch (Exception error) { throw new IllegalArgumentException("文件解析失败，请检查格式或文件是否损坏"); }
     }
 
+    /**
+     * 校验并解码图片 Data URL，确认声明类型与实际内容一致，再生成规范化结果。
+     *
+     * @param source Base64 编码的图片 Data URL
+     * @return 校验后的图片 Data URL
+     */
     private String dataImage(String source) {
         int comma = source.indexOf(',');
         if (comma < 0 || comma > 40) throw new IllegalArgumentException("图片 Data URL 格式无效");
@@ -141,12 +184,25 @@ public class AttachmentServiceImpl implements AttachmentService {
         return image(bytes, actual);
     }
 
+    /**
+     * 检查图片大小和支持的 MIME 类型，将字节编码为 Data URL。
+     *
+     * @param bytes 非空且不超过 8 MB 的图片字节
+     * @param type 实际检测出的图片 MIME 类型
+     * @return Base64 编码的图片 Data URL
+     */
     private String image(byte[] bytes, String type) {
         if (bytes.length == 0 || bytes.length > IMAGE_LIMIT || !imageMime(type))
             throw new IllegalArgumentException("图片为空、超过 8MB 或格式不支持");
         return "data:" + type + ";base64," + Base64.getEncoder().encodeToString(bytes);
     }
 
+    /**
+     * 判断 MIME 类型是否为本服务支持的 PNG、JPEG、WebP 或 GIF。
+     *
+     * @param type 待检查的 MIME 类型
+     * @return 类型受支持时为 true
+     */
     private boolean imageMime(String type) {
         return List.of("image/png", "image/jpeg", "image/webp", "image/gif").contains(type);
     }

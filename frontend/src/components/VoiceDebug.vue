@@ -1,13 +1,19 @@
 <script>
 import { secureOptions } from '../api'
+import ToolApproval from './graph/ToolApproval.vue'
+import { entities, needsConfirmation, submitTurn, rememberScope } from './graph/flow'
 /** 浏览器录制单声道 PCM WAV，通过识别、对话、合成完成语音调试。 */
 export default {
+  components: { ToolApproval },
+  emits: ['locked'],
+  computed: { locked() { return Boolean(this.pending) || this.state !== 'idle' } },
+  watch: { locked(value) { this.$emit('locked', value) } },
   props: { agentId: { type: Number, required: true }, userId: { type: String, required: true }, sessionId: { type: String, required: true }, settings: { type: Object, required: true }, entitiesText: { type: String, default: '{}' } },
-  data() { return { state: 'idle', message: '', error: '', notice: '', items: [], stream: null, context: null, source: null, processor: null, chunks: [], samples: 0, timer: null, aborter: null, audioUrl: '', player: null, runId: 0 } },
+  data() { return { state: 'idle', scope: null, pending: null, owner: sessionStorage.getItem('aic4j:graph-owner'), message: '', error: '', notice: '', items: [], stream: null, context: null, source: null, processor: null, chunks: [], samples: 0, timer: null, aborter: null, audioUrl: '', player: null, runId: 0 } },
   beforeUnmount() { this.stopEverything() },
   methods: {
     async start() {
-      if (this.state !== 'idle') return
+      if (this.locked) return
       if (this.settings.voiceMode !== 'CASCADE' || !this.settings.asrConfigId || !this.settings.ttsConfigId) { this.error = '请先保存三段式语音配置'; return }
       if (!this.userId.trim()) { this.error = '请先填写实体 ID / userId'; return }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { this.error = '当前浏览器不支持麦克风，或页面不是安全上下文'; return }
@@ -45,11 +51,33 @@ export default {
         if (run !== this.runId) return
         if (!asr.text || !asr.text.trim()) throw new Error('没有识别到文字，请重新录音')
         this.items.push({ role: '用户', text: asr.text }); this.message = '正在生成回答…'
-        const memoryEntities = JSON.parse(this.entitiesText || '{}')
-        if (!memoryEntities || Array.isArray(memoryEntities) || typeof memoryEntities !== 'object') throw new Error('记忆实体字段须为 JSON 对象')
-        const result = await this.jsonFetch('/api/graph/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: this.aborter.signal,
-          body: JSON.stringify({ agentId: this.agentId, userId: this.userId, sessionId: this.sessionId, message: asr.text, memoryEntities }) })
+        this.scope = { agentId: this.agentId, userId: this.userId, sessionId: this.sessionId, memoryEntities: entities(this.entitiesText) }
+        const result = await submitTurn(this, this.scope, { message: asr.text }, this.aborter.signal)
         if (run !== this.runId) return
+        await this.playAnswer(result, run)
+      } catch (error) { if (run === this.runId) { if (error.name !== 'AbortError') this.error = error.message || '语音调试失败'; this.message = '' } }
+      finally { if (run === this.runId) { this.aborter = null; this.state = 'idle' } }
+    },
+    async resumeTool(result, approved) {
+      this.pending = null
+      if (!approved) {
+        rememberScope(this.scope, result, this.owner)
+        this.message = result.response || '已取消操作。'
+        return
+      }
+      const run = this.runId
+      this.aborter = new AbortController(); this.state = 'processing'
+      try { await this.playAnswer(result, run) }
+      catch (error) { if (run === this.runId) this.error = error.message }
+      finally { if (run === this.runId) { this.aborter = null; this.state = 'idle' } }
+    },
+    // 只朗读已完成的最终回复，等待确认时不播报待办参数或凭据。
+    async playAnswer(result, run) {
+        rememberScope(this.scope, result, this.owner)
+        if (needsConfirmation(result)) {
+          this.pending = result.confirmation; this.message = '请核对工具参数后决定是否继续。'; return
+        }
+        if (!result.response) { this.message = '本轮未返回可播放的文字。'; return }
         if (result.retrieval && result.retrieval.knowledgeReason) this.notice = result.retrieval.knowledgeReason
         if (result.memoryWrite && result.memoryWrite.status === 'FAILED') this.notice += ' 长期记忆任务创建失败。'
         if (result.memoryWrite && result.memoryWrite.status === 'QUEUED') this.notice += ' 长期记忆正在异步抽取。'
@@ -62,8 +90,6 @@ export default {
         this.audioUrl = URL.createObjectURL(audio); this.player = new Audio(this.audioUrl)
         try { await this.player.play(); if (run === this.runId) this.message = '回答已播放，可使用下方播放器重听。' }
         catch (error) { if (run === this.runId) this.message = '回答已生成，请使用下方播放器播放。' }
-      } catch (error) { if (run === this.runId) { if (error.name !== 'AbortError') this.error = error.message || '语音调试失败'; this.message = '' } }
-      finally { if (run === this.runId) { this.aborter = null; this.state = 'idle' } }
     },
     async jsonFetch(url, options) {
       const response = await fetch(url, secureOptions(options)); let result = {}
@@ -113,7 +139,8 @@ export default {
     <div v-if="error" class="error">{{ error }}</div><p v-if="message" class="hint">{{ message }}</p><p v-if="notice" class="hint">{{ notice }}</p>
     <div class="voice-messages"><div v-if="!items.length" class="hint">开始说话后显示识别文字和智能体回答。</div><div v-for="(item, index) in items" :key="index"><strong>{{ item.role }}</strong><p>{{ item.text }}</p></div></div>
     <audio v-if="audioUrl" :src="audioUrl" controls></audio>
-    <div class="voice-actions"><button v-if="state === 'idle'" class="primary" type="button" @click="start">🎙 开始录音</button><button v-else-if="state === 'recording'" class="primary" type="button" @click="finish">结束录音并发送</button><span v-else>正在处理…</span><button class="subtle" type="button" @click="stopEverything">打断</button><button class="subtle" type="button" @click="clear">清空</button></div>
+    <ToolApproval v-if="pending" :action="pending" :scope="scope" @resolved="resumeTool" />
+    <div v-else class="voice-actions"><button v-if="state === 'idle'" class="primary" type="button" @click="start">🎙 开始录音</button><button v-else-if="state === 'recording'" class="primary" type="button" @click="finish">结束录音并发送</button><span v-else>正在处理…</span><button class="subtle" type="button" @click="stopEverything">打断</button><button class="subtle" type="button" @click="clear">清空</button></div>
   </div>
 </template>
 

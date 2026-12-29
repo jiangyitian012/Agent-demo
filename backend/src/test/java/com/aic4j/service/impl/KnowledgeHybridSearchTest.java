@@ -9,6 +9,12 @@ import org.junit.jupiter.api.Test;
 
 /** 验证精确术语、中文查询与两路候选融合。 */
 class KnowledgeHybridSearchTest {
+    /**
+     * 处理分片相关数据，并返回处理结果。
+     * @param id 记录标识。
+     * @param text 待处理文本。
+     * @return 返回本次处理得到的分片对象或结果。
+     */
     private KnowledgeChunk chunk(long id, String text) {
         KnowledgeChunk item = new KnowledgeChunk();
         item.id = id;
@@ -16,6 +22,9 @@ class KnowledgeHybridSearchTest {
         return item;
     }
 
+    /**
+     * 验证文本召回能匹配具体标识，同时排除没有匹配词项的内容。
+     */
     @Test
     void textRecallFindsExactIdentifiersAndRejectsUnrelatedText() {
         List<KnowledgeChunk> chunks = List.of(
@@ -28,6 +37,9 @@ class KnowledgeHybridSearchTest {
         assertTrue(KnowledgeHybridSearch.text("不存在的编号 XR-7003", chunks, 5).isEmpty());
     }
 
+    /**
+     * 验证多路候选同时命中时获得更高融合排名，并保留两路原始分数。
+     */
     @Test
     void fusionRewardsAgreementAndKeepsBothSourceScores() {
         List<Map<String, Object>> vector = List.of(

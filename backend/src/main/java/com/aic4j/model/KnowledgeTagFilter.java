@@ -8,8 +8,16 @@ import java.util.Set;
 
 /** 文档标签按原文比较：同组任一匹配，不同组均需匹配。 */
 public final class KnowledgeTagFilter {
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     */
     private KnowledgeTagFilter() {}
 
+    /**
+     * 处理标签相关数据，并返回处理结果。
+     * @param node 当前请求的 JSON 数据。
+     * @return 返回符合当前查询条件的记录列表。
+     */
     public static List<String> tags(JsonNode node) {
         if (!node.isArray() || node.size() > 30) throw new IllegalArgumentException("标签须为不超过 30 项的数组");
         Set<String> result = new LinkedHashSet<String>();
@@ -25,7 +33,10 @@ public final class KnowledgeTagFilter {
         return new ArrayList<String>(result);
     }
 
-    /** 解析百炼 search_filters；当前只接受文档 tags，未知条件必须拒绝。 */
+    /** 解析百炼 search_filters；当前只接受文档 tags，未知条件必须拒绝。
+     * @param filters 查询过滤条件。
+     * @return 返回符合当前查询条件的记录列表。
+     */
     public static List<List<String>> searchFilters(JsonNode filters) {
         List<List<String>> result = new ArrayList<List<String>>();
         if (filters.isMissingNode() || filters.isNull()) return result;
@@ -48,6 +59,11 @@ public final class KnowledgeTagFilter {
         return result;
     }
 
+    /**
+     * 处理分组相关数据，并返回处理结果。
+     * @param node 当前请求的 JSON 数据。
+     * @return 返回符合当前查询条件的记录列表。
+     */
     public static List<List<String>> groups(JsonNode node) {
         List<List<String>> result = new ArrayList<List<String>>();
         if (node.isMissingNode() || node.isNull()) return result;
@@ -60,6 +76,12 @@ public final class KnowledgeTagFilter {
         return result;
     }
 
+    /**
+     * 处理匹配结果相关数据，并返回处理结果。
+     * @param documentTags 文档标签数据列表。
+     * @param groups 分组列表。
+     * @return 返回校验结果；true 表示条件满足，false 表示条件不满足。
+     */
     public static boolean matches(List<String> documentTags, List<List<String>> groups) {
         for (List<String> group : groups) {
             boolean matched = false;

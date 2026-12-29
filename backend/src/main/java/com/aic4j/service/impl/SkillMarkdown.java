@@ -7,8 +7,16 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /** 校验 Agent Skills 规范的元数据；禁止自定义 YAML 类型和别名展开。 */
 public final class SkillMarkdown {
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     */
     private SkillMarkdown() {}
 
+    /**
+     * 处理元数据相关数据，并返回处理结果。
+     * @param markdown markdown文本值。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     public static Map<?, ?> metadata(String markdown) {
         if (markdown == null || markdown.length() > 60000) throw new IllegalArgumentException("技能正文长度不能超过 60000 字符");
         String normalized = markdown.replace("\r\n", "\n");

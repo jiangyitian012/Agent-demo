@@ -24,8 +24,18 @@ public class SkillSandboxServiceImpl implements SkillSandboxService {
     @Value("${app.skills.sandbox.docker-host:}") private String host;
     @Value("${app.skills.sandbox.image:}") private String image;
     private final ObjectMapper json;
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     * @param json 处理 JSON 序列化和解析的工具。
+     */
     public SkillSandboxServiceImpl(ObjectMapper json) { this.json = json; }
 
+    /**
+     * 执行Python处理并返回相应结果。
+     * @param script 脚本文本值。
+     * @param input 当前请求输入。
+     * @return 返回处理后的Python文本或标识。
+     */
     public String executePython(String script, String input) {
         if (!enabled || host == null || host.isBlank() || image == null || !image.matches("sha256:[0-9a-f]{64}"))
             throw new IllegalStateException("技能脚本沙箱未配置：需要独立引擎、runsc 运行时和已审核的镜像摘要");
@@ -47,7 +57,11 @@ public class SkillSandboxServiceImpl implements SkillSandboxService {
             builder.environment().put("DOCKER_HOST", host); builder.environment().remove("DOCKER_CONTEXT");
             process = builder.start();
             final Process running = process; final byte[] bytes = json.writeValueAsBytes(Map.of("script", script, "input", input));
-            Thread writer = new Thread(new Runnable() {
+            Thread writer = new Thread(new Runnable()
+            {
+                /**
+                 * 执行当前操作并返回处理结果。
+                 */
                 public void run() { try (OutputStream stream = running.getOutputStream()) { stream.write(bytes); } catch (Exception ignored) {} }
             }, "aic4j-sandbox-input");
             BoundedOutput output = new BoundedOutput(process.getInputStream());
@@ -69,7 +83,9 @@ public class SkillSandboxServiceImpl implements SkillSandboxService {
         }
     }
 
-    /** 拒绝带匿名卷声明的镜像，防止技能运行时创建额外持久卷。 */
+    /** 拒绝带匿名卷声明的镜像，防止技能运行时创建额外持久卷。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
     private void verifyImage() throws Exception {
         ProcessBuilder builder = new ProcessBuilder("docker", "image", "inspect", "--format", "{{json .Config.Volumes}}", image)
                 .redirectErrorStream(true);
@@ -82,7 +98,9 @@ public class SkillSandboxServiceImpl implements SkillSandboxService {
             throw new IllegalStateException("技能沙箱镜像不可用或声明了持久卷");
     }
 
-    /** 超时只清理由本次运行随机创建的容器，绝不操作其他容器或镜像。 */
+    /** 超时只清理由本次运行随机创建的容器，绝不操作其他容器或镜像。
+     * @param name 对象名称。
+     */
     private void cleanup(String name) {
         if (!name.matches("aic4j-sandbox-[0-9a-f]{32}")) return;
         try {
@@ -94,10 +112,20 @@ public class SkillSandboxServiceImpl implements SkillSandboxService {
         catch (Exception ignored) { /* 沙箱引擎故障时交给独立引擎的过期清理策略处理。 */ }
     }
 
+    /**
+     * 后端数据或处理对象，负责承载限长输出相关信息。
+     */
     private static class BoundedOutput implements Runnable {
         private final InputStream stream; private final ByteArrayOutputStream output = new ByteArrayOutputStream();
         private volatile boolean truncated;
+        /**
+         * 创建该组件实例并接收运行所需的依赖对象。
+         * @param stream 本次处理使用的流对象。
+         */
         BoundedOutput(InputStream stream) { this.stream = stream; }
+        /**
+         * 执行当前操作并返回处理结果。
+         */
         public void run() {
             try (InputStream source = stream) {
                 byte[] block = new byte[4096]; int count;
@@ -108,6 +136,10 @@ public class SkillSandboxServiceImpl implements SkillSandboxService {
                 }
             } catch (Exception ignored) { truncated = true; }
         }
+        /**
+         * 处理文本相关数据，并返回处理结果。
+         * @return 返回处理后的文本文本或标识。
+         */
         String text() { return output.toString(StandardCharsets.UTF_8); }
     }
 }

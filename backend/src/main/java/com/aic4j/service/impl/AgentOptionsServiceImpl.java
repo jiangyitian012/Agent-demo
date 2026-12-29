@@ -16,18 +16,28 @@ import org.springframework.transaction.annotation.Transactional;
 /** 保存短期历史窗口与三段式语音模型绑定。 */
 @Service
 public class AgentOptionsServiceImpl implements AgentOptionsService {
+    private final com.aic4j.mapper.GraphPolicyMapper policies;
     private final AgentMapper agents;
     private final AgentOptionsMapper options;
     private final AgentContextOptionsMapper contextOptions;
     private final ToolModelService tools;
     private final CatalogService catalog;
 
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
+     * @param options 智能体运行选项表，保存对话轮数和语音能力配置对应的数据访问接口。
+     * @param contextOptions 智能体上下文选项表，保存较早对话摘录开关对应的数据访问接口。
+     * @param tools 语音和文档识别等工具模型服务。
+     * @param catalog 资源目录管理服务。
+     */
     public AgentOptionsServiceImpl(
             AgentMapper agents,
             AgentOptionsMapper options,
             AgentContextOptionsMapper contextOptions,
             ToolModelService tools,
-            CatalogService catalog) {
+            CatalogService catalog, com.aic4j.mapper.GraphPolicyMapper policies) {
+        this.policies = policies;
         this.agents = agents;
         this.options = options;
         this.contextOptions = contextOptions;
@@ -35,6 +45,11 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
         this.catalog = catalog;
     }
 
+    /**
+     * 读取智能体选项服务Impl所需的数据并返回结果。
+     * @param id 记录标识。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     public Map<String, Object> get(long id) {
         if (agents.selectById(id) == null) throw new IllegalArgumentException("智能体不存在");
         AgentOptions item = options.selectById(id);
@@ -42,6 +57,8 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put(
                 "historyTurns", item == null || item.historyTurns == null ? 6 : item.historyTurns);
+        com.aic4j.entity.GraphPolicy policy = policies.selectById(id);
+        result.put("reviewMode", policy == null ? "EVIDENCE" : policy.reviewMode);
         result.put("voiceMode", item == null ? "TEXT" : item.voiceMode);
         result.put("asrConfigId", item == null ? null : item.asrConfigId);
         result.put("ttsConfigId", item == null ? null : item.ttsConfigId);
@@ -50,6 +67,12 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
         return result;
     }
 
+    /**
+     * 创建或保存智能体选项服务Impl操作，并返回操作结果。
+     * @param id 记录标识。
+     * @param body 当前请求 JSON 数据。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     @Transactional
     public Map<String, Object> save(long id, JsonNode body) {
         if (agents.selectById(id) == null) throw new IllegalArgumentException("智能体不存在");
@@ -80,6 +103,17 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
         item.voiceId = voice;
         if (create) options.insert(item);
         else options.updateById(item);
+        // 旧客户端不会提交校对策略，此时保留当前配置。
+        if (body.has("reviewMode")) {
+            String review = body.path("reviewMode").asText("");
+            if (!List.of("EVIDENCE", "ALWAYS", "OFF").contains(review))
+                throw new IllegalArgumentException("回答校对策略无效");
+            com.aic4j.entity.GraphPolicy policy = new com.aic4j.entity.GraphPolicy();
+            policy.id = id;
+            policy.reviewMode = review;
+            if (policies.selectById(id) == null) policies.insert(policy);
+            else policies.updateById(policy);
+        }
         if (body.has("historyArchiveEnabled")) {
             if (!body.path("historyArchiveEnabled").isBoolean())
                 throw new IllegalArgumentException("对话摘录开关无效");
@@ -92,7 +126,11 @@ public class AgentOptionsServiceImpl implements AgentOptionsService {
         return get(id);
     }
 
-    /** 模型、知识和语音选项在同一个事务内保存，失败时一起回滚。 */
+    /** 模型、知识和语音选项在同一个事务内保存，失败时一起回滚。
+     * @param id 记录标识。
+     * @param body 当前请求 JSON 数据。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     @Transactional
     public Map<String, Object> saveWorkspace(long id, JsonNode body) {
         catalog.save("agents", id, body.path("agent"));

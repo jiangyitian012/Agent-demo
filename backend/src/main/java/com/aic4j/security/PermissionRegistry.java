@@ -6,20 +6,43 @@ import java.util.Set;
 
 /** 服务端注册权限编码与接口归属；未知接口默认拒绝。 */
 public final class PermissionRegistry {
+    /**
+     * 不可变数据记录，承载Item相关字段。
+     */
     public record Item(String code, String label, String plane, String kind, String group) {}
     private static final List<Item> ITEMS = create();
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     */
     private PermissionRegistry() {}
 
+    /**
+     * 查询当前组件管理的数据列表。
+     * @return 返回符合当前查询条件的记录列表。
+     */
     public static List<Item> items() { return ITEMS; }
+    /**
+     * 查询并返回权限Registry操作。
+     * @param code 业务编码。
+     * @return 返回本次处理得到的权限Registry操作对象或结果。
+     */
     public static Item find(String code) {
         for (Item item : ITEMS) if (item.code().equals(code)) return item;
         return null;
     }
+    /**
+     * 判断租户管理是否满足当前处理条件。
+     * @return 返回查询得到的租户管理列表。
+     */
     public static Set<String> requiredTenantAdministration() {
         return Set.of("menu.tenant.members", "menu.tenant.roles", "tenant.members.read", "tenant.members.write",
                 "tenant.roles.read", "tenant.roles.write");
     }
 
+    /**
+     * 创建或保存权限Registry操作，并返回操作结果。
+     * @return 返回查询得到的权限Registry操作列表。
+     */
     private static List<Item> create() {
         List<Item> list = new ArrayList<Item>();
         add(list, "PLATFORM", "租户管理", "tenants", "租户管理", "租户查看", "tenants.read", "租户维护", "tenants.write", "租户管理员", "tenants.admin", "租户权限上限", "tenants.grant");
@@ -42,6 +65,15 @@ public final class PermissionRegistry {
         return List.copyOf(list);
     }
 
+    /**
+     * 创建或保存权限Registry操作，并返回操作结果。
+     * @param list 列表数据列表。
+     * @param plane plane文本值。
+     * @param group 分组文本值。
+     * @param menu 菜单文本值。
+     * @param menuLabel 菜单Label文本值。
+     * @param pairs pairs文本值。
+     */
     private static void add(List<Item> list, String plane, String group, String menu, String menuLabel, String... pairs) {
         String prefix = plane.toLowerCase();
         list.add(new Item("menu." + prefix + "." + menu, menuLabel, plane, "MENU", group));

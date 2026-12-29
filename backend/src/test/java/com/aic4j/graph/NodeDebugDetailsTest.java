@@ -19,6 +19,10 @@ import org.junit.jupiter.api.Test;
 
 /** 调试记录来自真实节点调用，且不重复调用模型。 */
 class NodeDebugDetailsTest {
+    /**
+     * 验证追问改写词进入知识检索，独立的记忆查询词进入记忆召回，并记录实际降级模式。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void rewrittenFollowupIsUsedForKnowledgeAndMemory() throws Exception {
         ModelService model = mock(ModelService.class);
@@ -32,23 +36,28 @@ class NodeDebugDetailsTest {
         input.put("history", history); input.put("historyTurns", 1); input.put("knowledgeId", 12L);
         input.put("agentId", 7L); input.put("userKey", "甲"); input.put("hasMemoryMounts", true);
         input.putAll(nlu.apply(new AgentState(input)));
+        input.put("dpl", Map.of("useKnowledge", true, "useMemory", true,
+                "query", "Agent 的组成分别有什么作用？", "memoryQuery", "Agent 的组成分别有什么作用？\n它们分别有什么作用？"));
         KnowledgeManagementService knowledge = mock(KnowledgeManagementService.class);
         MemoryManagementService memory = mock(MemoryManagementService.class);
         when(knowledge.recall(any())).thenReturn(Map.of("hits", List.of(Map.of("chunkId", 1)), "degradeReason", "", "resultStatus", "HIT", "recallMode", "MILVUS"));
-        when(memory.recallForDebug(anyLong(), anyString(), anyMap(), anyString())).thenReturn(
+        when(memory.recallForDebug(anyLong(), anyString(), anyMap(), anyString(), anyBoolean())).thenReturn(
                 Map.of("memories", List.of("相关记忆"), "libraries", List.of(Map.of("ranking",
                         Map.of("mode", "LEXICAL", "reason", "向量模型不可用，使用文本排序")))));
         Map<String, Object> output = new ContextNode(knowledge, memory, new ObjectMapper()).apply(new AgentState(input));
         ArgumentCaptor<JsonNode> capture = ArgumentCaptor.forClass(JsonNode.class);
         verify(knowledge).recall(capture.capture());
         assertEquals("Agent 的组成分别有什么作用？", capture.getValue().path("queryText").asText());
-        verify(memory).recallForDebug(eq(7L), eq("甲"), anyMap(), eq("Agent 的组成分别有什么作用？\n它们分别有什么作用？"));
+        verify(memory).recallForDebug(eq(7L), eq("甲"), anyMap(), eq("Agent 的组成分别有什么作用？\n它们分别有什么作用？"), eq(false));
         assertEquals(List.of("相关记忆"), output.get("memories"));
         Map<?, ?> retrieval = (Map<?, ?>) output.get("retrieval");
         assertEquals("LEXICAL", retrieval.get("memoryMode"));
         assertTrue(String.valueOf(retrieval.get("memoryReason")).contains("不可用"));
     }
 
+    /**
+     * 验证改写查询未命中时，知识检索最多再使用用户原话重试一次。
+     */
     @Test
     void noHitForRewrittenQueryRetriesTheOriginalOnce() {
         KnowledgeManagementService knowledge = mock(KnowledgeManagementService.class);
@@ -66,18 +75,44 @@ class NodeDebugDetailsTest {
         verify(knowledge, times(2)).recall(any());
     }
 
+    /** 改写的记忆查询没有命中时，以原话在相同用户及历史范围内补查。 */
     @Test
-    void zeroHistoryAndLongInputProduceBoundedSearchQuery() throws Exception {
+    void missingRewrittenMemoryUsesOriginalWithoutChangingIdentity() {
+        KnowledgeManagementService knowledge = mock(KnowledgeManagementService.class);
+        MemoryManagementService memory = mock(MemoryManagementService.class);
+        when(memory.recallForDebug(eq(7L), eq("甲"), anyMap(), anyString(), eq(false)))
+                .thenReturn(Map.of("memories", List.of(), "libraries", List.of()),
+                        Map.of("memories", List.of("原话记忆"), "libraries", List.of()));
+        Map<String, Object> state = new java.util.LinkedHashMap<String, Object>();
+        state.put("agentId", 7L); state.put("userKey", "甲"); state.put("hasMemoryMounts", true);
+        state.put("message", "original question");
+        state.put("dpl", Map.of("useMemory", true, "memoryQuery", "改写查询"));
+        Map<String, Object> result = new ContextNode(knowledge, memory, new ObjectMapper()).apply(new AgentState(state));
+        assertEquals(List.of("原话记忆"), result.get("memories"));
+        verify(memory).recallForDebug(eq(7L), eq("甲"), anyMap(), eq("改写查询"), eq(false));
+        verify(memory).recallForDebug(eq(7L), eq("甲"), anyMap(), eq("original question"), eq(false));
+        assertEquals(2, ((List<?>) ((Map<?, ?>) result.get("retrieval")).get("memoryAttempts")).size());
+    }
+
+    /**
+     * 验证演示模式不会把每条普通输入都强制改写成检索问题。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
+    @Test
+    void demoModeDoesNotTurnEveryInputIntoASearchQuery() throws Exception {
         NluNode node = new NluNode(mock(ModelService.class), new ObjectMapper());
         String input = "前".repeat(2300) + "结尾问题";
         Map<String, Object> state = Map.of("message", input, "provider", "DEMO", "historyTurns", 0,
                 "history", List.of(Map.of("role", "user", "content", "不应使用的历史")));
         Map<?, ?> nlu = (Map<?, ?>) node.apply(new AgentState(state)).get("nlu");
         String query = (String) nlu.get("searchQuery");
-        assertTrue(query.length() <= 2000); assertTrue(query.endsWith("结尾问题"));
-        assertFalse(query.contains("不应使用的历史"));
+        assertEquals("", query);
     }
 
+    /**
+     * 验证 NLU 调试明细保存实际使用的提示词与模型原始响应。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void nluRetainsTheActualPromptAndRawResponse() throws Exception {
         ModelService model = mock(ModelService.class);
@@ -104,6 +139,10 @@ class NodeDebugDetailsTest {
         verify(model, times(1)).chat(eq("DEEPSEEK"), eq("test-model"), anyString(), eq("测试？"));
     }
 
+    /**
+     * 验证 NLG 调试信息展示的消息与实际发送给模型的消息一致。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void nlgExposesTheSameMessagesSentToModel() throws Exception {
         ModelService model = mock(ModelService.class);
@@ -130,6 +169,33 @@ class NodeDebugDetailsTest {
                 eq((String) detail.get("systemPrompt")), eq(actualMessages));
     }
 
+    /** 完整条目超过预算时保留命中片段并明确提示，不能悄悄声称已读全文。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
+    @Test
+    void longUnitFallsBackToMatchedExcerptAndReportsPartialContext() throws Exception {
+        ModelService model = mock(ModelService.class);
+        when(model.chat(eq("DEMO"), anyString(), anyString(), anyString())).thenReturn("参考片段回答");
+        NlgNode node = new NlgNode(model, new ObjectMapper(), mock(AgentPluginService.class), new com.aic4j.service.impl.AttachmentServiceImpl(null));
+        Map<String, Object> hit = new java.util.LinkedHashMap<String, Object>();
+        hit.put("unitId", 301L); hit.put("unitStatus", "EXPANDED");
+        hit.put("quoteText", "完整条目".repeat(2000)); hit.put("matchedQuoteText", "命中的关键步骤");
+        Map<String, Object> input = new java.util.LinkedHashMap<String, Object>();
+        input.put("provider", "DEMO"); input.put("model", "demo"); input.put("message", "如何操作？");
+        input.put("evidence", List.of(hit));
+        Map<String, Object> output = node.apply(new AgentState(input));
+        List<?> evidence = (List<?>) output.get("evidence");
+        assertEquals(1, evidence.size());
+        Map<?, ?> selected = (Map<?, ?>) evidence.get(0);
+        assertEquals("PARTIAL_TO_MODEL", selected.get("unitStatus"));
+        assertEquals("命中的关键步骤", selected.get("quoteText"));
+        assertTrue(String.valueOf(((Map<?, ?>) output.get("retrieval")).get("knowledgeBudgetNote")).contains("超出"));
+    }
+
+    /**
+     * 验证 NLG 在预算限制下保留原生消息角色和当前问题。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test
     void nlgKeepsNativeRolesAndCurrentQuestionWithinBudget() throws Exception {
         ModelService model = mock(ModelService.class);
@@ -153,28 +219,30 @@ class NodeDebugDetailsTest {
                 <= ((Number) detail.get("maxEstimatedInputTokens")).intValue());
     }
 
+    /**
+     * 验证 DPL 按语义计划选择资源，不根据用户原话的关键词强行路由。
+     */
     @Test
-    void dplUsesPersonalAndDocumentIntentWithoutDroppingMixedQuestions() {
-        DplNode dpl = new DplNode();
+    void dplUsesTheSemanticPlanInsteadOfMatchingUserWording() {
+        SemanticRoutePlanner planner = mock(SemanticRoutePlanner.class);
+        when(planner.plan(any())).thenReturn(Map.of("useKnowledge", false, "useMemory", false,
+                "planningStatus", "MODEL_TOOL", "toolIds", List.of()));
+        DplNode dpl = new DplNode(planner);
         Map<String, Object> input = new java.util.LinkedHashMap<String, Object>();
         input.put("knowledgeId", 8L); input.put("hasMemoryMounts", true);
-        input.put("message", "我以前喜欢什么讲解语言？");
+        input.put("message", "我平常喜欢吃重辣、多麻的川菜食品");
         Map<?, ?> plan = (Map<?, ?>) dpl.apply(new AgentState(input)).get("dpl");
-        assertEquals(false, plan.get("useKnowledge")); assertEquals(true, plan.get("useMemory"));
-        input.put("message", "我现在喜欢什么讲解语言？");
-        plan = (Map<?, ?>) dpl.apply(new AgentState(input)).get("dpl");
-        assertEquals(false, plan.get("useKnowledge")); assertEquals(true, plan.get("useMemory"));
-        input.put("message", "我现在想学习 LangGraph4j 如何配置？");
-        plan = (Map<?, ?>) dpl.apply(new AgentState(input)).get("dpl");
-        assertEquals(true, plan.get("useKnowledge")); assertEquals(true, plan.get("useMemory"));
-        input.put("message", "结合我的偏好讲解书中的记忆系统");
-        plan = (Map<?, ?>) dpl.apply(new AgentState(input)).get("dpl");
-        assertEquals(true, plan.get("useKnowledge")); assertEquals(true, plan.get("useMemory"));
-        input.put("message", "Agent 核心是什么？我喜欢什么茶？");
+        assertEquals(false, plan.get("useKnowledge")); assertEquals(false, plan.get("useMemory"));
+        when(planner.plan(any())).thenReturn(Map.of("useKnowledge", true, "useMemory", true,
+                "planningStatus", "MODEL_TOOL", "toolIds", List.of()));
+        input.put("message", "用我的口味帮我推荐两道菜");
         plan = (Map<?, ?>) dpl.apply(new AgentState(input)).get("dpl");
         assertEquals(true, plan.get("useKnowledge")); assertEquals(true, plan.get("useMemory"));
     }
 
+    /**
+     * 验证历史摘录必须启用且短期记忆轮数不为零时才进入上下文。
+     */
     @Test
     void earlierConversationExcerptsAreOptInAndDisabledAtZeroTurns() {
         DstNode dst = new DstNode();

@@ -32,6 +32,23 @@ public class CatalogServiceImpl implements CatalogService {
     private final AccessKeyMapper accessKeys;
     private final AgentPluginMapper agentPlugins;
 
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
+     * @param agentOptions 智能体运行选项表，保存对话轮数和语音能力配置对应的数据访问接口。
+     * @param agentContextOptions 智能体上下文选项表，保存较早对话摘录开关对应的数据访问接口。
+     * @param prompts 提示词模板表，保存提示词正文、名称和使用说明对应的数据访问接口。
+     * @param knowledge 知识库基础信息表，保存知识库名称和描述对应的数据访问接口。
+     * @param documents 知识文档表，保存文档正文及所属知识库对应的数据访问接口。
+     * @param libraries 记忆库基础信息表，保存记忆库名称和描述对应的数据访问接口。
+     * @param memories 长期记忆。
+     * @param json 处理 JSON 序列化和解析的工具。
+     * @param knowledgeService 知识处理服务。
+     * @param memoryService 记忆处理服务。
+     * @param mounts 智能体记忆库挂载表，保存访问权限和实体标识配置对应的数据访问接口。
+     * @param accessKeys 第三方接入凭据表，仅保存令牌哈希和展示前缀对应的数据访问接口。
+     * @param agentPlugins 智能体自定义工具挂载配置表对应的数据访问接口。
+     */
     public CatalogServiceImpl(
             AgentMapper agents,
             AgentOptionsMapper agentOptions,
@@ -63,6 +80,12 @@ public class CatalogServiceImpl implements CatalogService {
         this.agentPlugins = agentPlugins;
     }
 
+    /**
+     * 查询当前组件管理的数据列表。
+     * @param type 业务类型或筛选类型。
+     * @param parentId parent标识数值。
+     * @return 返回符合当前查询条件的记录列表。
+     */
     public List<?> list(String type, Long parentId) {
         if ("agents".equals(type)) return agents.selectList(null);
         if ("prompts".equals(type)) return prompts.selectList(null);
@@ -81,6 +104,13 @@ public class CatalogServiceImpl implements CatalogService {
         throw new IllegalArgumentException("资源类型不存在");
     }
 
+    /**
+     * 创建或保存目录服务Impl操作，并返回操作结果。
+     * @param type 业务类型或筛选类型。
+     * @param id 记录标识。
+     * @param input 当前请求输入。
+     * @return 返回本次处理得到的目录服务Impl操作对象或结果。
+     */
     @Transactional
     public Object save(String type, Long id, JsonNode input) {
         if (input == null || !input.isObject()) throw new IllegalArgumentException("请求内容必须是对象");
@@ -140,6 +170,11 @@ public class CatalogServiceImpl implements CatalogService {
         throw new IllegalArgumentException("资源类型不存在");
     }
 
+    /**
+     * 删除或清理目录服务Impl操作。
+     * @param type 业务类型或筛选类型。
+     * @param id 记录标识。
+     */
     @Transactional
     public void delete(String type, Long id) {
         if ("agents".equals(type)) {
@@ -178,6 +213,13 @@ public class CatalogServiceImpl implements CatalogService {
         throw new IllegalArgumentException("资源类型不存在");
     }
 
+    /**
+     * 处理persist相关数据，并返回处理结果。
+     * @param mapper 数据访问映射器。
+     * @param item 检索结果项。
+     * @param id 记录标识。
+     * @return 返回本次处理得到的persist对象或结果。
+     */
     private <T> T persist(BaseMapper<T> mapper, T item, Long id) {
         if (id == null) mapper.insert(item);
         else {
@@ -187,6 +229,11 @@ public class CatalogServiceImpl implements CatalogService {
         return item;
     }
 
+    /**
+     * 校验目录服务Impl操作并确认是否满足约束。
+     * @param value 映射值。
+     * @param name 对象名称。
+     */
     private void require(String value, String name) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(name + "不能为空");
     }

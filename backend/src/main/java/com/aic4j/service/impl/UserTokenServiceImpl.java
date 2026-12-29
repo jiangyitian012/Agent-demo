@@ -41,6 +41,17 @@ public class UserTokenServiceImpl implements UserTokenService {
     private final TenantMapper tenants;
     private final SecureRandom random = new SecureRandom();
 
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     * @param tokens 第三方用户短期访问令牌对应的数据访问接口。
+     * @param keys 第三方接入凭据管理服务。
+     * @param keyMapper 第三方接入凭据表，仅保存令牌哈希和展示前缀对应的数据访问接口。
+     * @param scopes 接入凭据与接入方命名空间映射表对应的数据访问接口。
+     * @param subjects 第三方实体命名空间管理服务。
+     * @param subjectMapper 第三方实体隔离映射表对应的数据访问接口。
+     * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
+     * @param tenants 租户主数据，停用时保留原有数据对应的数据访问接口。
+     */
     public UserTokenServiceImpl(UserTokenMapper tokens, AccessKeyService keys, AccessKeyMapper keyMapper,
             AccessKeyScopeMapper scopes, ExternalSubjectService subjects, ExternalSubjectMapper subjectMapper,
             AgentMapper agents, TenantMapper tenants) {
@@ -48,6 +59,14 @@ public class UserTokenServiceImpl implements UserTokenService {
         this.subjects = subjects; this.subjectMapper = subjectMapper; this.agents = agents; this.tenants = tenants;
     }
 
+    /**
+     * 判断用户令牌服务Impl操作是否满足当前处理条件。
+     * @param authorization 调用方身份凭证。
+     * @param agentId 智能体标识。
+     * @param userId 长期记忆实体标识。
+     * @param expiresInSeconds expires在Seconds数值。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     @Transactional
     public Map<String, Object> issue(String authorization, long agentId, String userId, Integer expiresInSeconds) {
         AccessKeyService.Credential credential = keys.authenticateCredential(authorization, agentId);
@@ -70,6 +89,12 @@ public class UserTokenServiceImpl implements UserTokenService {
         return result;
     }
 
+    /**
+     * 校验用户令牌服务Impl操作并确认是否满足约束。
+     * @param authorization 调用方身份凭证。
+     * @param agentId 智能体标识。
+     * @return 返回本次处理得到的用户令牌服务Impl操作对象或结果。
+     */
     public Identity authenticate(String authorization, long agentId) {
         if (authorization == null || !authorization.startsWith("Bearer ")) throw invalid();
         String secret = authorization.substring(7);
@@ -95,6 +120,11 @@ public class UserTokenServiceImpl implements UserTokenService {
         return new Identity(agentId, currentScope, token.subjectId, subject.externalId, token.id, key.id);
     }
 
+    /**
+     * 删除或清理用户令牌服务Impl操作。
+     * @param authorization 调用方身份凭证。
+     * @param agentId 智能体标识。
+     */
     @Transactional
     public void revoke(String authorization, long agentId) {
         Identity identity = authenticate(authorization, agentId);
@@ -104,8 +134,17 @@ public class UserTokenServiceImpl implements UserTokenService {
         tokens.updateById(token);
     }
 
+    /**
+     * 处理无效相关数据，并返回处理结果。
+     * @return 返回本次处理得到的无效对象或结果。
+     */
     private SecurityException invalid() { return new SecurityException("用户令牌无效、已过期或无权访问此智能体"); }
 
+    /**
+     * 判断用户令牌服务Impl操作是否满足当前处理条件。
+     * @param value 映射值。
+     * @return 返回处理后的用户令牌服务Impl操作文本或标识。
+     */
     private String hash(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")

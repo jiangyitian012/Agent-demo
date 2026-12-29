@@ -48,7 +48,7 @@ def main():
     tenant = input("租户编码（平台账号留空）: ").strip()
     username = input("管理账号: ").strip()
     password = getpass.getpass("密码: ")
-    identity = api("POST", "/auth/login", {"tenantCode": tenant, "username": username, "password": password},
+    identity = api("POST", "/auth/login", {"tenantCode": tenant, "username": username, "password": password, "loginType":"TENANT_ADMIN" if tenant else "PLATFORM"},
                    {"X-AIC4J-Request": "1"})
     password = None
     if identity["mustChangePassword"]:
@@ -67,19 +67,20 @@ def main():
     knowledge = create("knowledge", {"name": "smoke-kb-" + marker})
     create("documents", {"knowledgeId": knowledge["id"], "name": "guide", "content": "LangGraph4j provides graph state and checkpoints."})
     library = create("memory-libraries", {"name": "smoke-memory-" + marker})
-    create("memory-entries", {"libraryId": library["id"], "userKey": "user-a", "content": "prefers concise responses"})
-    create("memory-entries", {"libraryId": library["id"], "userKey": "user-b", "content": "private other user memory"})
+    create("memory-entries", {"libraryId": library["id"], "userKey": "user-a", "content": "我喜欢简短的回答"})
+    create("memory-entries", {"libraryId": library["id"], "userKey": "user-b", "content": "我喜欢详细的回答"})
     agent = create("agents", {"name": "smoke-agent-" + marker, "provider": "DEMO", "model": "local-demo",
                               "knowledgeId": knowledge["id"], "memoryLibraryId": library["id"]})
-    first = chat(agent["id"], "user-a", marker, "LangGraph4j graph state? language=Chinese")
+    first = chat(agent["id"], "user-a", marker, "文档中的 LangGraph4j graph state 是什么？我喜欢什么回答？ language=Chinese")
     assert first["dst"]["turn"] == 1 and first["dpl"]["mode"] == "CONTEXT"
     assert first["nlu"]["entities"]["language"] == "Chinese"
-    assert len(first["evidence"]) == 1 and first["memories"] == ["prefers concise responses"]
+    print("检索状态",first["retrieval"].get("knowledgeStatus"),first["retrieval"].get("memoryStatus"),len(first["evidence"]),len(first["memories"]),flush=True)
+    assert len(first["evidence"]) == 1 and first["memories"] == ["我喜欢简短的回答"]
     second = chat(agent["id"], "user-a", marker, "next question")
     assert second["dst"]["turn"] == 2 and second["dst"]["historySize"] == 3
     assert second["dst"]["slots"]["language"] == "Chinese"
-    other = chat(agent["id"], "user-b", marker, "LangGraph4j graph state?")
-    assert other["dst"]["turn"] == 1 and other["memories"] == ["private other user memory"]
+    other = chat(agent["id"], "user-b", marker, "我喜欢什么回答？")
+    assert other["dst"]["turn"] == 1 and other["memories"] == ["我喜欢详细的回答"]
     assert "language" not in other["dst"]["slots"]
     other_params = urllib.parse.urlencode({"agentId": agent["id"], "userKey": "user-b", "sessionId": marker})
     api("DELETE", "/graph/history?" + other_params)
@@ -91,8 +92,14 @@ def main():
     agent["knowledgeId"] = None
     agent["memoryLibraryId"] = None
     api("PUT", "/catalog/agents/" + str(agent["id"]), agent)
-    third = chat(agent["id"], "user-a", marker, "another question")
-    assert third["dst"]["turn"] == 3 and third["dpl"]["mode"] == "DIRECT"
+    # 记忆挂载变化后，旧会话已绑定原实体，服务端必须阻止沿用旧会话。
+    try:
+        chat(agent["id"], "user-a", marker, "another question")
+        raise AssertionError("解除挂载后不应继续读取旧会话")
+    except urllib.error.HTTPError as error:
+        assert error.code == 409, error.code
+    third = chat(agent["id"], "user-a", marker + "-unmounted", "another question")
+    assert third["dst"]["turn"] == 1 and third["dpl"]["mode"] == "DIRECT"
     assert third["evidence"] == [] and third["memories"] == []
     print("PASS: model configuration, CRUD, both graph routes, checkpoints, user isolation, unmount")
 

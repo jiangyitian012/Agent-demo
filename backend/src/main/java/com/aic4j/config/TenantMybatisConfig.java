@@ -26,7 +26,7 @@ public class TenantMybatisConfig {
             "ai_agent", "ai_document", "ai_knowledge", "ai_memory_entry", "ai_memory_library",
             "ai_model_config", "ai_prompt", "aic4j_access_key_scope", "aic4j_access_key", "aic4j_user_token",
             "aic4j_agent_context_options", "aic4j_agent_options", "aic4j_agent_plugin", "aic4j_external_subject",
-            "aic4j_kb_chunk_meta", "aic4j_kb_chunk", "aic4j_kb_document", "aic4j_kb_recall",
+            "aic4j_kb_chunk_meta", "aic4j_kb_chunk", "aic4j_kb_unit", "aic4j_kb_document", "aic4j_kb_recall",
             "aic4j_kb_resource", "aic4j_kb_settings", "aic4j_kb_task", "aic4j_kb_version",
             "aic4j_memory_audit", "aic4j_memory_deferred_context", "aic4j_memory_deferred",
             "aic4j_memory_detail", "aic4j_memory_event", "aic4j_memory_external_request",
@@ -36,19 +36,39 @@ public class TenantMybatisConfig {
             "aic4j_tool_model", "aic4j_vector_config", "aic4j_rbac_role", "aic4j_rbac_role_permission",
             "aic4j_rbac_user_role", "aic4j_rbac_tenant_grant", "aic4j_skill", "aic4j_skill_version",
             "aic4j_skill_asset", "aic4j_agent_skill", "aic4j_skill_run", "aic4j_skill_test_case",
-            "aic4j_access_skill_scope", "aic4j_skill_review", "aic4j_skill_evaluation");
+            "aic4j_access_skill_scope", "aic4j_skill_review", "aic4j_skill_evaluation", "aic4j_graph_policy", "aic4j_tool_operation");
     private static final Set<String> SYSTEM_TABLES = Set.of(
             "aic4j_tenant", "aic4j_admin_user", "aic4j_admin_session", "aic4j_memory_migration",
             "aic4j_security_audit", "aic4j_permission_catalog", "aic4j_rbac_init", "aic4j_skill_permission_init");
 
+    /**
+     * 处理租户拦截器相关数据，并返回处理结果。
+     * @param dataSource 数据库连接池。
+     * @return 返回已注册租户行级隔离规则的 MyBatis-Plus 拦截器。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
     @Bean
     @DependsOnDatabaseInitialization
     public MybatisPlusInterceptor tenantInterceptor(DataSource dataSource) throws Exception {
         upgradeExistingTables(dataSource);
         MybatisPlusInterceptor result = new MybatisPlusInterceptor();
-        result.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantLineHandler() {
+        result.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantLineHandler()
+        {
+            /**
+             * 查询并返回租户标识。
+             * @return 返回当前租户标识对应的 SQL 表达式。
+             */
             public Expression getTenantId() { return new LongValue(TenantContext.require()); }
+            /**
+             * 查询并返回租户标识字段。
+             * @return 返回处理后的租户标识字段文本或标识。
+             */
             public String getTenantIdColumn() { return "tenant_id"; }
+            /**
+             * 处理忽略表相关数据，并返回处理结果。
+             * @param tableName 数据库表名。
+             * @return 返回校验结果；true 表示条件满足，false 表示条件不满足。
+             */
             public boolean ignoreTable(String tableName) {
                 return SYSTEM_TABLES.contains(tableName.toLowerCase(Locale.ROOT));
             }
@@ -56,7 +76,10 @@ public class TenantMybatisConfig {
         return result;
     }
 
-    /** 只追加隔离列和调整唯一索引；已有记录归入 aiLanggraph，不移动或删除原数据。 */
+    /** 只追加隔离列和调整唯一索引；已有记录归入 aiLanggraph，不移动或删除原数据。
+     * @param dataSource 数据库连接池。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
     private void upgradeExistingTables(DataSource dataSource) throws Exception {
         try (Connection connection = dataSource.getConnection()) {
             try (Statement statement = connection.createStatement();
@@ -127,6 +150,14 @@ public class TenantMybatisConfig {
         }
     }
 
+    /**
+     * 更新唯一索引并返回处理结果。
+     * @param connection 数据库连接。
+     * @param table 数据库表名。
+     * @param index 字段序号。
+     * @param columns 数据库字段列表。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
     private void updateUniqueIndex(Connection connection, String table, String index, String columns) throws Exception {
         String actual = "";
         try (PreparedStatement statement = connection.prepareStatement(

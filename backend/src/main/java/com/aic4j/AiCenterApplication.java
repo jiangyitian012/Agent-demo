@@ -10,6 +10,10 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 @MapperScan("com.aic4j.mapper")
 public class AiCenterApplication {
+    /**
+     * 处理入口相关数据，并返回处理结果。
+     * @param args args文本值。
+     */
     public static void main(String[] args) {
         SpringApplication.run(AiCenterApplication.class, args);
     }

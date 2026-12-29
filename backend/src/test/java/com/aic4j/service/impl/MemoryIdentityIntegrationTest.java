@@ -42,9 +42,18 @@ class MemoryIdentityIntegrationTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
 
+    /**
+     * 查询并返回租户。
+     */
     @BeforeEach void selectTenant() { TenantContext.set(1); }
+    /**
+     * 删除或清理租户。
+     */
     @AfterEach void clearTenant() { TenantContext.clear(); }
 
+    /**
+     * 验证第三方实体预览按原始标识精确区分实体。
+     */
     @Test
     void externalSubjectPreviewUsesTheExactIdentifier() {
         String original = subjects.preview(1L, "identity-a");
@@ -54,11 +63,18 @@ class MemoryIdentityIntegrationTest {
         assertEquals(original, subjects.scoped(1L, "identity-a"));
     }
 
+    /**
+     * 验证请求中的保留身份字段不能覆盖当前用户。
+     */
     @Test
     void reservedIdentityFieldsCannotOverrideCurrentUser() {
         for (final String field : List.of("userId", "external_user_id")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                    new org.junit.jupiter.api.function.Executable() {
+                    new org.junit.jupiter.api.function.Executable()
+                    {
+                        /**
+                         * 执行当前操作并返回处理结果。
+                         */
                         public void execute() {
                             graph.startDebug(1L, "entity-a", "检查身份", Map.of(field, "entity-b"));
                         }
@@ -67,6 +83,9 @@ class MemoryIdentityIntegrationTest {
         }
     }
 
+    /**
+     * 验证旧数据库排序规则下不同实体和各自任务取消范围仍保持隔离。
+     */
     @Test
     void legacyCollationKeepsEntitiesAndTaskCancellationSeparate() {
         String owner = System.getenv("AIC4J_IT_OWNER");
@@ -102,6 +121,9 @@ class MemoryIdentityIntegrationTest {
         assertEquals("FAILED", tasks.selectById(second.id).status);
     }
 
+    /**
+     * 处理调度器Does Not Block Different实体Under历史Collation相关数据，并返回处理结果。
+     */
     @Test
     @Transactional
     void schedulerDoesNotBlockDifferentEntitiesUnderLegacyCollation() {
@@ -118,11 +140,23 @@ class MemoryIdentityIntegrationTest {
         assertTrue(selected, "不同实体的任务不能相互阻塞");
     }
 
+    /**
+     * 执行记忆身份Integration测试操作处理并返回相应结果。
+     * @param libraryId 记忆库或知识库标识。
+     * @param user 当前用户信息。
+     * @return 返回本次操作生成的结果字段映射。
+     */
     private Map<String, Object> search(long libraryId, String user) {
         ObjectNode input = json.createObjectNode(); input.put("externalUserId", user);
         return memory.entries(libraryId, input);
     }
 
+    /**
+     * 处理任务相关数据，并返回处理结果。
+     * @param libraryId 记忆库或知识库标识。
+     * @param user 当前用户信息。
+     * @return 返回本次处理得到的任务对象或结果。
+     */
     private MemoryTask task(long libraryId, String user) {
         MemoryTask item = new MemoryTask();
         item.libraryId = libraryId; item.agentId = 1L; item.ruleId = 99999L;

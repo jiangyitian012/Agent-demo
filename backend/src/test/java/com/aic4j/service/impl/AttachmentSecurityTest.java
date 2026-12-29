@@ -9,6 +9,10 @@ import org.junit.jupiter.api.function.Executable;
 
 /** 附件下载不能访问保留地址，长文件按问题提取相关内容。 */
 class AttachmentSecurityTest {
+    /**
+     * 验证远程地址校验拒绝私网及特殊用途地址。
+     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
+     */
     @Test void rejectsPrivateAndSpecialAddresses() throws Exception {
         for (String address : List.of("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
                 "169.254.169.254", "100.64.0.1", "::1", "fc00::1", "2002:7f00:1::"))
@@ -16,9 +20,16 @@ class AttachmentSecurityTest {
         assertTrue(SafeRemoteClient.publicAddress(InetAddress.getByName("8.8.8.8")));
     }
 
+    /**
+     * 验证附件处理检查图片类型，并从长文档提取相关片段。
+     */
     @Test void checksImageTypeAndRetrievesRelevantLongDocumentExcerpt() {
         AttachmentServiceImpl service = new AttachmentServiceImpl(null);
-        assertThrows(IllegalArgumentException.class, new Executable() {
+        assertThrows(IllegalArgumentException.class, new Executable()
+        {
+            /**
+             * 执行当前操作并返回处理结果。
+             */
             public void execute() { service.resolve(List.of(), List.of("data:image/png;base64,SGVsbG8=")); }
         });
         StringBuilder text = new StringBuilder();

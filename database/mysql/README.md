@@ -21,3 +21,7 @@ SOURCE D:/code-cc/langgraph4j/database/mysql/upgrade_column_comments.sql;
 # 技能库增量表
 
 `upgrade_skill_library.sql` 只创建技能、版本、资源、挂载、第三方授权、审计和测试等新表；每个表和字段都带中文注释，状态值和默认值也在字段说明中列出。
+
+## 图编排及工具确认
+
+现有库可依次执行 `upgrade_graph_policy.sql` 和 `upgrade_tool_operation.sql`，只增加两张表。完整建库脚本已包含这两张表。

@@ -1,9 +1,13 @@
+<script>
+import RouteDiagram from './graph/RouteDiagram.vue'
+export default { components: { RouteDiagram } }
+</script>
 <template>
   <div class="skill-guide">
     <h2>技能库架构</h2><p>技能定义任务的操作方法，工具执行具体操作，知识库提供资料，记忆库保存当前实体的长期信息。技能只在所属租户、智能体和调用方共同授权的范围内运行。</p>
     <div class="diagram" role="img" aria-label="第三方或控制台经过身份授权进入 LangGraph4j 图流程，图流程连接技能库、知识库、记忆库、模型和受控工具。">
       <div class="diagram-entry">第三方应用 / 管理控制台</div><div class="arrow">↓</div><div class="diagram-entry">身份认证 · 租户和凭据权限</div><div class="arrow">↓</div>
-      <div class="graph"><strong>LangGraph4j 对话图</strong><div class="nodes"><span>NLU<br><small>理解输入</small></span><b>→</b><span>DST<br><small>恢复状态</small></span><b>→</b><span>DPL<br><small>制定计划</small></span><b>→</b><span>Skill<br><small>选择技能</small></span><b>→</b><span>Context<br><small>按需检索知识与记忆</small></span><b>→</b><span>NLG<br><small>生成回答</small></span></div></div><div class="arrow">↓</div>
+      <div class="graph"><strong>LangGraph4j 对话图</strong><RouteDiagram /></div><div class="arrow">↓</div>
       <div class="resources"><span>技能版本与资源</span><span>知识库召回 / 重排序</span><span>用户长期记忆</span><span>模型与受控工具</span><span>RedisSaver 检查点</span></div>
     </div>
     <h2>一次技能调用的流程</h2><div class="flow" role="img" aria-label="授权、技能发现、加载技能、获取知识和记忆、调用工具、生成回答和记录审计。"><span>① 验证身份</span><b>→</b><span>② 匹配已授权技能</span><b>→</b><span>③ 固定已发布版本</span><b>→</b><span>④ 检索知识和记忆</span><b>→</b><span>⑤ 按需调用工具</span><b>→</b><span>⑥ 生成结果与审计</span></div>
@@ -33,7 +37,7 @@ description: 总结已授权知识库中的文档，适合用户要求归纳文�
     <p>第三方调用需使用与接入凭据及实体绑定的用户令牌；调试页面的实体 ID 输入只用于管理端演示。请勿仅凭第三方自行传入的 userId 判断访问权限。</p>
     <h2>权限与隔离</h2><p>租户管理员将技能查看、编辑、发布、执行权限分配给成员。智能体需要先挂载技能，第三方接入凭据还需要单独授权；授权撤销、技能停用或版本下线后，后续工具调用会重新检查。用户令牌绑定的实体用于记忆隔离，不能仅凭请求中的 userId 获取其他人的记忆。</p>
     <p>记忆库中的 SKILL 类型表示某个实体的历史方法，与这里可以发布和挂载的平台技能是两种不同资源。</p>
-    <h2>脚本与工具</h2><p>技能只能使用版本中明确列出的智能体工具，按需读取技能包资源。每次请求还需要明确确认后才能调用外部 HTTP/MCP 工具；未确认时模型不可调用这些工具。脚本执行默认关闭；如需执行 Python，必须为平台配置独立沙箱引擎、runsc 运行时及经过审核的本地镜像摘要，技能版本还需明确启用脚本。沙箱不挂载宿主机目录、不启用网络，并限制执行时间、进程数和资源。现有业务 Docker 不应作为技能沙箱。</p>
+    <h2>脚本与工具</h2><p>技能只能使用版本中明确列出的智能体工具，按需读取技能包资源。仅含操作说明且没有资源、脚本或工具的技能可以跳过额外工具推理。真实的 HTTP/MCP 调用必须逐项确认目标和参数。收到 NEEDS_CONFIRMATION 后，按“第三方接入”里的说明提交决定，无需重新提问。自动评估和单步调试不会真实执行外部操作。脚本执行默认关闭；如需执行 Python，必须为平台配置独立沙箱引擎、runsc 运行时及经过审核的本地镜像摘要，技能版本还需明确启用脚本。沙箱不挂载宿主机目录、不启用网络，并限制执行时间、进程数和资源。现有业务 Docker 不应作为技能沙箱。</p>
     <h2>第三方示例</h2><p>第三方服务端先使用接入凭据签发用户令牌，再使用该用户令牌调用对话接口。可省略 skill 进行自动匹配；明确指定时版本必须与该智能体挂载的版本一致。</p>
     <pre v-pre>POST /api/open/v1/chat
 Authorization: Bearer &lt;用户令牌&gt;
@@ -46,8 +50,7 @@ Content-Type: application/json
   "skill": {
     "code": "document-summary",
     "version": "1.0.0",
-    "input": {},
-    "confirmTools": false
+    "input": {}
   }
 }</pre>
     <p>百炼兼容接口也只会自动发现该接入凭据明确授权的技能。凭据、模型密钥和用户令牌不能放入技能正文或交给模型。</p>

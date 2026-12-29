@@ -30,6 +30,11 @@ public class SecretCipher {
     private final SecretKeySpec masterKey;
     private final SecureRandom random = new SecureRandom();
 
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     * @param filename filename文本值。
+     * @throws IOException 文件或流读写失败时抛出。
+     */
     public SecretCipher(@Value("${app.security.master-key-file}") String filename)
             throws IOException {
         Path path = Path.of(filename).toAbsolutePath().normalize();
@@ -67,7 +72,10 @@ public class SecretCipher {
     }
 
     /** 新建主密钥时限制文件权限，现有文件由部署方维护权限。 */
-    /** 在写入敏感初始凭据前限制文件访问，仅允许文件所有者和系统账号。 */
+    /** 在写入敏感初始凭据前限制文件访问，仅允许文件所有者和系统账号。
+     * @param path 请求路径。
+     * @throws IOException 文件或流读写失败时抛出。
+     */
     public static void restrictAccess(Path path) throws IOException {
         PosixFileAttributeView posix =
                 Files.getFileAttributeView(path, PosixFileAttributeView.class);
@@ -102,6 +110,11 @@ public class SecretCipher {
         throw new IOException("无法限制敏感文件的访问权限");
     }
 
+    /**
+     * 处理完整控制相关数据，并返回处理结果。
+     * @param principal 认证主体。
+     * @return 返回本次处理得到的完整控制对象或结果。
+     */
     private static AclEntry fullControl(UserPrincipal principal) {
         return AclEntry.newBuilder()
                 .setType(AclEntryType.ALLOW)
@@ -110,6 +123,11 @@ public class SecretCipher {
                 .build();
     }
 
+    /**
+     * 执行密钥Cipher操作处理并返回相应结果。
+     * @param value 映射值。
+     * @return 返回处理后的密钥Cipher操作文本或标识。
+     */
     public String encrypt(String value) {
         try {
             byte[] nonce = new byte[NONCE_BYTES];
@@ -126,6 +144,11 @@ public class SecretCipher {
         }
     }
 
+    /**
+     * 执行密钥Cipher操作处理并返回相应结果。
+     * @param value 映射值。
+     * @return 返回处理后的密钥Cipher操作文本或标识。
+     */
     public String decrypt(String value) {
         try {
             byte[] combined = Base64.getDecoder().decode(value);

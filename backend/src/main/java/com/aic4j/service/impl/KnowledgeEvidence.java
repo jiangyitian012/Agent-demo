@@ -6,10 +6,24 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/** 排序时去掉重复章节标题；返回用户的原文及位置信息不变。 */
+/**
+ * 知识证据文本辅助类：为重排序生成尽量聚焦正文的输入。
+ * 这里只处理提交重排序模型的文本，不修改返回给用户的原文与来源信息。
+ */
 final class KnowledgeEvidence {
+    /**
+     * 工具类仅提供静态方法，不需要创建实例。
+     */
     private KnowledgeEvidence() {}
 
+    /**
+     * 对普通段落和列表分片移除开头重复的章节路径，避免标题干扰重排序。
+     * 元数据缺失、解析失败、类型不符或移除后正文为空时保留原文。
+     *
+     * @param hit 包含 quoteText 和可选 metadataJson 的召回结果
+     * @param json 用于解析分片结构元数据的 JSON 工具
+     * @return 发送给重排序模型的正文文本
+     */
     static String rerankText(Map<String, Object> hit, ObjectMapper json) {
         String text = String.valueOf(hit.getOrDefault("quoteText", ""));
         Object raw = hit.get("metadataJson");

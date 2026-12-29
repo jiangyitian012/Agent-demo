@@ -2,8 +2,18 @@ package com.aic4j.security;
 
 /** 控制台接口权限白名单。新增接口必须先登记，未知接口默认拒绝。 */
 public final class PermissionRoutes {
+    /**
+     * 创建该组件实例并接收运行所需的依赖对象。
+     */
     private PermissionRoutes() {}
 
+    /**
+     * 判断权限Routes操作是否满足当前处理条件。
+     * @param method HTTP 请求方法。
+     * @param path 请求路径。
+     * @param platform 平台开关值。
+     * @return 返回处理后的权限Routes操作文本或标识。
+     */
     public static String required(String method, String path, boolean platform) {
         String plane = platform ? "platform" : "tenant";
         if ("GET".equals(method) && path.equals("/api/roles/catalog")) return plane + ".roles.read";
@@ -36,6 +46,8 @@ public final class PermissionRoutes {
             if ("GET".equals(method)) return "tenant.agents.read";
             if ("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method)) return "tenant.agents.write";
         }
+        if (path.matches("/api/access-keys/[0-9]+/rag") && "GET".equals(method)) return "tenant.access.read";
+        if (path.matches("/api/access-keys/[0-9]+/rag/[0-9]+") && "PUT".equals(method)) return "tenant.access.write";
         if (path.matches("/api/access-keys/[0-9]+/skills")) {
             if ("GET".equals(method)) return "tenant.access.read";
             if ("PUT".equals(method)) return "tenant.access.write";
@@ -55,7 +67,7 @@ public final class PermissionRoutes {
             if ("GET".equals(method)) return "tenant.access.read";
             if ("POST".equals(method) || "DELETE".equals(method)) return "tenant.access.write";
         }
-        if (("POST".equals(method) && path.matches("/api/graph/(chat|debug(/[0-9a-f]{32}/step)?)"))
+        if (("POST".equals(method) && path.matches("/api/graph/(chat|confirm|pending|debug(/[0-9a-f]{32}/step)?)"))
                 || (("GET".equals(method) || "DELETE".equals(method)) && path.matches("/api/graph/(history|debug/[0-9a-f]{32})"))
                 || ("POST".equals(method) && path.matches("/api/voice/(asr|tts)"))) return "tenant.graph.run";
         if (path.startsWith("/api/knowledge")) return knowledge(method, path);
@@ -63,6 +75,12 @@ public final class PermissionRoutes {
         return null;
     }
 
+    /**
+     * 处理平台相关数据，并返回处理结果。
+     * @param method HTTP 请求方法。
+     * @param path 请求路径。
+     * @return 返回处理后的平台文本或标识。
+     */
     private static String platform(String method, String path) {
         if (path.matches("/api/platform/tenants(/[0-9]+/status)?")) {
             if ("GET".equals(method)) return "platform.tenants.read";
@@ -81,7 +99,26 @@ public final class PermissionRoutes {
         return null;
     }
 
+    /**
+     * 处理知识库相关数据，并返回处理结果。
+     * @param method HTTP 请求方法。
+     * @param path 请求路径。
+     * @return 返回处理后的知识库文本或标识。
+     */
     private static String knowledge(String method, String path) {
+        // 结构化表格与普通知识库共用租户权限，未配置路由时默认拒绝访问。
+        if ("POST".equals(method) && path.matches("/api/knowledge/rag/imports/restore/[0-9]+")) return "tenant.knowledge.write";
+        if ("POST".equals(method) && path.equals("/api/knowledge/rag/imports")) return "tenant.knowledge.write";
+        if ("POST".equals(method) && path.matches("/api/knowledge/rag/imports/[0-9]+/retry")) return "tenant.knowledge.write";
+        if ("GET".equals(method) && path.matches("/api/knowledge/rag/imports(/[0-9]+)?")) return "tenant.knowledge.read";
+        if ("GET".equals(method) && path.equals("/api/knowledge/rag/tables")) return "tenant.knowledge.read";
+        if ("POST".equals(method) && path.matches("/api/knowledge/rag/tables/[0-9]+/count")) return "tenant.knowledge.recall";
+        if ("POST".equals(method) && path.matches("/api/knowledge/rag/tables/[0-9]+/rows")) return "tenant.knowledge.recall";
+        if ("POST".equals(method) && path.matches("/api/knowledge/rag/tables/[0-9]+/(aggregate|query)")) return "tenant.knowledge.recall";
+        if ("POST".equals(method) && path.matches("/api/knowledge/documents/[0-9]+/rechunk/session")) return "tenant.knowledge.write";
+        if ("GET".equals(method) && path.matches("/api/knowledge/units/[0-9]+")) return "tenant.knowledge.read";
+        if ("GET".equals(method) && path.matches("/api/knowledge/preview/[A-Za-z0-9-]+/(units|source|fragments|chunks)")) return "tenant.knowledge.write";
+        if ("POST".equals(method) && path.matches("/api/knowledge/preview/[A-Za-z0-9-]+/(adjust|resegment)")) return "tenant.knowledge.write";
         if ("GET".equals(method) && path.matches("/api/knowledge(|/documents|/upload-policy|/documents/[0-9]+/versions|/versions/[0-9]+/chunks|/chunks/search|/recalls|/[0-9]+/index-tasks|/storage/(instances|resources))")) return "tenant.knowledge.read";
         if ("POST".equals(method) && path.matches("/api/knowledge/(recall|qa)")) return "tenant.knowledge.recall";
         if (("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method))
@@ -89,6 +126,12 @@ public final class PermissionRoutes {
         return null;
     }
 
+    /**
+     * 处理记忆相关数据，并返回处理结果。
+     * @param method HTTP 请求方法。
+     * @param path 请求路径。
+     * @return 返回处理后的记忆文本或标识。
+     */
     private static String memory(String method, String path) {
         if ("GET".equals(method) && path.matches("/api/memory-libraries(|/[0-9]+/(rules|semantic|subjects|audit|tasks(/[0-9]+)?|entries/[0-9]+/(history|event-candidates))|/agents/[0-9]+/mounts)")) return "tenant.memory.read";
         if ("POST".equals(method) && path.matches("/api/memory-libraries/[0-9]+/entries/search")) return "tenant.memory.read";

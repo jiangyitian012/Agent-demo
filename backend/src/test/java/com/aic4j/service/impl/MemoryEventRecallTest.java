@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Test;
 
 /** 时间窗口、事件状态和未关联变更不能混为普通计划。 */
 class MemoryEventRecallTest {
+    /**
+     * 验证事件召回按日期过滤、排除已取消计划，同时保留明确查询的历史事件。
+     */
     @Test
     void filtersDateAndCancelledPlansButKeepsSpecificHistory() {
         LocalDateTime now = LocalDateTime.of(2026, 12, 18, 10, 0);

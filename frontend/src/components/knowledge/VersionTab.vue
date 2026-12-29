@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useProductAccess } from '@/composables/useProductAccess';
+import RagTableQuery from './RagTableQuery.vue';
 const allowed = useProductAccess();
+import { http } from '@/services/request';
 import { h, reactive } from 'vue';
 import { Input, message, Modal } from 'ant-design-vue';
 import type { TableColumnsType } from 'ant-design-vue';
@@ -17,7 +19,7 @@ const versionColumns: TableColumnsType = [
     { title: '审核状态', dataIndex: 'auditStatus', width: 120 },
     { title: '分片数', dataIndex: 'chunkCount', width: 90 },
     { title: '更新时间', dataIndex: 'updatedAt', width: 180 },
-    { title: '操作', key: 'operation', width: 220, fixed: 'right', align: 'right' },
+    { title: '操作', key: 'operation', width: 300, fixed: 'right', align: 'right' },
 ];
 function versionRow(record: KnowledgeVersion) {
     return {
@@ -25,6 +27,26 @@ function versionRow(record: KnowledgeVersion) {
             return selectVersion(record);
         },
     };
+}
+/** 从原件重建历史版本，不直接切换线上数据。 */
+function restoreVersion(record: KnowledgeVersion) {
+    const key = crypto.randomUUID().replaceAll('-', '');
+    Modal.confirm({
+        title: '从历史原件重建草稿',
+        content: '系统将重新解析原文件并建立索引。当前发布版本保持不变，新草稿需要另行发布。',
+        okText: '重建草稿', cancelText: '取消',
+        async onOk() {
+            const form = new FormData();
+            form.append('requestKey', key);
+            try {
+                await http.postMultipart('/knowledge/rag/imports/restore/' + record.versionId, form);
+                message.success('已提交重建任务，可在文档的“导入新版本”中查看进度');
+                await loadVersions();
+            } catch (error) {
+                message.error(getRequestErrorMessage(error, '重建失败'));
+            }
+        },
+    });
 }
 async function publishVersion(record: KnowledgeVersion) {
     if (!record.versionId)
@@ -35,7 +57,7 @@ async function publishVersion(record: KnowledgeVersion) {
     try {
         const res = await publishKnowledgeVersion(record.versionId, action);
         if (res.code === 200) {
-            message.success('发布已提交，请到处理任务查看索引进度');
+            message.success(record.effectiveVectorStatus === 'INDEXED' ? '版本已发布' : '发布已提交，请到处理任务查看索引进度');
             await Promise.all([loadVersions(), loadDocuments(), loadKnowledgeBases()]);
         }
     }
@@ -125,7 +147,7 @@ function requestVersionAction(title: string, description: string): Promise<Knowl
   <div class="version-tab">
     <div class="tab-actions">
       <span>{{ selectedDocument ? `当前文档：${selectedDocument.title}` : '请先在原始文档列表选择文档' }}</span>
-      <span>新版本通过顶部“新增知识”上传文件后生成；新索引完成前，已生效的旧版本继续用于检索。</span>
+      <span>可在文档列表选择“导入新版本”；新版本准备和发布前，已生效的旧版本继续用于检索。</span>
     </div>
     <a-table
       row-key="versionId"
@@ -133,7 +155,7 @@ function requestVersionAction(title: string, description: string): Promise<Knowl
       :data-source="versions"
       :loading="versionLoading"
       :pagination="{ pageSize: 6, showSizeChanger: false }"
-      :scroll="{ x: 980 }"
+      :scroll="{ x: 1100 }"
       @row="versionRow"
     >
       <template #emptyText>
@@ -158,10 +180,12 @@ function requestVersionAction(title: string, description: string): Promise<Knowl
             <a-button size="small" @click="selectVersion(record)">
               分片
             </a-button>
-            <a-button v-if="(record.desiredStatus || record.publishStatus) !== 'PUBLISHED' && allowed('ai:knowledge:api:publish')" size="small" type="primary" ghost @click="publishVersion(record)">
+            <RagTableQuery v-if="(record.desiredStatus || record.publishStatus) === 'PUBLISHED' && allowed('ai:knowledge:api:recall') && allowed('ai:knowledge:api:audit')" :version-id="record.versionId" />
+            <a-button v-if="record.restoreFromSource && allowed('ai:knowledge:api:create')" size="small" @click="restoreVersion(record)">恢复为草稿</a-button>
+            <a-button v-else-if="!record.restoreFromSource && (record.desiredStatus || record.publishStatus) !== 'PUBLISHED' && allowed('ai:knowledge:api:publish')" size="small" type="primary" ghost @click="publishVersion(record)">
               发布
             </a-button>
-            <a-button v-else-if="allowed('ai:knowledge:api:publish')" size="small" @click="offlineVersion(record)">
+            <a-button v-else-if="(record.desiredStatus || record.publishStatus) === 'PUBLISHED' && allowed('ai:knowledge:api:publish')" size="small" @click="offlineVersion(record)">
               下线
             </a-button>
           </a-space>

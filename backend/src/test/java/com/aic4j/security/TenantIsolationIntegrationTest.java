@@ -56,12 +56,21 @@ class TenantIsolationIntegrationTest {
     @MockBean private RetrievalModelService retrieval;
     @MockBean private TaskScheduler scheduler;
 
+    /**
+     * 创建或保存租户Isolation Integration测试操作，并返回操作结果。
+     */
     @BeforeEach void begin() {
         TenantContext.set(0);
         ConsoleContext.set(new ConsoleIdentity(1, 0, 0, "admin", "PLATFORM_ADMIN", false, "", ""));
     }
+    /**
+     * 删除或清理租户Isolation Integration测试操作。
+     */
     @AfterEach void clear() { TenantContext.clear(); ConsoleContext.clear(); }
 
+    /**
+     * 验证资源读写只作用于当前租户。
+     */
     @Test void resourceReadsAndWritesAreRestrictedByTenant() {
         long destination = newTenant();
         TenantContext.set(1);
@@ -75,6 +84,9 @@ class TenantIsolationIntegrationTest {
         assertEquals("原内容", prompts.selectById(item.id).content);
     }
 
+    /**
+     * 验证修改密码或停用租户后旧会话不再有效。
+     */
     @Test void passwordChangeAndTenantDisableInvalidateSessions() {
         String code = "t" + UUID.randomUUID().toString().replace("-", "");
         Map<String, Object> created = management.createTenant(code, "验证租户", "tenantadmin", "Temporary-Pass-2026");
@@ -89,12 +101,19 @@ class TenantIsolationIntegrationTest {
         assertNull(auth.authenticate(second.token()));
     }
 
+    /**
+     * 验证自定义角色受租户边界约束，权限撤销对已有身份立即生效。
+     */
     @Test void customRolesRespectTenantBoundariesAndRevocationAppliesToExistingIdentity() {
         ConsoleIdentity platform = ConsoleContext.require();
         String code = "t" + UUID.randomUUID().toString().replace("-", "");
         long tenant = ((Number) management.createTenant(code, "权限租户", "tenantadmin", "Temporary-Pass-2026").get("id")).longValue();
         ConsoleIdentity admin = auth.login(code, "tenantadmin", "Temporary-Pass-2026", "TENANT_ADMIN").identity();
-        assertThrows(ConsoleAccessDeniedException.class, new org.junit.jupiter.api.function.Executable() {
+        assertThrows(ConsoleAccessDeniedException.class, new org.junit.jupiter.api.function.Executable()
+        {
+            /**
+             * 执行当前操作并返回处理结果。
+             */
             public void execute() { auth.selectWorkspace(platform, tenant); }
         });
         TenantContext.set(tenant); ConsoleContext.set(admin);
@@ -111,7 +130,11 @@ class TenantIsolationIntegrationTest {
         ConsoleIdentity otherAdmin = auth.login(otherCode, "tenantadmin", "Temporary-Pass-2026", "TENANT_ADMIN").identity();
         TenantContext.set(otherTenant); ConsoleContext.set(otherAdmin);
         long otherMember = ((Number) management.createMember("other", "Temporary-Pass-2026", "TENANT_MEMBER").get("id")).longValue();
-        assertThrows(IllegalArgumentException.class, new org.junit.jupiter.api.function.Executable() {
+        assertThrows(IllegalArgumentException.class, new org.junit.jupiter.api.function.Executable()
+        {
+            /**
+             * 执行当前操作并返回处理结果。
+             */
             public void execute() { permissions.setUserRoles(otherMember, List.of(role)); }
         });
         TenantContext.set(tenant); ConsoleContext.set(admin);
@@ -119,6 +142,9 @@ class TenantIsolationIntegrationTest {
         assertFalse(permissions.effective(member).contains("tenant.prompts.read"));
     }
 
+    /**
+     * 验证历史记忆迁移会复制历史，并限定只有选定实体能读取目标记忆。
+     */
     @Test void migrationCopiesHistoryAndMakesOnlyTheChosenSubjectReadable() {
         long destination = newTenant();
         TenantContext.set(1);
@@ -162,13 +188,28 @@ class TenantIsolationIntegrationTest {
         assertEquals(0, ((List<?>) external.search(agent.id, targetLibrary.id, otherUser, subject).get("items")).size());
     }
 
+    /**
+     * 处理new租户相关数据，并返回处理结果。
+     * @return 返回转换或统计得到的数值。
+     */
     private long newTenant() {
         Tenant item = new Tenant(); item.code = "t" + UUID.randomUUID().toString().replace("-", "");
         item.name = "隔离测试"; item.enabled = true; item.createdAt = LocalDateTime.now(); tenants.insert(item); return item.id;
     }
+    /**
+     * 处理库相关数据，并返回处理结果。
+     * @param name 对象名称。
+     * @return 返回本次处理得到的库对象或结果。
+     */
     private MemoryLibrary library(String name) {
         MemoryLibrary item = new MemoryLibrary(); item.name = name; item.description = "测试"; libraries.insert(item); return item;
     }
+    /**
+     * 处理规则相关数据，并返回处理结果。
+     * @param libraryId 记忆库或知识库标识。
+     * @param name 对象名称。
+     * @return 返回本次处理得到的规则对象或结果。
+     */
     private MemoryRule rule(long libraryId, String name) {
         MemoryRule item = new MemoryRule(); item.libraryId = libraryId; item.name = name; item.type = "FACT";
         item.autoUpdate = true; item.extractionMode = "INSTRUCTION"; item.fieldsJson = "[]";

@@ -23,6 +23,10 @@ class DeepSeekMultimodalAdapterTest {
     private DeepSeekMultimodalAdapter adapter;
     private Handler handler;
 
+    /**
+     * 执行Deep Seek Multimodal适配器测试操作处理并返回相应结果。
+     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+     */
     @BeforeEach
     void start() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -35,11 +39,17 @@ class DeepSeekMultimodalAdapterTest {
                         URI.create("http://127.0.0.1:" + server.getAddress().getPort()));
     }
 
+    /**
+     * 删除或清理Deep Seek Multimodal适配器测试操作。
+     */
     @AfterEach
     void stop() {
         server.stop(0);
     }
 
+    /**
+     * 验证语音识别请求上传音频文件并解析返回的文本。
+     */
     @Test
     void asrUsesFileMultipartAndParsesText() {
         Map<String, Object> result = adapter.recognizeSpeech("test-key", wav(), "voice.wav");
@@ -50,6 +60,9 @@ class DeepSeekMultimodalAdapterTest {
         assertEquals("Bearer test-key", handler.authorization);
     }
 
+    /**
+     * 验证语音合成使用 JSON 请求，并检查返回的音频数据。
+     */
     @Test
     void ttsUsesJsonAndChecksAudio() {
         byte[] audio = adapter.synthesizeSpeech("test-key", "你好", "tide");
@@ -65,6 +78,9 @@ class DeepSeekMultimodalAdapterTest {
         }
     }
 
+    /**
+     * 验证 OCR 请求的用途字段，并拒绝不完整的分页结果。
+     */
     @Test
     void ocrUsesPurposeAndRejectsTruncatedPages() {
         String text = adapter.recognizeDocument("test-key", new byte[] {1, 2, 3}, "test.pdf");
@@ -81,6 +97,23 @@ class DeepSeekMultimodalAdapterTest {
         }
     }
 
+    /**
+     * 验证 OCR 页按页码排序，并拒绝重复页序号。
+     */
+    @Test
+    void ocrOrdersPagesAndRejectsDuplicateIndices() {
+        handler.pageMode = 1;
+        String text = adapter.recognizeDocument("test-key", new byte[] {1, 2, 3}, "test.pdf");
+        assertTrue(text.indexOf("第一页") < text.indexOf("第二页"));
+        handler.pageMode = 2;
+        try { adapter.recognizeDocument("test-key", new byte[] {1, 2, 3}, "test.pdf"); fail("重复页码必须失败"); }
+        catch (IllegalStateException expected) { assertTrue(expected.getMessage().contains("序号")); }
+    }
+
+    /**
+     * 处理wav相关数据，并返回处理结果。
+     * @return 返回本次处理得到的wav对象或结果。
+     */
     private static byte[] wav() {
         byte[] audio = new byte[46];
         ByteBuffer data = ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN);
@@ -90,12 +123,21 @@ class DeepSeekMultimodalAdapterTest {
         return audio;
     }
 
+    /**
+     * 后端数据或处理对象，负责承载Handler相关信息。
+     */
     private static class Handler implements HttpHandler {
         String body;
         String contentType;
         String authorization;
         boolean truncated;
+        int pageMode;
 
+        /**
+         * 执行Handler操作处理并返回相应结果。
+         * @param exchange 本次处理使用的exchange对象。
+         * @throws IOException 文件或流读写失败时抛出。
+         */
         public void handle(HttpExchange exchange) throws IOException {
             body =
                     new String(
@@ -108,6 +150,10 @@ class DeepSeekMultimodalAdapterTest {
                 result =
                         "{\"request_id\":\"x\",\"text\":\"测试语音\",\"duration_ms\":1000}"
                                 .getBytes(StandardCharsets.UTF_8);
+            else if (path.endsWith("/ocr") && pageMode > 0)
+                result = ("{\"page_count\":2,\"pages\":[{\"index\":" + (pageMode == 2 ? 0 : 1)
+                        + ",\"text\":\"第二页\",\"finish_reason\":\"stop\"},{\"index\":0,\"text\":\"第一页\",\"finish_reason\":\"stop\"}]}")
+                        .getBytes(StandardCharsets.UTF_8);
             else if (path.endsWith("/ocr"))
                 result =
                         ("  \n{\"page_count\":1,\"pages\":[{\"index\":0,\"text\":\"<｜ref｜>正文<｜/ref｜><｜box｜>[[1,2,3,4]]<｜/box｜>识别文本\",\"finish_reason\":\""

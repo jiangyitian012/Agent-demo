@@ -32,7 +32,10 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 会话使用随机令牌与数据库哈希，账号状态变化即时生效。 */
+/**
+ * 管理端登录与会话服务：验证租户账号、创建会话并在每次认证时检查账号和租户状态。
+ * 初始平台账号由首次启动过程创建，登录密码采用 BCrypt 保存，会话在数据库中保存令牌摘要。
+ */
 @Service
 public class ConsoleAuthServiceImpl implements ConsoleAuthService {
     private final AdminUserMapper users;
@@ -45,11 +48,22 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
     @Value("${AIC4J_BOOTSTRAP_PASSWORD:}") private String bootstrapPassword;
     @Value("${app.security.initial-admin-file:./data/initial-admin.txt}") private String initialAdminFile;
 
+    /**
+     * 注入账号、会话、租户数据访问接口和权限服务。
+     *
+     * @param users 管理端账号数据访问接口
+     * @param sessions 管理端会话数据访问接口
+     * @param tenants 租户基本信息数据访问接口
+     * @param permissions 查询当前账号有效权限的服务
+     */
     public ConsoleAuthServiceImpl(AdminUserMapper users, AdminSessionMapper sessions, TenantMapper tenants, PermissionService permissions) {
         this.users = users; this.sessions = sessions; this.tenants = tenants; this.permissions = permissions;
     }
 
-    /** 首次启动由部署者提供随机初始密码，系统不内置默认密码。 */
+    /**
+     * 没有任何管理账号时初始化平台管理员，并要求首次登录修改密码。
+     * 若未配置初始密码，则生成随机密码并写入受限文件；已有账号时跳过创建。
+     */
     @PostConstruct
     public void bootstrap() {
         dummyHash = encoder.encode(randomToken());
@@ -72,6 +86,14 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         bootstrapPassword = null;
     }
 
+    /**
+     * 创建仅用于首次启动的管理员凭据文件，并设置文件访问权限。
+     * 文件创建或写入失败时抛出异常，写入过程中失败会清理刚创建的文件。
+     *
+     * @param password 本次生成的初始平台管理员密码
+     * @return 凭据文件的规范化绝对路径
+     * @throws IllegalStateException 文件已存在、权限设置或写入失败时抛出
+     */
     private Path writeInitialPassword(String password) {
         Path path = Path.of(initialAdminFile).toAbsolutePath().normalize();
         try {
@@ -90,11 +112,29 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         }
     }
 
+    /**
+     * 验证租户和账号密码并创建会话，不额外限定登录身份类型。
+     *
+     * @param tenantCode 租户编码；空值表示平台账号
+     * @param username 登录账号
+     * @param password 用户输入的密码
+     * @return 登录成功时返回会话令牌与身份；认证失败时返回 null
+     */
     @Transactional
     public LoginResult login(String tenantCode, String username, String password) {
         return login(tenantCode, username, password, null);
     }
 
+    /**
+     * 验证租户、账号密码与所选登录类型，成功后创建有效期为 8 小时的管理端会话。
+     * 连续 5 次密码错误会锁定账号 10 分钟；账号或租户不可用时不创建会话。
+     *
+     * @param tenantCode 租户编码；空值表示平台账号
+     * @param username 登录账号
+     * @param password 用户输入的密码
+     * @param loginType 可选的登录身份类型，用于核对平台、租户管理员或成员入口
+     * @return 登录成功时返回会话令牌与身份；条件不满足时返回 null
+     */
     @Transactional
     public LoginResult login(String tenantCode, String username, String password, String loginType) {
         String code = tenantCode == null ? "" : tenantCode.trim().toLowerCase(Locale.ROOT);
@@ -109,6 +149,7 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
             }
             tenantId = tenant.id;
         }
+        // 在事务中锁定账号，防止并发登录时失败次数及锁定状态被相互覆盖。
         AdminUser user = users.selectOne(new QueryWrapper<AdminUser>()
                 .eq("tenant_id", tenantId).eq("username", username == null ? "" : username.trim())
                 .last("FOR UPDATE"));
@@ -119,6 +160,7 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         LocalDateTime now = LocalDateTime.now();
         boolean valid = encoder.matches(password == null ? "" : password, user.passwordHash);
         if (!Boolean.TRUE.equals(user.enabled) || (user.lockedUntil != null && user.lockedUntil.isAfter(now))) return null;
+        // 错误密码累计到五次后暂时锁定；成功登录会清除失败计数和锁定时间。
         if (!valid) {
             int failures = user.failedAttempts == null ? 1 : user.failedAttempts + 1;
             user.failedAttempts = failures;
@@ -137,6 +179,12 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         return new LoginResult(token, identity(user, session));
     }
 
+    /**
+     * 根据会话令牌恢复管理端身份，并实时校验会话有效期、账号状态、凭据版本和租户状态。
+     *
+     * @param token 客户端提供的原始会话令牌
+     * @return 通过校验的身份；令牌无效、已过期或账号不可用时返回 null
+     */
     public ConsoleIdentity authenticate(String token) {
         if (token == null || token.length() < 32 || token.length() > 150) return null;
         AdminSession session = sessions.selectById(hash(token));
@@ -150,6 +198,12 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         return identity(user, session);
     }
 
+    /**
+     * 组装当前账号、身份范围、工作区、首次改密状态、CSRF 值和实时有效权限。
+     *
+     * @param identity 已认证的管理端身份
+     * @return 管理端会话视图，不包含会话令牌明文或密码摘要
+     */
     public Map<String, Object> view(ConsoleIdentity identity) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("userId", identity.userId()); result.put("username", identity.username());
@@ -162,8 +216,21 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         return result;
     }
 
+    /**
+     * 删除当前身份对应的服务端登录会话。
+     *
+     * @param identity 包含当前会话摘要的已认证身份
+     */
     public void logout(ConsoleIdentity identity) { sessions.deleteById(identity.sessionHash()); }
 
+    /**
+     * 锁定账号并校验旧密码，新密码通过长度要求且不能与旧密码相同。
+     * 修改后清除首次改密标记、更新凭据版本并删除该账号所有旧会话。
+     *
+     * @param identity 当前已认证的管理端身份
+     * @param oldPassword 当前密码
+     * @param newPassword 符合密码策略的新密码
+     */
     @Transactional
     public void changePassword(ConsoleIdentity identity, String oldPassword, String newPassword) {
         AdminUser user = users.selectOne(new QueryWrapper<AdminUser>().eq("id", identity.userId()).last("FOR UPDATE"));
@@ -176,6 +243,12 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         sessions.delete(new QueryWrapper<AdminSession>().eq("user_id", user.id));
     }
 
+    /**
+     * 更新会话工作区；只能选择当前身份所属的权限范围，不能切换到其他租户或平台。
+     *
+     * @param identity 当前已认证的管理端身份
+     * @param tenantId 目标工作区租户标识
+     */
     public void selectWorkspace(ConsoleIdentity identity, long tenantId) {
         if (tenantId != identity.subjectTenantId()) throw new ConsoleAccessDeniedException("不能切换到其他身份平面或租户");
         AdminSession session = sessions.selectById(identity.sessionHash());
@@ -183,21 +256,49 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         session.workspaceTenantId = tenantId; sessions.updateById(session);
     }
 
+    /**
+     * 检查密码至少 12 个字符且 UTF-8 编码长度不超过 72 字节。
+     *
+     * @param password 待校验的登录密码
+     * @throws IllegalArgumentException 密码为空、过短或编码后过长时抛出
+     */
     public static void validatePassword(String password) {
         if (password == null || password.length() < 12 || password.getBytes(StandardCharsets.UTF_8).length > 72)
             throw new IllegalArgumentException("密码至少 12 个字符，UTF-8 长度不能超过 72 字节");
     }
 
+    /**
+     * 检查账号所属范围是否可用；平台范围为 0，其他范围要求租户存在且已启用。
+     *
+     * @param tenantId 账号所属租户标识
+     * @return 平台范围或启用租户返回 true
+     */
     private boolean active(long tenantId) {
         if (tenantId == 0) return true;
         if (tenantId < 0) return false;
         Tenant tenant = tenants.selectById(tenantId);
         return tenant != null && Boolean.TRUE.equals(tenant.enabled);
     }
+    /**
+     * 从账号和会话记录组装当前身份，工作区限制在账号所属范围。
+     *
+     * @param user 已核验的管理端账号
+     * @param session 已核验的登录会话
+     * @return 包含账号、租户、角色、会话摘要和 CSRF 值的身份对象
+     */
     private ConsoleIdentity identity(AdminUser user, AdminSession session) {
         return new ConsoleIdentity(user.id, user.tenantId, user.tenantId, user.username,
                 user.roleName, Boolean.TRUE.equals(user.mustChangePassword), session.id, session.csrfToken);
     }
+    /**
+     * 检查登录页面选择的身份类型是否与账号实际租户范围和角色一致。
+     * 没有指定登录类型时兼容旧请求。
+     *
+     * @param requested 可选的 PLATFORM、TENANT_ADMIN 或 TENANT_MEMBER 登录类型
+     * @param tenantId 账号所属租户标识
+     * @param role 账号实际角色类型
+     * @return 未指定类型或类型与账号匹配时为 true
+     */
     private boolean loginTypeMatches(String requested, long tenantId, String role) {
         if (requested == null || requested.isBlank()) return true;
         if ("PLATFORM".equals(requested)) return tenantId == 0 && role.startsWith("PLATFORM_");
@@ -205,10 +306,21 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
         if ("TENANT_MEMBER".equals(requested)) return tenantId > 0 && "TENANT_MEMBER".equals(role);
         return false;
     }
+    /**
+     * 生成管理端会话使用的随机令牌文本。
+     *
+     * @return 使用 URL 安全 Base64 编码的随机令牌
+     */
     private String randomToken() {
         byte[] bytes = new byte[32]; random.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
+    /**
+     * 计算会话令牌摘要，用于服务端保存和匹配。
+     *
+     * @param value 原始会话令牌
+     * @return SHA-256 十六进制摘要
+     */
     private String hash(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
         catch (Exception error) { throw new IllegalStateException("无法验证登录会话", error); }

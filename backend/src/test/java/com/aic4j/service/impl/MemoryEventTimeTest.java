@@ -8,6 +8,9 @@ import org.junit.jupiter.api.Test;
 
 /** 相对日期应以消息来源时间为基准，模糊日期不猜测。 */
 class MemoryEventTimeTest {
+    /**
+     * 验证明确日期和相对周表达式解析为预期日期范围。
+     */
     @Test
     void resolvesExplicitDatesAndWeeks() {
         LocalDateTime anchor = LocalDateTime.of(2026, 12, 18, 10, 0);

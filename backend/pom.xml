@@ -59,6 +59,18 @@
       <artifactId>tika-parsers-standard-package</artifactId>
       <version>2.9.2</version>
     </dependency>
+    <!-- 本地 OCR 的 Java 适配器与当前平台原生推理库；在独立短生命周期进程中加载。 -->
+    <dependency>
+      <groupId>io.github.mymonstercat</groupId>
+      <artifactId>rapidocr</artifactId>
+      <version>0.0.7</version>
+    </dependency>
+    <dependency>
+      <groupId>io.github.mymonstercat</groupId>
+      <artifactId>rapidocr-onnx-platform</artifactId>
+      <version>0.0.7</version>
+    </dependency>
+
     <dependency>
       <groupId>com.alibaba</groupId>
       <artifactId>dashscope-sdk-java</artifactId>

@@ -25,7 +25,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 原始记忆仅复制到经管理员核对的目标，源记录始终保留。 */
+/**
+ * 历史记忆归属迁移服务：由平台管理员预览并确认后，将原租户的单条记忆复制到指定租户和实体。
+ * 迁移会校验来源指纹、目标挂载和规则，并记录迁移审计；原始记忆保留在历史租户中。
+ */
 @Service
 public class MemoryMigrationServiceImpl implements MemoryMigrationService {
     private static final long LEGACY_TENANT = 1L;
@@ -53,6 +56,31 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
     private final PermissionService permissions;
     private final Object migrationLock = new Object();
 
+    /**
+     * 注入历史记忆、目标租户与规则、接入方实体映射、事务和权限检查依赖。
+     * @param tenants 租户主数据，停用时保留原有数据对应的数据访问接口。
+     * @param legacy 长期记忆条目表，按记忆库和用户标识保存记忆内容对应的数据访问接口。
+     * @param entries 长期记忆条目表，按记忆库和用户标识保存记忆内容对应的数据访问接口。
+     * @param libraries 记忆库基础信息表，保存记忆库名称和描述对应的数据访问接口。
+     * @param rules 记忆规则表，保存事实、事件、画像和技能的抽取规则对应的数据访问接口。
+     * @param details 记忆详情表，保存条目类型、规则字段和有效期状态对应的数据访问接口。
+     * @param events 事件记忆表，保存结构化日期、时区和来源信息对应的数据访问接口。
+     * @param deferred 待核实记忆变更表，保存操作类型和待匹配目标对应的数据访问接口。
+     * @param histories 记忆变更历史表，保存条目修改前的内容和状态对应的数据访问接口。
+     * @param historyEvents 事件历史详情表，保存事件修改前的起止日期对应的数据访问接口。
+     * @param audits 记忆审计表，记录记忆写入、更新、确认和删除操作对应的数据访问接口。
+     * @param migrations 历史记忆迁移审计和幂等记录对应的数据访问接口。
+     * @param keys 第三方接入凭据表，仅保存令牌哈希和展示前缀对应的数据访问接口。
+     * @param scopes 接入凭据与接入方命名空间映射表对应的数据访问接口。
+     * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
+     * @param mounts 智能体记忆库挂载表，保存访问权限和实体标识配置对应的数据访问接口。
+     * @param subjectRows 第三方实体隔离映射表对应的数据访问接口。
+     * @param subjects 第三方实体命名空间管理服务。
+     * @param memory 长期记忆管理、召回与抽取任务实现。
+     * @param transactions 执行数据库事务的事务模板。
+     * @param json 处理 JSON 序列化和解析的工具。
+     * @param permissions 计算角色、租户授权与有效权限的服务。
+     */
     public MemoryMigrationServiceImpl(TenantMapper tenants, LegacyMemoryMapper legacy, MemoryEntryMapper entries,
             MemoryLibraryMapper libraries, MemoryRuleMapper rules, MemoryDetailMapper details,
             MemoryEventMetaMapper events, MemoryDeferredChangeMapper deferred, MemoryHistoryMapper histories,
@@ -68,10 +96,19 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         this.memory = memory; this.transactions = transactions; this.json = json; this.permissions = permissions;
     }
 
+    /**
+     * 分页查询历史租户中尚未归入第三方实体命名空间的记忆，供平台管理员核对。
+     * 查询期间切换到历史租户，结束后恢复平台上下文。
+     *
+     * @param page 页码，下限为 1
+     * @param pageSize 每页数量，限制在 1～100
+     * @return 原始实体、记忆内容、所属规则及分页信息
+     */
     public Map<String, Object> legacy(int page, int pageSize) {
         requirePlatform("read");
         int size = Math.max(1, Math.min(100, pageSize));
         int current = Math.max(1, Math.min(1000000, page));
+        // 只在查询期间使用历史租户上下文；finally 保证结束后恢复平台上下文。
         try {
             TenantContext.set(LEGACY_TENANT);
             List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
@@ -94,6 +131,12 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         } finally { TenantContext.set(0); }
     }
 
+    /**
+     * 查询目标租户可用于人工核对的记忆库、规则和已启用第三方接入凭据。
+     *
+     * @param tenantId 目标租户标识
+     * @return 目标租户的记忆库及其规则、有效接入凭据及其智能体信息
+     */
     public Map<String, Object> targets(long tenantId) {
         requirePlatform("read"); requireTenant(tenantId);
         try {
@@ -118,6 +161,13 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         } finally { TenantContext.set(0); }
     }
 
+    /**
+     * 预览一条历史记忆的迁移目标、内容和历史数量，并计算来源指纹供确认时复核。
+     * 若该目标尚未迁移，还会先检查冲突；本方法不复制或删除记忆。
+     *
+     * @param plan 包含来源条目、目标租户、库、规则、接入凭据及实体标识的迁移计划
+     * @return 来源和目标摘要、历史数量、fingerprint 及是否已迁移标记
+     */
     public Map<String, Object> preview(Plan plan) {
         requirePlatform("read"); validatePlan(plan);
         try {
@@ -137,6 +187,14 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         } finally { TenantContext.set(0); }
     }
 
+    /**
+     * 按已预览计划复制一条历史记忆至目标租户，并在事务中保存详情、历史和迁移审计。
+     * 提交时重新读取并比较来源指纹；同一来源与目标已迁移时返回已有记录，避免重复复制。
+     *
+     * @param plan 包含预览指纹以及已核对目标信息的迁移计划
+     * @return 目标条目标识、是否已迁移和新建时的迁移记录标识
+     * @throws IllegalArgumentException 尚未预览、来源内容变化或目标不符合要求时抛出
+     */
     public Map<String, Object> migrate(final Plan plan) {
         final ConsoleIdentity actor = requirePlatform("write"); validatePlan(plan);
         if (plan.fingerprint() == null || !plan.fingerprint().matches("[0-9a-f]{64}"))
@@ -144,10 +202,18 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         try {
             Snapshot initial = source(plan.sourceEntryId(), false);
             Target destination = target(plan, initial);
+            // 迁移锁和源、目标实体锁一起保护复制；事务内仍重新检查源数据和目标约束。
             synchronized (migrationLock) {
               synchronized (memory.subjectLock(initial.entry.libraryId, initial.entry.userKey)) {
                 synchronized (memory.subjectLock(destination.library.id, destination.subject)) {
-                    return transactions.execute(new TransactionCallback<Map<String, Object>>() {
+                    return transactions.execute(new TransactionCallback<Map<String, Object>>()
+                    {
+                        /**
+                         * 事务内复核来源和目标后复制记忆，并写入迁移与目标库审计记录。
+                         *
+                         * @param status 当前数据库事务状态
+                         * @return 已有迁移或新建迁移的目标标识和状态
+                         */
                         public Map<String, Object> doInTransaction(org.springframework.transaction.TransactionStatus status) {
                             Snapshot current = source(plan.sourceEntryId(), true);
                             if (!fingerprint(current).equals(plan.fingerprint()))
@@ -179,6 +245,15 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         } finally { TenantContext.set(0); }
     }
 
+    /**
+     * 从历史租户读取原始记忆、所属库和规则，以及事件、待关联信息和历史记录。
+     * 已属于第三方命名空间或缺少必要关联的条目不能作为迁移源。
+     *
+     * @param entryId 原始记忆条目标识
+     * @param lock 是否使用数据库行锁读取来源条目
+     * @return 供预览或事务复制使用的来源快照
+     * @throws IllegalArgumentException 来源不存在、已经归属或缺少必要关联时抛出
+     */
     private Snapshot source(long entryId, boolean lock) {
         TenantContext.set(LEGACY_TENANT);
         QueryWrapper<MemoryEntry> query = new QueryWrapper<MemoryEntry>().eq("id", entryId);
@@ -203,6 +278,14 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         return result;
     }
 
+    /**
+     * 校验目标租户、记忆库、规则和启用凭据，并检查目标智能体已挂载相应库和规则。
+     * 画像记忆还要求目标规则包含原字段编码；实体预览使用凭据的接入方命名空间。
+     *
+     * @param plan 用户核对的目标迁移计划
+     * @param source 来源记忆及规则快照
+     * @return 通过归属、类型和挂载校验的目标信息
+     */
     private Target target(Plan plan, Snapshot source) {
         Tenant tenant = requireTenant(plan.targetTenantId()); TenantContext.set(tenant.id);
         MemoryLibrary library = libraries.selectById(plan.targetLibraryId());
@@ -237,6 +320,12 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         result.subject = subjects.preview(scopeId, plan.externalId()); return result;
     }
 
+    /**
+     * 检查目标实体是否已有相同的生效画像字段或相同记忆，存在冲突时拒绝覆盖。
+     *
+     * @param source 来源记忆及状态快照
+     * @param target 已校验的目标库、规则和实体
+     */
     private void checkCollision(Snapshot source, Target target) {
         TenantContext.set(target.tenant.id);
         for (MemoryEntry item : entries.selectList(new QueryWrapper<MemoryEntry>()
@@ -253,12 +342,28 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         }
     }
 
+    /**
+     * 查询同一来源条目是否已经迁移到指定租户、记忆库和目标实体。
+     * 实体标识按字节比较，避免数据库排序规则合并不同实体。
+     *
+     * @param plan 来源与目标租户、记忆库信息
+     * @param subject 目标内部实体标识
+     * @return 已有迁移记录；不存在时为 null
+     */
     private MemoryMigration existing(Plan plan, String subject) {
         return migrations.selectOne(new QueryWrapper<MemoryMigration>().eq("source_entry_id", plan.sourceEntryId())
                 .eq("target_tenant_id", plan.targetTenantId()).eq("target_library_id", plan.targetLibraryId())
                 .apply("CAST(target_subject AS BINARY) = CAST({0} AS BINARY)", subject));
     }
 
+    /**
+     * 为新建的目标记忆复制详情、事件日期、待确认变更及历史记录。
+     * 新记录使用目标规则和智能体；事件来源任务标识不沿用旧租户任务。
+     *
+     * @param source 来源记忆及其扩展与历史快照
+     * @param target 目标库、规则和智能体
+     * @param id 新建的目标记忆条目标识
+     */
     private void copyDetails(Snapshot source, Target target, long id) {
         MemoryDetail copy = new MemoryDetail(); copy.id = id; copy.ruleId = target.rule.id; copy.agentId = target.agent.id;
         copy.sourceId = source.detail.sourceId; copy.type = source.detail.type; copy.fieldName = source.detail.fieldName;
@@ -289,6 +394,12 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         }
     }
 
+    /**
+     * 对来源条目、规则、事件和历史等快照生成指纹，供预览与提交之间检查来源变化。
+     *
+     * @param source 当前读取的历史记忆快照
+     * @return 快照 JSON 的摘要文本
+     */
     private String fingerprint(Snapshot source) {
         try {
             Map<String, Object> values = new LinkedHashMap<String, Object>();
@@ -298,36 +409,71 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
             return hash(json.writeValueAsString(values));
         } catch (Exception error) { throw new IllegalStateException("无法校验原始记忆", error); }
     }
+    /**
+     * 计算迁移快照指纹。
+     *
+     * @param value 序列化后的来源快照文本
+     * @return SHA-256 十六进制摘要
+     */
     private String hash(String value) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8))); }
         catch (Exception error) { throw new IllegalStateException("无法校验记忆", error); }
     }
+    /**
+     * 解析规则字段或挂载规则的 JSON 数组；缺失或非数组内容按空数组处理。
+     *
+     * @param value 已保存的 JSON 文本
+     * @return 数组节点；值为空或不是数组时返回空数组
+     */
     private JsonNode array(String value) {
         try { JsonNode node = json.readTree(value == null || value.isBlank() ? "[]" : value); return node.isArray() ? node : json.createArrayNode(); }
         catch (Exception error) { throw new IllegalArgumentException("规则或挂载配置无效"); }
     }
+    /**
+     * 检查目标租户存在且已启用。
+     *
+     * @param tenantId 目标租户标识
+     * @return 可用的目标租户实体
+     */
     private Tenant requireTenant(long tenantId) {
         Tenant tenant = tenants.selectById(tenantId);
         if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw new IllegalArgumentException("目标租户不可用");
         return tenant;
     }
+    /**
+     * 检查当前身份属于平台范围且具有相应历史迁移权限。
+     *
+     * @param action 迁移权限动作，如 read 或 write
+     * @return 已授权的平台操作人身份
+     */
     private ConsoleIdentity requirePlatform(String action) {
         ConsoleIdentity actor = ConsoleContext.require();
         if (actor.subjectTenantId() != 0 || !permissions.effective(actor).contains("platform.migration." + action))
             throw new ConsoleAccessDeniedException("当前账号无权管理历史迁移");
         return actor;
     }
+    /**
+     * 检查迁移计划是否包含来源、目标、凭据及格式有效的外部实体标识。
+     *
+     * @param plan 待预览或提交的迁移计划
+     */
     private void validatePlan(Plan plan) {
         if (plan == null || plan.sourceEntryId() == null || plan.targetTenantId() == null
                 || plan.targetLibraryId() == null || plan.targetRuleId() == null || plan.accessKeyId() == null)
             throw new IllegalArgumentException("请完整选择来源、目标租户、记忆库、规则和接入凭据");
         MemoryEntityId.require(plan.externalId());
     }
+    /**
+     * 历史记忆快照，汇集原条目、规则、事件扩展和变更历史，供指纹和迁移使用。
+     */
     private static class Snapshot {
         MemoryEntry entry; MemoryLibrary library; MemoryDetail detail; MemoryRule rule;
         MemoryEventMeta event; MemoryDeferredChange deferred; List<MemoryHistory> history;
         Map<Long, MemoryHistoryEvent> historyEvents;
     }
+    /**
+     * 已校验的迁移目标，包括租户、库、规则、智能体、凭据及隔离实体。
+     */
     private static class Target {
         Tenant tenant; MemoryLibrary library; MemoryRule rule; Agent agent; AccessKey key; long scopeId; String subject;
     }

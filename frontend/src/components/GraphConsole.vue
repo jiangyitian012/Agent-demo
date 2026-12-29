@@ -1,105 +1,172 @@
 <script>
 import { request, jsonRequest } from '../api'
 import VisualDebug from './VisualDebug.vue'
-import { hasPermission } from '../permissions'
+import FlowMap from './graph/FlowMap.vue'
+import RetrievalTrace from './graph/RetrievalTrace.vue'
+import ToolApproval from './graph/ToolApproval.vue'
+import { nodeInfo, entities, pretty, submitTurn, needsConfirmation, pendingScopes, rememberScope, sessionNamespace } from './graph/flow'
 
+/**
+ * 普通会话保留正常的记忆写入与外部工具确认能力。与单步调试的 runId 相互独立。
+ * 每轮使用同一个会话标识与用户身份，暂停时冻结实体绑定，恢复时不重复插入用户原话。
+ */
 export default {
-  components: { VisualDebug },
+  components: { VisualDebug, FlowMap, ToolApproval, RetrievalTrace },
+  props: { identity: { type: Object, required: true } },
   data() {
     return {
-      mode: 'debug', agents: [], providers: [], agentId: '', userKey: 'demo-user', sessionId: crypto.randomUUID(),
-      message: '', messages: [], result: null, checkpoints: [], selected: 'nlu', sending: false, error: '',
-      entitiesText: '{}',
-      nodes: [
-        { id: 'nlu', title: 'NLU', subtitle: '自然语言理解', description: '识别本轮意图与摘要' },
-        { id: 'dst', title: 'DST', subtitle: '对话状态跟踪', description: '恢复并更新会话历史' },
-        { id: 'dpl', title: 'DPL', subtitle: '对话策略规划', description: '选择技能及知识、记忆上下文' },
-        { id: 'nlg', title: 'NLG', subtitle: '自然语言生成', description: '调用模型生成最终回复' }
-      ]
+      mode: 'debug', owner: sessionNamespace(this.identity), saved: pendingScopes(), agents: [], agentId: '', userKey: 'demo-user', sessionId: crypto.randomUUID(),
+      message: '', messages: [], result: null, checkpoints: [], selected: 'nlu', selectedIndex: -1,
+      sending: false, error: '', loadError: '', entitiesText: '{}', scope: null, refreshing: false
     }
   },
   async mounted() {
+    if (!this.canRun) return
     try {
-      const values = await Promise.all([request('/catalog/agents'), hasPermission('tenant.models.read') ? request('/models/providers') : Promise.resolve([])])
-      this.agents = values[0]; this.providers = values[1]
+      this.agents = await request('/catalog/agents')
       if (this.agents.length) this.agentId = this.agents[0].id
-    } catch (error) { this.error = error.message }
+    } catch (error) { this.loadError = error.message }
   },
   computed: {
-    activeNode() { return this.nodes.find(function (item) { return item.id === this.selected }, this) },
-    formatted() { return JSON.stringify(this.result ? this.result[this.selected] : { 提示: '发送消息后查看节点结果' }, null, 2) },
+    canRun() {
+      const permissions = this.identity.permissions || []
+      return this.identity.subjectTenantId > 0 && ['tenant.graph.run', 'tenant.agents.read', 'tenant.knowledge.read', 'tenant.memory.read'].every(function (name) { return permissions.includes(name) })
+    },
+    activeNode() { return nodeInfo(this.selected) },
+    trace() { return this.result?.trace || [] },
+    pending() { return needsConfirmation(this.result) },
+    locked() { return this.pending || this.sending || this.refreshing },
+    formatted() {
+      if (!this.result) return ''
+      const node = this.selected
+      const step = this.trace[this.selectedIndex]
+      const detail = { context: 'retrieval', observe: 'observation', commit: 'response' }[node] || node
+      // 同名节点再次执行时，优先展示当时记录的摘要，不混入其他尝试的最终值。
+      if (step && this.trace.slice(this.selectedIndex + 1).some(function (item) { return item.node === node })) return pretty(step)
+      if (node === 'await' && this.pending) return pretty({ status: this.result.status, requestId: this.result.requestId, operationId: this.result.confirmation.operationId })
+      if (!step && this.trace.length) return '本轮未经过该节点。'
+      return pretty({ step, result: this.result[detail] })
+    },
     currentAgent() { return this.agents.find(function (item) { return item.id === this.agentId }, this) }
   },
   methods: {
-    reset() { this.sessionId = crypto.randomUUID(); this.messages = []; this.result = null; this.checkpoints = []; this.error = '' },
+    pretty,
+    reset() {
+      this.sessionId = crypto.randomUUID(); this.messages = []; this.message = ''; this.result = null
+      this.checkpoints = []; this.error = ''; this.scope = null; this.selected = 'nlu'; this.selectedIndex = -1
+    },
+    showChat() { this.mode = 'chat'; this.saved = pendingScopes() },
+    async recover(scope) {
+      if (this.locked) return
+      this.refreshing = true; this.error = ''
+      try {
+        const result = await request('/graph/pending', jsonRequest('POST', scope))
+        rememberScope(scope, result, this.owner)
+        if (result.status === 'NONE') { this.error = '该会话已无待确认操作。'; return }
+        this.reset()
+        this.agentId = scope.agentId; this.userKey = scope.userId; this.sessionId = scope.sessionId
+        this.entitiesText = JSON.stringify(scope.memoryEntities || {}); this.scope = scope
+        // 过期待办会由服务端结束，本次刷新也可能直接取得最终回复。
+        this.refreshing = false
+        await this.accept(result)
+      } catch (error) { this.error = error.message }
+      finally { this.refreshing = false; this.saved = pendingScopes() }
+    },
+    selectNode(id, index) {
+      this.selected = id
+      this.selectedIndex = index >= 0 ? index : this.trace.map(function (item) { return item.node }).lastIndexOf(id)
+    },
     async send() {
-      if (!this.message.trim() || !this.agentId || this.sending) return
+      if (!this.message.trim() || !this.userKey.trim() || !this.agentId || this.locked) return
       const content = this.message.trim()
       this.sending = true; this.error = ''
       try {
-        const memoryEntities = JSON.parse(this.entitiesText || '{}')
-        if (!memoryEntities || Array.isArray(memoryEntities) || typeof memoryEntities !== 'object') throw new Error('记忆实体字段须为 JSON 对象')
-        const result = await request('/graph/chat', jsonRequest('POST', {
-          agentId: this.agentId, userId: this.userKey, sessionId: this.sessionId, message: content, memoryEntities
-        }))
-        this.messages.push({ role: 'user', text: content }, { role: 'assistant', text: result.response })
-        this.message = ''; this.result = result
-        await this.loadCheckpoints()
-      } catch (error) { this.error = error.message } finally { this.sending = false }
+        this.scope = { agentId: this.agentId, userId: this.userKey, sessionId: this.sessionId, memoryEntities: entities(this.entitiesText) }
+        const result = await submitTurn(this, this.scope, { message: content })
+        this.messages.push({ role: 'user', text: content })
+        this.message = ''
+        await this.accept(result)
+      } catch (error) { this.error = error.message; this.saved = pendingScopes() } finally { this.sending = false }
+    },
+    async accept(result) {
+      this.result = result
+      rememberScope(this.scope, result, this.owner); this.saved = pendingScopes()
+      if (!this.pending) this.messages.push({ role: 'assistant', text: result.response || '本次操作已结束。' })
+      const index = this.trace.length - 1
+      this.selectNode(this.pending ? 'await' : this.trace[index]?.node || 'nlu', index)
+      await this.loadCheckpoints()
     },
     async loadCheckpoints() {
+      if (this.refreshing) return
+      this.refreshing = true
       try {
         const params = new URLSearchParams({ agentId: String(this.agentId), userKey: this.userKey, sessionId: this.sessionId })
         this.checkpoints = await request('/graph/history?' + params.toString())
-      } catch (error) { this.error = error.message }
+      } catch (error) { this.error = error.message } finally { this.refreshing = false }
     },
     async clearCheckpoints() {
-      if (!window.confirm('确定删除当前会话的检查点吗？此操作无法撤销。')) return
+      if (this.locked || !window.confirm('确定删除当前会话的检查点吗？此操作无法撤销。')) return
+      this.refreshing = true
       try {
         const params = new URLSearchParams({ agentId: String(this.agentId), userKey: this.userKey, sessionId: this.sessionId })
         await request('/graph/history?' + params.toString(), { method: 'DELETE' })
         this.reset()
-      } catch (error) { this.error = error.message }
-    },
-    show(value) { return JSON.stringify(value, null, 2) }
+      } catch (error) { this.error = error.message } finally { this.refreshing = false }
+    }
   }
 }
 </script>
 
 <template>
-  <div class="tabs"><button :class="{ selected: mode === 'debug' }" @click="mode = 'debug'">可视化单步调试</button><button :class="{ selected: mode === 'chat' }" @click="mode = 'chat'">普通对话与检查点</button></div>
-  <VisualDebug v-if="mode === 'debug'" />
+  <div v-if="!canRun" class="error">当前账号需要图运行、智能体查看、知识库查看和记忆库查看权限。</div>
   <template v-else>
-  <div class="page-heading"><div><div class="eyebrow">AI 工作空间</div><h1>图流程调试</h1><p>运行一次对话，观察状态如何在四个节点之间流转。</p></div><button class="subtle" @click="reset">＋ 新建会话</button></div>
-  <div v-if="error" class="error">{{ error }}</div>
+  <div class="tabs"><button :class="{ selected: mode === 'debug' }" @click="mode = 'debug'">可视化单步调试</button><button :class="{ selected: mode === 'chat' }" @click="showChat">普通对话与检查点<span v-if="saved.length"> · {{ saved.length }} 待核对</span></button></div>
+  <VisualDebug v-if="mode === 'debug'" :agents="agents" :identity="identity" :load-error="loadError" />
+  <template v-else>
+  <div class="page-heading"><div><div class="eyebrow">AI 工作空间</div><h1>图流程调试</h1><p>普通对话使用真实会话，按权限处理长期记忆。外部动作需要逐项确认。</p></div><button class="subtle" :disabled="locked" @click="reset">＋ 新建会话</button></div>
+  <div v-if="error || loadError" class="error">{{ error || loadError }}</div>
+  <section v-if="!pending && saved.length" class="resume-actions card">
+    <strong>恢复未完成的工具确认</strong>
+    <p>按原用户和实体重新核验。页面不会自动批准操作。</p>
+    <button v-for="entry in saved" :key="entry.sessionId" type="button" :disabled="locked" class="subtle" @click="recover(entry)">
+      智能体 {{ entry.agentId }} · {{ entry.userId }} · 会话 {{ entry.sessionId.slice(0, 8) }}
+    </button>
+  </section>
   <section class="card flow-card">
-    <div class="card-head"><div><h2>对话处理流程</h2><p>点击节点查看最近一次执行结果</p></div><span class="pill">RedisSaver 已启用</span></div>
-    <div class="flow">
-      <template v-for="(node, index) in nodes" :key="node.id"><button class="node" :class="{ chosen: selected === node.id }" @click="selected = node.id"><span class="node-number">0{{ index + 1 }}</span><strong>{{ node.title }}</strong><span>{{ node.subtitle }}</span><small>{{ node.description }}</small></button><div v-if="index < nodes.length - 1" class="flow-arrow">→</div></template>
+    <div class="card-head"><div><h2>对话处理流程</h2><p>节点按职责分组，选中节点或某次执行查看详情。</p></div><span class="pill">{{ pending ? '等待用户确认' : sending ? '正在执行' : result ? '本轮已结束' : '等待提问' }}</span></div>
+    <div class="chart">
+      <FlowMap :trace="trace" :next="pending ? 'await' : ''" :selected="selected" :selected-index="selectedIndex" :complete="!!result && !pending" @select="selectNode" />
+      <RetrievalTrace :retrieval="result?.retrieval" :observation="result?.observation" />
     </div>
-    <p class="flow-explanation">DPL 后会按权限选择技能并调整资源计划，再决定直接回复或先读取知识与记忆。检查点历史中可查看实际路径。</p>
   </section>
   <div class="workspace">
     <section class="card chat-panel">
       <div class="card-head"><div><h2>对话调试</h2><p>{{ currentAgent ? currentAgent.provider + ' / ' + currentAgent.model : '请选择智能体' }}</p></div><span class="live-dot">● 本地</span></div>
-      <div class="settings"><label>智能体<select v-model="agentId" @change="reset"><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select></label><label>实体 ID / userId<input v-model="userKey" @change="reset"></label></div>
-      <details class="memory-entities"><summary>记忆实体字段（可选）</summary><input v-model="entitiesText" @change="reset" placeholder='例如 {"userId":"用户001"}'><p>切换实体字段后会自动创建新会话。</p></details>
+      <div class="settings"><label>智能体<select v-model="agentId" :disabled="locked" @change="reset"><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select></label><label>实体 ID / userId<input v-model="userKey" :disabled="locked" @change="reset"></label></div>
+      <details class="memory-entities"><summary>记忆实体字段（可选）</summary><input v-model="entitiesText" :disabled="locked" @change="reset" placeholder='例如 {"userId":"用户001"}'><p>切换实体字段后会自动创建新会话。</p></details>
       <div class="conversation">
-        <div v-if="!messages.length" class="welcome"><div class="welcome-icon">✦</div><strong>开始一段对话</strong><p v-if="currentAgent && currentAgent.provider === 'DEMO'">当前为演示模式，回复由本地生成。</p><p v-else>发送消息后可查看节点结果与检查点。</p></div>
+        <div v-if="!messages.length && !pending" class="welcome"><div class="welcome-icon">✦</div><strong>开始一段对话</strong><p v-if="currentAgent && currentAgent.provider === 'DEMO'">当前为演示模式，回复由本地生成。</p><p v-else>发送消息后可查看节点结果与检查点。</p></div>
         <div v-for="(item, index) in messages" :key="index" class="message" :class="item.role"><div class="avatar">{{ item.role === 'user' ? '我' : 'AI' }}</div><div><small>{{ item.role === 'user' ? '用户' : '智能体' }}</small><div class="bubble">{{ item.text }}</div></div></div>
       </div>
-      <form class="composer" @submit.prevent="send"><textarea v-model="message" rows="3" placeholder="输入消息，按 Ctrl + Enter 发送" @keydown.ctrl.enter.prevent="send"></textarea><div><span>会话 {{ sessionId.slice(0, 8) }}</span><button class="primary" :disabled="sending || !agentId">{{ sending ? '运行中…' : '发送消息' }}</button></div></form>
+      <div v-if="pending" class="tool-slot"><ToolApproval :action="result.confirmation" :scope="scope" @resolved="accept" @working="sending = $event" /></div>
+      <form v-else class="composer" @submit.prevent="send"><textarea v-model="message" rows="3" placeholder="输入消息，按 Ctrl + Enter 发送" @keydown.ctrl.enter.prevent="send"></textarea><div><span>会话 {{ sessionId.slice(0, 8) }}</span><button class="primary" :disabled="locked || !agentId || !userKey.trim() || !message.trim()">{{ sending ? '运行中…' : '发送消息' }}</button></div></form>
     </section>
     <section class="card inspect-panel">
       <div class="card-head"><div><h2>运行结果</h2><p>当前节点 · {{ activeNode ? activeNode.subtitle : '' }}</p></div><span class="node-tag">{{ selected.toUpperCase() }}</span></div>
-      <pre>{{ formatted }}</pre>
-      <div v-if="result" class="context-summary"><span>知识命中 {{ result.evidence.length }}</span><span>记忆条目 {{ result.memories.length }}</span><span>第 {{ result.dst.turn }} 轮</span></div>
-      <div class="checkpoint-head"><div><h2>检查点历史</h2><p>来自 RedisSaver 的真实图状态</p></div><div><button class="subtle" :disabled="!result" @click="clearCheckpoints">删除</button> <button class="subtle" :disabled="!result" @click="loadCheckpoints">刷新</button></div></div>
+      <p class="node-purpose">{{ activeNode.purpose }}</p>
+      <p class="node-purpose" v-if="result?.requestId">本轮请求 ID　{{ result.requestId }}</p><pre v-if="result">{{ formatted }}</pre>
+      <div v-if="result" class="context-summary"><span>知识命中 {{ result.evidence?.length || 0 }}</span><span>记忆条目 {{ result.memories?.length || 0 }}</span><span>第 {{ result.dst?.turn ?? "—" }} 轮</span></div>
+      <div class="checkpoint-head"><div><h2>检查点历史</h2><p>来自 RedisSaver 的真实图状态</p></div><div><button class="subtle" :disabled="!result || locked" @click="clearCheckpoints">删除</button> <button class="subtle" :disabled="!result || locked" @click="loadCheckpoints">刷新</button></div></div>
       <div class="checkpoint-list">
         <div v-if="!checkpoints.length" class="empty compact">发送消息后显示检查点</div>
-        <details v-for="(item, index) in checkpoints" :key="item.checkpointId + index"><summary><strong>{{ item.node || 'START' }}</strong><span>下一个 {{ item.next || 'END' }}</span><small>{{ item.checkpointId.slice(0, 8) }}</small></summary><pre>{{ show(item.state) }}</pre></details>
+        <details v-for="(item, index) in checkpoints" :key="item.checkpointId + index"><summary><strong>{{ item.node || 'START' }}</strong><span>下一个 {{ item.next || 'END' }}</span><small>{{ item.checkpointId.slice(0, 8) }}</small></summary><pre>{{ pretty(item.state) }}</pre></details>
       </div>
     </section>
   </div>
   </template>
+  </template>
 </template>
+<style scoped>
+.resume-actions{padding:16px 22px;margin-bottom:18px}.resume-actions button{margin:8px 8px 0 0;white-space:normal;overflow-wrap:anywhere}
+.chart,.tool-slot,.node-purpose{padding:0 22px 18px}.node-purpose{color:#516880;font-size:13px;line-height:1.7}.inspect-panel,.chat-panel{min-width:0}.tabs{flex-wrap:wrap}
+</style>

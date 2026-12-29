@@ -8,6 +8,10 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 /** 分离定时任务的执行线程，避免大文档索引阻塞记忆抽取。 */
 @Configuration
 public class SchedulerConfig {
+    /**
+     * 处理任务调度器相关数据，并返回处理结果。
+     * @return 返回本次处理得到的任务调度器对象或结果。
+     */
     @Bean
     public TaskScheduler taskScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();

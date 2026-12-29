@@ -4,15 +4,32 @@ import com.aic4j.entity.ModelConfig;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.apache.ibatis.annotations.Param;
 
-/** 模型配置的 MyBatis-Plus 数据访问接口。 */
+/**
+ * 模型配置的 MyBatis-Plus 数据访问接口。
+ * 对话模型配置表，保存服务商、模型标识和加密后的密钥；对应实体 ModelConfig、数据表 ai_model_config。
+ * 继承 MyBatis-Plus BaseMapper 的基础读写操作；接口中声明的其他查询按其方法说明执行。
+ */
 public interface ModelConfigMapper extends BaseMapper<ModelConfig> {
-    /** 按服务商和模型查询配置，避免重复模型配置。 */
+    /**
+     * 查询相同服务商和模型的第一条配置，用于创建或修改时检查重复。
+     *
+     * @param provider 服务商编码
+     * @param model 服务商模型标识
+     * @param excludeId 修改时排除的当前配置标识；null 表示不排除
+     * @return 匹配的模型配置；没有匹配时返回 null
+     */
     ModelConfig findDuplicate(
             @Param("provider") String provider,
             @Param("model") String model,
             @Param("excludeId") Long excludeId);
 
-    /** 根据服务商和模型查询可用于调用的连接配置。 */
+    /**
+     * 按服务商和模型标识查找可用于模型调用的第一条配置。
+     *
+     * @param provider 服务商编码
+     * @param model 服务商模型标识
+     * @return 匹配的连接配置；没有匹配时返回 null
+     */
     ModelConfig findByProviderAndModel(
             @Param("provider") String provider, @Param("model") String model);
 }
