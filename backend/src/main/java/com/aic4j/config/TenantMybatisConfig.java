@@ -76,9 +76,14 @@ public class TenantMybatisConfig {
         return result;
     }
 
-    /** 只追加隔离列和调整唯一索引；已有记录归入 aiLanggraph，不移动或删除原数据。
-     * @param dataSource 数据库连接池。
-     * @throws Exception 数据处理、模型调用或外部依赖执行失败时抛出。
+    /**
+     * 补齐旧库缺失的租户、记忆和知识库字段，并将唯一索引调整为租户内唯一。
+     * <p>
+     * 先核实历史租户，再为缺列的表写入与初始化脚本一致的字段说明。
+     * 已存在的列保留原定义，存量注释由 upgrade_column_comments.sql 单独更新。
+     *
+     * @param dataSource 当前应用数据源。
+     * @throws Exception 历史租户归属冲突或表结构升级失败时中止启动。
      */
     private void upgradeExistingTables(DataSource dataSource) throws Exception {
         try (Connection connection = dataSource.getConnection()) {
@@ -94,9 +99,12 @@ public class TenantMybatisConfig {
                     present = columns.next();
                 }
                 if (!present) {
+                    // 旧表没有租户标识，默认值 1 只用于接收原 aiLanggraph 工作区的数据。
                     try (Statement statement = connection.createStatement()) {
                         statement.execute("ALTER TABLE `" + table
-                                + "` ADD COLUMN tenant_id BIGINT NOT NULL DEFAULT 1, ADD INDEX idx_aic4j_tenant (tenant_id)");
+                                + "` ADD COLUMN tenant_id BIGINT NOT NULL DEFAULT 1 "
+                                + "COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1', "
+                                + "ADD INDEX idx_aic4j_tenant (tenant_id)");
                     }
                 }
             }
@@ -106,7 +114,8 @@ public class TenantMybatisConfig {
                     "aic4j_memory_semantic_config", "rerank_model_id")) { hasRerank = columns.next(); }
             if (!hasRerank) {
                 try (Statement statement = connection.createStatement()) {
-                    statement.execute("ALTER TABLE aic4j_memory_semantic_config ADD COLUMN rerank_model_id BIGINT NULL");
+                    statement.execute("ALTER TABLE aic4j_memory_semantic_config ADD COLUMN rerank_model_id BIGINT NULL "
+                            + "COMMENT '重排序（Rerank）模型配置 ID；NULL=未设置'");
                 } catch (java.sql.SQLException error) {
                     // 多实例同时升级时，仅在另一实例已添加同一列的情况下继续。
                     try (ResultSet columns = metadata.getColumns(connection.getCatalog(), null,

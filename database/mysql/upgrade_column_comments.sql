@@ -63,6 +63,11 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_access_key_scope','id','关联的接入凭据 ID'),
   ('aic4j_access_key_scope','scope_id','接入方命名空间 ID'),
   ('aic4j_access_key_scope','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
+  ('aic4j_access_skill_scope','id','凭据技能授权主键 ID，自动递增'),
+  ('aic4j_access_skill_scope','tenant_id','所属租户 ID'),
+  ('aic4j_access_skill_scope','access_key_id','授权的第三方接入凭据 ID'),
+  ('aic4j_access_skill_scope','skill_id','允许该凭据使用的技能 ID'),
+  ('aic4j_access_skill_scope','created_at','授权创建时间'),
   ('aic4j_admin_session','id','管理会话令牌的哈希摘要'),
   ('aic4j_admin_session','user_id','关联的管理账号 ID'),
   ('aic4j_admin_session','credential_version','账号凭据版本，修改密码或状态后递增以使旧会话失效'),
@@ -92,7 +97,7 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_agent_options','voice_id','语音合成音色：stella=海星女声，tide=暗潮男声；默认 stella'),
   ('aic4j_agent_options','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
   ('aic4j_agent_plugin','id','智能体工具配置主键 ID；自动递增'),
-  ('aic4j_agent_plugin','tenant_id','所属租户 ID；默认 1'),
+  ('aic4j_agent_plugin','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
   ('aic4j_agent_plugin','agent_id','挂载工具的智能体 ID'),
   ('aic4j_agent_plugin','tool_id','第三方请求使用的工具 ID'),
   ('aic4j_agent_plugin','name','工具名称'),
@@ -105,11 +110,24 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_agent_plugin','enabled','是否启用：1=启用，0=停用；默认 1'),
   ('aic4j_agent_plugin','created_at','创建时间'),
   ('aic4j_agent_plugin','updated_at','最后更新时间'),
+  ('aic4j_agent_skill','id','智能体技能挂载主键 ID，自动递增'),
+  ('aic4j_agent_skill','tenant_id','所属租户 ID'),
+  ('aic4j_agent_skill','agent_id','所属智能体 ID'),
+  ('aic4j_agent_skill','skill_id','挂载的技能 ID'),
+  ('aic4j_agent_skill','version_id','固定使用的已发布技能版本 ID'),
+  ('aic4j_agent_skill','trigger_mode','触发方式：AUTO=自动发现，EXPLICIT=仅显式指定；默认 AUTO'),
+  ('aic4j_agent_skill','priority','匹配优先级，数字越小越优先；默认 100'),
+  ('aic4j_agent_skill','enabled','挂载是否启用：1=启用，0=停用；默认 1'),
+  ('aic4j_agent_skill','created_at','挂载创建时间'),
+  ('aic4j_agent_skill','updated_at','最近修改时间'),
   ('aic4j_external_subject','id','内部隔离实体 ID'),
   ('aic4j_external_subject','access_key_id','关联的第三方接入凭据 ID'),
   ('aic4j_external_subject','external_id','接入方传入的外部实体标识'),
   ('aic4j_external_subject','created_at','创建时间'),
   ('aic4j_external_subject','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
+  ('aic4j_graph_policy','id','关联的智能体 ID，沿用智能体主键'),
+  ('aic4j_graph_policy','tenant_id','所属租户 ID，由当前授权上下文提供'),
+  ('aic4j_graph_policy','review_mode','回答校对策略，EVIDENCE=有知识证据时校对（默认），ALWAYS=始终校对，OFF=不额外调用模型校对'),
   ('aic4j_kb_chunk','id','知识分片主键 ID；自动递增'),
   ('aic4j_kb_chunk','knowledge_id','关联的知识库 ID'),
   ('aic4j_kb_chunk','document_id','关联的知识文档 ID'),
@@ -179,6 +197,17 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_kb_task','available_at','待处理任务可执行时间；处理中用于记录领取时间；NULL=未设置'),
   ('aic4j_kb_task','created_at','创建时间；NULL=未设置'),
   ('aic4j_kb_task','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
+  ('aic4j_kb_unit','id','完整知识条目主键 ID；自动递增'),
+  ('aic4j_kb_unit','knowledge_id','所属知识库 ID'),
+  ('aic4j_kb_unit','document_id','所属文档 ID'),
+  ('aic4j_kb_unit','version_id','所属文档版本 ID；不同版本的条目相互独立'),
+  ('aic4j_kb_unit','unit_no','完整条目在该文档版本中的顺序，从 1 开始'),
+  ('aic4j_kb_unit','title','完整条目的标题，例如菜品名称或合同条款标题'),
+  ('aic4j_kb_unit','content','完整条目正文，按原文顺序保存'),
+  ('aic4j_kb_unit','pages_json','来源 PDF 物理页码数组的 JSON；空数组表示页码未知'),
+  ('aic4j_kb_unit','source_resource_id','版本使用的原始文件资源 ID；NULL=未保存关联或旧文档'),
+  ('aic4j_kb_unit','created_at','条目创建时间'),
+  ('aic4j_kb_unit','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
   ('aic4j_kb_version','id','知识文档版本主键 ID；自动递增'),
   ('aic4j_kb_version','knowledge_id','关联的知识库 ID'),
   ('aic4j_kb_version','document_id','关联的知识文档 ID'),
@@ -294,10 +323,10 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_memory_rule','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
   ('aic4j_memory_semantic_config','id','关联的记忆库 ID'),
   ('aic4j_memory_semantic_config','embedding_model_id','向量化（Embedding）模型配置 ID'),
+  ('aic4j_memory_semantic_config','rerank_model_id','重排序（Rerank）模型配置 ID；NULL=未设置'),
   ('aic4j_memory_semantic_config','enabled','启用状态：1=启用，0=停用；默认 1'),
   ('aic4j_memory_semantic_config','updated_at','最后更新时间'),
   ('aic4j_memory_semantic_config','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
-  ('aic4j_memory_semantic_config','rerank_model_id','重排序（Rerank）模型配置 ID；NULL=未设置'),
   ('aic4j_memory_task','id','记忆抽取任务主键 ID；自动递增'),
   ('aic4j_memory_task','library_id','关联的记忆库 ID'),
   ('aic4j_memory_task','agent_id','关联的智能体 ID'),
@@ -327,6 +356,89 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_permission_catalog','group_name','权限所属分组名称'),
   ('aic4j_permission_catalog','enabled','启用状态：1=启用，0=停用；默认 1'),
   ('aic4j_permission_catalog','sort_order','权限目录展示排序号，数字越小越靠前；默认 0'),
+  ('aic4j_rag_cell','id','结构化表格单元格主键，自动递增'),
+  ('aic4j_rag_cell','tenant_id','所属租户 ID，由服务端认证上下文写入'),
+  ('aic4j_rag_cell','table_id','所属结构化表格 ID'),
+  ('aic4j_rag_cell','column_id','所属表格列 ID'),
+  ('aic4j_rag_cell','source_row','原始行号，从 1 开始'),
+  ('aic4j_rag_cell','source_column','原始列号，从 1 开始'),
+  ('aic4j_rag_cell','value_type','值类型：MISSING=缺失，EMPTY=空值，TEXT=文本，NUMBER=数值，DATETIME=日期，BOOLEAN=布尔，ERROR=错误'),
+  ('aic4j_rag_cell','raw_value','单元格原始内容；空字符串表示原值为空或不可读取'),
+  ('aic4j_rag_cell','display_value','按照源文档格式生成的显示值'),
+  ('aic4j_rag_cell','number_value','可靠数值的十进制文本；NULL=没有可用数值'),
+  ('aic4j_rag_cell','date_value','可靠的日期时间；NULL=没有可用日期'),
+  ('aic4j_rag_cell','formula_text','原始公式；空字符串表示单元格不是公式'),
+  ('aic4j_rag_cell','reliable','值可靠性：0=公式、错误或精度不确定，1=可直接匹配；默认 1'),
+  ('aic4j_rag_cell','hidden_row','行可见性：0=可见，1=隐藏；默认 0'),
+  ('aic4j_rag_column','id','结构化表格列主键，自动递增'),
+  ('aic4j_rag_column','tenant_id','所属租户 ID，由服务端认证上下文写入'),
+  ('aic4j_rag_column','table_id','所属结构化表格 ID'),
+  ('aic4j_rag_column','source_column','原始列号，从 1 开始'),
+  ('aic4j_rag_column','header_text','原始表头文本，空字符串表示表头为空'),
+  ('aic4j_rag_column','reliable','精确匹配可靠性：0=存在不确定内容，1=当前值可直接匹配；默认 1'),
+  ('aic4j_rag_grant','id','版本授权记录主键，自动递增'),
+  ('aic4j_rag_grant','tenant_id','所属租户 ID，由服务端可信身份写入'),
+  ('aic4j_rag_grant','key_id','第三方接入凭据 ID，不使用共享身份空间代替'),
+  ('aic4j_rag_grant','version_id','授权的文档版本 ID，新版本须重新授权'),
+  ('aic4j_rag_grant','allow_text','全文召回权限，包含可能敏感的表格原文：0=禁止，1=允许，默认禁止'),
+  ('aic4j_rag_grant','allow_stats','全表统计权限：0=禁止，1=允许，默认禁止，不包含明细权限'),
+  ('aic4j_rag_grant','updated_by','最近操作的租户成员账号 ID'),
+  ('aic4j_rag_grant','updated_at','授权最近修改时间，精确至微秒'),
+  ('aic4j_rag_import_job','id','文档导入任务主键，自动递增'),
+  ('aic4j_rag_import_job','tenant_id','所属租户 ID，由服务端认证上下文写入'),
+  ('aic4j_rag_import_job','knowledge_id','目标知识库 ID'),
+  ('aic4j_rag_import_job','resource_id','已保存的原始文件资源 ID'),
+  ('aic4j_rag_import_job','version_id','生成的草稿版本 ID；NULL=尚未生成'),
+  ('aic4j_rag_import_job','title','导入文件的显示标题'),
+  ('aic4j_rag_import_job','request_key','同租户和知识库范围内的请求幂等键'),
+  ('aic4j_rag_import_job','status','任务状态：QUEUED=等待，PROCESSING=解析中，INDEXING=索引中，READY=可发布，READY_WITH_WARNING=可发布但存在提示，FAILED=失败'),
+  ('aic4j_rag_import_job','stage','处理阶段：PARSE=解析，OCR=图文识别，VERIFY=校验写入，INDEX=索引，DONE=完成'),
+  ('aic4j_rag_import_job','lease_token','当前任务租约标识；默认空字符串表示无租约'),
+  ('aic4j_rag_import_job','lease_until','租约到期时间；NULL=没有租约'),
+  ('aic4j_rag_import_job','retry_count','已发生的恢复次数；默认 0 表示尚未恢复'),
+  ('aic4j_rag_import_job','warning_text','文档质量提示；默认空字符串表示没有已发现的提示'),
+  ('aic4j_rag_import_job','last_error','面向用户的错误摘要；默认空字符串表示无错误'),
+  ('aic4j_rag_import_job','created_at','任务创建时间'),
+  ('aic4j_rag_import_job','updated_at','任务最后更新时间'),
+  ('aic4j_rag_import_target','job_id','关联的导入任务 ID，同时作为主键'),
+  ('aic4j_rag_import_target','tenant_id','所属租户 ID，由服务端认证上下文写入'),
+  ('aic4j_rag_import_target','knowledge_id','目标知识库 ID'),
+  ('aic4j_rag_import_target','document_id','需要创建新版本的已有文档 ID'),
+  ('aic4j_rag_import_target','expected_version_id','任务创建时当前发布版本 ID；NULL=当时没有发布版本'),
+  ('aic4j_rag_import_target','draft_version_id','本次任务生成的草稿版本 ID；NULL=草稿尚未创建'),
+  ('aic4j_rag_ocr_checkpoint','id','OCR 断点主键，自动递增'),
+  ('aic4j_rag_ocr_checkpoint','tenant_id','所属租户 ID，从后台任务上下文获取'),
+  ('aic4j_rag_ocr_checkpoint','job_id','自动导入任务 ID，仅在本次任务重试时复用'),
+  ('aic4j_rag_ocr_checkpoint','image_hash','图片内容 SHA-256 十六进制摘要，同一任务内定位相同图像'),
+  ('aic4j_rag_ocr_checkpoint','engine_version','本地识别模型及预处理版本，版本变化后重新识别'),
+  ('aic4j_rag_ocr_checkpoint','recognized_text','已确认完成的图片识别文本，空文本表示没有检测到文字'),
+  ('aic4j_rag_ocr_checkpoint','created_at','断点写入时间，任务提交后删除临时识别数据'),
+  ('aic4j_rag_table','id','结构化表格主键，自动递增'),
+  ('aic4j_rag_table','tenant_id','所属租户 ID，由服务端认证上下文写入'),
+  ('aic4j_rag_table','knowledge_id','所属知识库 ID'),
+  ('aic4j_rag_table','document_id','所属文档 ID'),
+  ('aic4j_rag_table','version_id','所属文档版本 ID'),
+  ('aic4j_rag_table','sheet_name','原始工作表名称或文档表格的来源名称'),
+  ('aic4j_rag_table','sheet_index','原始工作表或文档表格序号，从 0 开始'),
+  ('aic4j_rag_table','header_row','候选表头的原始行号，从 1 开始'),
+  ('aic4j_rag_table','row_count','已读取的数据行数，Excel 跳过全空行；默认 0 表示尚无数据行'),
+  ('aic4j_rag_table','column_count','候选表头范围内的列数；默认 0 表示尚无列'),
+  ('aic4j_rag_table','complete','解析状态：0=尚未完整读取，1=已完整读取；默认 0'),
+  ('aic4j_rag_table','complex_header','结构可靠性：0=未检测到不确定结构，1=包含合并或图片等不确定结构；默认 0'),
+  ('aic4j_rag_table','hidden_sheet','工作表可见性：0=可见，1=隐藏；默认 0'),
+  ('aic4j_rag_table','created_at','创建时间'),
+  ('aic4j_rag_window','id','行列授权主键，自增'),
+  ('aic4j_rag_window','tenant_id','可信租户编号，禁止客户端指定'),
+  ('aic4j_rag_window','key_id','接入凭据编号，不共享其他凭据的权限'),
+  ('aic4j_rag_window','version_id','发布版本编号，发布新版本后须重新设置'),
+  ('aic4j_rag_window','table_id','本版本内唯一获准访问的表格编号'),
+  ('aic4j_rag_window','first_row','授权起始原始行号，包含本行，不得包含表头'),
+  ('aic4j_rag_window','last_row','授权结束原始行号，包含本行，空白行不计入快照'),
+  ('aic4j_rag_window','row_count','授权时核对的有效数据行数，读取时必须一致'),
+  ('aic4j_rag_window','column_list','允许读取和计算的字段编号，英文逗号分隔，禁止空集合'),
+  ('aic4j_rag_window','allow_rows','投影明细权限，0=禁止，1=允许，默认禁止'),
+  ('aic4j_rag_window','allow_stats','授权行列内统计，0=禁止，1=允许，默认禁止'),
+  ('aic4j_rag_window','allow_group','分组统计，0=禁止，1=允许，默认禁止且必须先开统计'),
   ('aic4j_rbac_init','id','已初始化权限的租户 ID'),
   ('aic4j_rbac_init','completed_at','初始化完成时间'),
   ('aic4j_rbac_role','id','角色主键 ID；自动递增'),
@@ -366,6 +478,78 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_security_audit','action','管理操作：TENANT_CREATE=创建租户，TENANT_ENABLE=启用租户，TENANT_DISABLE=停用租户，TENANT_ADMIN_CREATE=创建租户管理员，TENANT_ADMIN_ENABLE=启用租户管理员，TENANT_ADMIN_DISABLE=停用租户管理员，TENANT_ADMIN_PASSWORD_RESET=重置租户管理员密码，USER_CREATE=创建成员，USER_ENABLE=启用成员，USER_DISABLE=停用成员，USER_PASSWORD_RESET=重置成员密码，ROLE_CREATE=创建角色，ROLE_UPDATE=修改角色，ROLE_DELETE=删除角色，ROLE_GRANTS=角色授权，USER_ROLES=分配角色，TENANT_GRANTS=租户授权，PERMISSION_UPDATE=修改权限目录'),
   ('aic4j_security_audit','target_id','管理操作涉及的目标记录 ID；NULL=未设置'),
   ('aic4j_security_audit','created_at','创建时间'),
+  ('aic4j_skill','id','技能主键 ID，自动递增'),
+  ('aic4j_skill','tenant_id','所属租户 ID，运行时由服务端身份确定'),
+  ('aic4j_skill','code','技能唯一编码，使用小写字母、数字和连字符'),
+  ('aic4j_skill','name','技能显示名称'),
+  ('aic4j_skill','description','技能用途及适用场景描述'),
+  ('aic4j_skill','category','技能分类；空字符串表示未分类'),
+  ('aic4j_skill','enabled','技能是否启用：1=启用，0=停用；默认 1'),
+  ('aic4j_skill','created_at','创建时间'),
+  ('aic4j_skill','updated_at','最近修改时间'),
+  ('aic4j_skill_asset','id','技能资源主键 ID，自动递增'),
+  ('aic4j_skill_asset','tenant_id','所属租户 ID'),
+  ('aic4j_skill_asset','version_id','所属技能版本 ID'),
+  ('aic4j_skill_asset','file_path','技能包内相对路径，仅允许 references、assets 或 scripts 目录'),
+  ('aic4j_skill_asset','file_content','技能资源文件内容'),
+  ('aic4j_skill_asset','file_size','文件大小，单位为字节'),
+  ('aic4j_skill_evaluation','id','技能评估记录主键 ID，自动递增'),
+  ('aic4j_skill_evaluation','tenant_id','所属租户 ID'),
+  ('aic4j_skill_evaluation','skill_id','被评估技能 ID'),
+  ('aic4j_skill_evaluation','version_id','本次使用的技能版本 ID'),
+  ('aic4j_skill_evaluation','case_id','测试用例 ID'),
+  ('aic4j_skill_evaluation','agent_id','运行测试的智能体 ID'),
+  ('aic4j_skill_evaluation','status','评估状态：RUNNING=运行中，PASS=通过，FAIL=未通过，MANUAL=待人工评估，ERROR=执行出错'),
+  ('aic4j_skill_evaluation','elapsed_ms','执行耗时，单位毫秒；NULL=尚未结束'),
+  ('aic4j_skill_evaluation','input_tokens','模型输入 Token 数；NULL=模型未提供或尚未统计'),
+  ('aic4j_skill_evaluation','output_tokens','模型输出 Token 数；NULL=模型未提供或尚未统计'),
+  ('aic4j_skill_evaluation','created_at','评估开始时间'),
+  ('aic4j_skill_evaluation','completed_at','评估结束时间；NULL=尚未结束'),
+  ('aic4j_skill_permission_init','id','完成技能权限初始化的租户 ID'),
+  ('aic4j_skill_permission_init','completed_at','技能权限初始化完成时间'),
+  ('aic4j_skill_review','id','技能审核记录主键 ID，自动递增'),
+  ('aic4j_skill_review','tenant_id','所属租户 ID'),
+  ('aic4j_skill_review','skill_id','所属技能 ID'),
+  ('aic4j_skill_review','version_id','审核的技能版本 ID'),
+  ('aic4j_skill_review','operator_id','审核操作人 ID；0=系统测试'),
+  ('aic4j_skill_review','action','审核动作：SUBMIT=提交审核，APPROVE=审核通过，REJECT=驳回'),
+  ('aic4j_skill_review','note','审核说明；空字符串表示未填写'),
+  ('aic4j_skill_review','created_at','审核操作时间'),
+  ('aic4j_skill_run','id','技能运行记录主键 ID，自动递增'),
+  ('aic4j_skill_run','tenant_id','所属租户 ID'),
+  ('aic4j_skill_run','agent_id','执行技能的智能体 ID'),
+  ('aic4j_skill_run','skill_id','执行的技能 ID'),
+  ('aic4j_skill_run','version_id','本次固定执行的技能版本 ID'),
+  ('aic4j_skill_run','access_key_id','第三方接入凭据 ID；NULL=管理端调用'),
+  ('aic4j_skill_run','subject_hash','用户实体标识摘要，不保存明文用户标识'),
+  ('aic4j_skill_run','trigger_source','触发来源：EXPLICIT=显式指定，RULE=规则匹配，MODEL=模型选择'),
+  ('aic4j_skill_run','status','运行状态：RUNNING=执行中，SUCCESS=成功，FAILED=失败；默认 RUNNING'),
+  ('aic4j_skill_run','detail_json','脱敏的技能选择和步骤信息，JSON 格式'),
+  ('aic4j_skill_run','created_at','运行开始时间'),
+  ('aic4j_skill_run','completed_at','运行结束时间；NULL=尚未结束'),
+  ('aic4j_skill_test_case','id','技能测试用例主键 ID，自动递增'),
+  ('aic4j_skill_test_case','tenant_id','所属租户 ID'),
+  ('aic4j_skill_test_case','skill_id','所属技能 ID'),
+  ('aic4j_skill_test_case','name','测试用例名称'),
+  ('aic4j_skill_test_case','input_text','测试输入内容'),
+  ('aic4j_skill_test_case','expected_text','人工配置的预期结果或检查说明'),
+  ('aic4j_skill_test_case','created_at','测试用例创建时间'),
+  ('aic4j_skill_test_case','updated_at','测试用例最近修改时间'),
+  ('aic4j_skill_version','id','技能版本主键 ID，自动递增'),
+  ('aic4j_skill_version','tenant_id','所属租户 ID'),
+  ('aic4j_skill_version','skill_id','所属技能 ID'),
+  ('aic4j_skill_version','version_no','版本号，例如 1.0.0'),
+  ('aic4j_skill_version','status','版本状态：DRAFT=草稿，PENDING=待审核，PUBLISHED=已发布，OFFLINE=已下线；默认 DRAFT'),
+  ('aic4j_skill_version','markdown','技能说明正文，采用 SKILL.md 格式'),
+  ('aic4j_skill_version','triggers_json','自动触发词 JSON 数组；空数组表示不按关键词触发'),
+  ('aic4j_skill_version','tool_ids_json','允许技能调用的智能体工具编码 JSON 数组；空数组表示不使用工具'),
+  ('aic4j_skill_version','scripts_enabled','是否允许隔离执行技能脚本：1=允许，0=不允许；默认 0'),
+  ('aic4j_skill_version','knowledge_mode','知识策略：INHERIT=继承图流程，REQUIRE=必须检索，OFF=不检索；默认 INHERIT'),
+  ('aic4j_skill_version','memory_mode','记忆策略：INHERIT=继承图流程，REQUIRE=必须检索，OFF=不检索；默认 INHERIT'),
+  ('aic4j_skill_version','input_schema_json','输入参数 JSON Schema；空对象表示未配置'),
+  ('aic4j_skill_version','output_schema_json','输出参数 JSON Schema；空对象表示未配置'),
+  ('aic4j_skill_version','created_at','版本创建时间'),
+  ('aic4j_skill_version','published_at','发布时间；NULL=尚未发布'),
   ('aic4j_tenant','id','租户主键 ID；自动递增'),
   ('aic4j_tenant','code','租户登录编码，例如 ailanggraph=默认历史租户'),
   ('aic4j_tenant','name','租户名称'),
@@ -377,6 +561,17 @@ INSERT INTO `_aic4j_field_comment_patch` (`table_name`,`column_name`,`descriptio
   ('aic4j_tool_model','capability','工具能力：OCR=文档识别，ASR=语音识别，TTS=语音合成'),
   ('aic4j_tool_model','key_ciphertext','加密保存的模型 API 密钥'),
   ('aic4j_tool_model','tenant_id','所属租户 ID；1=aiLanggraph 历史租户；默认 1'),
+  ('aic4j_tool_operation','operation_id','动作摘要，绑定主体、轮次、工具配置与最终参数。同一轮重复动作沿用相同 ID'),
+  ('aic4j_tool_operation','tenant_id','服务端认证的租户 ID，由租户拦截器写入，禁止使用调用方传入值'),
+  ('aic4j_tool_operation','agent_id','本次对话使用的智能体 ID'),
+  ('aic4j_tool_operation','scope_hash','租户、调用方、实体、智能体、会话与轮次的 SHA-256 摘要，不保存原始用户标识'),
+  ('aic4j_tool_operation','tool_id','工具挂载编码，skill_run_script 表示经授权的技能脚本'),
+  ('aic4j_tool_operation','token_hash','一次性确认凭据的 SHA-256 摘要，防止确认其他动作或复用旧授权'),
+  ('aic4j_tool_operation','status','WAITING=等待确认，RUNNING=已领取执行权，SUCCESS=成功，UNKNOWN=结果未知须核对，CANCELLED=已取消，EXPIRED=授权已过期'),
+  ('aic4j_tool_operation','result_cipher','成功后可重用的加密工具结果，NULL 表示无已确认结果'),
+  ('aic4j_tool_operation','expires_at','确认凭据失效的 UTC 时间，过期后不再领取执行权'),
+  ('aic4j_tool_operation','created_at','创建待确认动作的 UTC 时间'),
+  ('aic4j_tool_operation','updated_at','最后一次状态变更的 UTC 时间'),
   ('aic4j_user_token','id','第三方用户访问令牌的哈希摘要'),
   ('aic4j_user_token','tenant_id','所属租户 ID；1=aiLanggraph 历史租户'),
   ('aic4j_user_token','access_key_id','关联的第三方接入凭据 ID'),
@@ -561,6 +756,23 @@ PREPARE aic4j_comment_stmt FROM @aic4j_alter;
 EXECUTE aic4j_comment_stmt;
 DEALLOCATE PREPARE aic4j_comment_stmt;
 
+-- aic4j_access_skill_scope
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_access_skill_scope` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_access_skill_scope' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
 -- aic4j_admin_session
 SET @aic4j_alter = (
   SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_admin_session` ',
@@ -646,6 +858,23 @@ PREPARE aic4j_comment_stmt FROM @aic4j_alter;
 EXECUTE aic4j_comment_stmt;
 DEALLOCATE PREPARE aic4j_comment_stmt;
 
+-- aic4j_agent_skill
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_agent_skill` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_agent_skill' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
 -- aic4j_external_subject
 SET @aic4j_alter = (
   SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_external_subject` ',
@@ -658,6 +887,23 @@ SET @aic4j_alter = (
   FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
     ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
   WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_external_subject' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_graph_policy
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_graph_policy` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_graph_policy' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
 );
 PREPARE aic4j_comment_stmt FROM @aic4j_alter;
 EXECUTE aic4j_comment_stmt;
@@ -777,6 +1023,23 @@ SET @aic4j_alter = (
   FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
     ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
   WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_kb_task' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_kb_unit
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_kb_unit` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_kb_unit' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
 );
 PREPARE aic4j_comment_stmt FROM @aic4j_alter;
 EXECUTE aic4j_comment_stmt;
@@ -1071,6 +1334,142 @@ PREPARE aic4j_comment_stmt FROM @aic4j_alter;
 EXECUTE aic4j_comment_stmt;
 DEALLOCATE PREPARE aic4j_comment_stmt;
 
+-- aic4j_rag_cell
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_cell` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_cell' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_rag_column
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_column` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_column' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_rag_grant
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_grant` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_grant' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_rag_import_job
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_import_job` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_import_job' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_rag_import_target
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_import_target` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_import_target' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_rag_ocr_checkpoint
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_ocr_checkpoint` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_ocr_checkpoint' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_rag_table
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_table` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_table' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_rag_window
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rag_window` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_rag_window' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
 -- aic4j_rbac_init
 SET @aic4j_alter = (
   SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_rbac_init` ',
@@ -1190,6 +1589,142 @@ PREPARE aic4j_comment_stmt FROM @aic4j_alter;
 EXECUTE aic4j_comment_stmt;
 DEALLOCATE PREPARE aic4j_comment_stmt;
 
+-- aic4j_skill
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_skill_asset
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill_asset` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill_asset' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_skill_evaluation
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill_evaluation` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill_evaluation' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_skill_permission_init
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill_permission_init` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill_permission_init' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_skill_review
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill_review` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill_review' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_skill_run
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill_run` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill_run' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_skill_test_case
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill_test_case` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill_test_case' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_skill_version
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_skill_version` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_skill_version' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
 -- aic4j_tenant
 SET @aic4j_alter = (
   SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_tenant` ',
@@ -1219,6 +1754,23 @@ SET @aic4j_alter = (
   FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
     ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
   WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_tool_model' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
+);
+PREPARE aic4j_comment_stmt FROM @aic4j_alter;
+EXECUTE aic4j_comment_stmt;
+DEALLOCATE PREPARE aic4j_comment_stmt;
+
+-- aic4j_tool_operation
+SET @aic4j_alter = (
+  SELECT COALESCE(CONCAT('ALTER TABLE `aic4j_tool_operation` ',
+    GROUP_CONCAT(CONCAT('MODIFY COLUMN `', c.COLUMN_NAME, '` ', c.COLUMN_TYPE,
+      IF(c.CHARACTER_SET_NAME IS NULL, '', CONCAT(' CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME)),
+      IF(c.IS_NULLABLE='NO', ' NOT NULL', ' NULL'),
+      IF(c.COLUMN_DEFAULT IS NULL, IF(c.IS_NULLABLE='YES', ' DEFAULT NULL', ''), CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))),
+      IF(c.EXTRA='auto_increment', ' AUTO_INCREMENT', ''), ' COMMENT ', QUOTE(p.description))
+      ORDER BY c.ORDINAL_POSITION SEPARATOR ', '), ', ALGORITHM=INPLACE, LOCK=NONE'), 'DO 0')
+  FROM information_schema.COLUMNS c JOIN `_aic4j_field_comment_patch` p
+    ON c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=p.table_name AND c.COLUMN_NAME=p.column_name
+  WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME='aic4j_tool_operation' AND BINARY c.COLUMN_COMMENT <> BINARY p.description
 );
 PREPARE aic4j_comment_stmt FROM @aic4j_alter;
 EXECUTE aic4j_comment_stmt;

@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS ai_agent (
 ) DEFAULT CHARSET=utf8mb4 COMMENT='智能体配置表，保存模型、提示词、知识库和记忆库绑定。';
 CREATE TABLE IF NOT EXISTS aic4j_agent_plugin (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '智能体工具配置主键 ID；自动递增',
- tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；默认 1',
+ tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  agent_id BIGINT NOT NULL COMMENT '挂载工具的智能体 ID',
  tool_id VARCHAR(64) NOT NULL COMMENT '第三方请求使用的工具 ID',
  name VARCHAR(120) NOT NULL COMMENT '工具名称',

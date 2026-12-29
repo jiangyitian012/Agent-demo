@@ -24,7 +24,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 真实 MySQL 回归；只允许带所有权标记的随机测试库。 */
@@ -41,6 +43,8 @@ class MemoryIdentityIntegrationTest {
     @Autowired private MemoryTaskMapper tasks;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
+    // 用例手动验证任务的归属和取消范围，避免后台线程抢先改变任务状态。
+    @MockBean private TaskScheduler scheduler;
 
     /**
      * 查询并返回租户。
@@ -91,9 +95,11 @@ class MemoryIdentityIntegrationTest {
         String owner = System.getenv("AIC4J_IT_OWNER");
         assertNotNull(owner);
         assertEquals(owner, jdbc.queryForObject("SELECT token FROM aic4j_test_owner WHERE token=?", String.class, owner));
-        // 仅在已验证所有权的临时库中模拟历史大小写不敏感字段。
-        jdbc.execute("ALTER TABLE ai_memory_entry MODIFY user_key VARCHAR(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL");
-        jdbc.execute("ALTER TABLE aic4j_memory_task MODIFY user_key VARCHAR(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL");
+        // 仅在已验证所有权的临时库中模拟历史排序规则。MySQL 的 MODIFY 必须显式保留字段注释。
+        String definition = " MODIFY user_key VARCHAR(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL "
+                + "COMMENT '记忆所属实体标识，第三方调用时为隔离后的内部用户标识'";
+        jdbc.execute("ALTER TABLE ai_memory_entry" + definition);
+        jdbc.execute("ALTER TABLE aic4j_memory_task" + definition);
         MemoryLibrary library = new MemoryLibrary();
         library.name = "实体隔离验证"; library.description = "临时测试"; libraries.insert(library);
         String suffix = UUID.randomUUID().toString().substring(0, 8);

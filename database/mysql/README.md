@@ -1,27 +1,54 @@
 # MySQL 数据库脚本
 
-- `schema.sql`：新建项目表并安全补齐演示基础数据；表和字段包含中文说明，状态编码及默认值在字段注释中解释。
-- `upgrade_context_options.sql`：为已有安装安全补建智能体上下文选项表；不会修改现有记录。
-- 启动时 `TenantMybatisConfig` 检查业务表并补充 `tenant_id`，旧数据默认归属 `aiLanggraph`（ID 1）；对话模型和知识库编码的唯一索引改为租户内唯一。升级前请按常规备份数据库与主密钥，升级不会删除记录。若发现 ID 1 已被其他租户占用，启动会拒绝自动归属。
-- `upgrade_table_comments.sql`：为已经创建的表补充同一组中文表注释，只变更表注释元数据。
-- `upgrade_column_comments.sql`：为现有数据库补充字段中文注释，执行前读取现有字段定义，保留类型、默认值、字符集、排序规则及自增属性；只对注释不同的字段执行变更，可重复执行。
-- `field_dictionary.md`：字段中文说明和状态编码字典；字段或枚举变更时应同步维护建表脚本、升级补丁和字典。
-- `mapper/`：MyBatis Mapper XML 查询。Maven 会将其复制到应用 classpath 的 `database/mysql/mapper/`。
+[初始化脚本](schema.sql) 包含本版的 71 张表和 575 个字段。[字段字典](field_dictionary.md) 按表名列出用途、字段含义、默认值和状态编码。修改字段或枚举时，请同步更新初始化脚本、相关增量脚本、注释补丁和字典。
 
-后端通过 `spring.sql.init.schema-locations` 加载建表脚本，通过 `mybatis-plus.mapper-locations` 加载 Mapper XML。
+## 初始化和升级
 
-升级已有数据库时，请先备份，并确认项目表结构已经完成当前版本的升级。在 MySQL 客户端的**同一连接**中选择目标库后执行整个脚本，例如：
+新库由后端通过 `spring.sql.init.schema-locations` 执行 `schema.sql`，创建表并补齐演示基础数据。Maven 将 `mapper/` 中的查询复制到 classpath 下的 `database/mysql/mapper/`，由 `mybatis-plus.mapper-locations` 加载。
+
+已有库请先备份数据库和主密钥。按需使用下列增量脚本补建缺少的表。它们和 `schema.sql` 都使用 `CREATE TABLE IF NOT EXISTS`，不会刷新已有表的注释。
+
+| 功能 | 增量脚本 |
+| --- | --- |
+| 智能体历史对话摘录 | [upgrade_context_options.sql](upgrade_context_options.sql) |
+| 完整知识条目 | [upgrade_knowledge_units.sql](upgrade_knowledge_units.sql) |
+| 技能、版本、资源、挂载、授权、审核与评估 | [upgrade_skill_library.sql](upgrade_skill_library.sql) |
+| 结构化知识表格、列与单元格 | [upgrade_rag_tables.sql](upgrade_rag_tables.sql) |
+| 自动导入、版本目标、OCR 断点 | [upgrade_rag_import_job.sql](upgrade_rag_import_job.sql)、[upgrade_rag_import_target.sql](upgrade_rag_import_target.sql)、[upgrade_rag_ocr_checkpoint.sql](upgrade_rag_ocr_checkpoint.sql) |
+| 第三方知识授权、行列范围 | [upgrade_rag_grant.sql](upgrade_rag_grant.sql)、[upgrade_rag_window.sql](upgrade_rag_window.sql) |
+| 图编排校对策略、工具确认与执行记录 | [upgrade_graph_policy.sql](upgrade_graph_policy.sql)、[upgrade_tool_operation.sql](upgrade_tool_operation.sql) |
+
+启动时 `TenantMybatisConfig` 会核实历史租户，按需补建租户标识、重排序模型、默认实体和文档标签字段，并将对话模型与知识库编码的唯一索引调整为租户内唯一。旧业务表新增的 `tenant_id` 默认值 1 指历史租户 `aiLanggraph`。如果 ID 1 已被其他租户占用，启动会拒绝自动归属。
+
+## 更新已有表的中文注释
+
+请先确认当前版本的表和字段均已存在。只需更新字段说明时可单独执行 [字段注释补丁](upgrade_column_comments.sql)。[表注释补丁](upgrade_table_comments.sql) 仅更新表的用途说明。以下命令在 MySQL 客户端的同一连接中执行。
 
 ```sql
 USE `ai-lg4j`;
+SOURCE D:/code-cc/langgraph4j/database/mysql/upgrade_table_comments.sql;
 SOURCE D:/code-cc/langgraph4j/database/mysql/upgrade_column_comments.sql;
 ```
 
-`SOURCE` 是 MySQL 命令行客户端命令；Navicat 等工具可直接打开 SQL 文件，在选定库后一次执行全部内容。脚本需要创建临时表和执行 `ALTER TABLE` 的权限；预检查发现字段缺失、生成列或不支持的字段扩展属性时会在修改前报错。补丁使用在线 DDL，但仍需取得短暂的元数据锁，建议在业务低峰执行；MySQL DDL 会隐式提交，遇到错误请先断开重连、排除原因后再执行整个补丁。成功后 `remaining_fields` 应为 0。
-# 技能库增量表
+`SOURCE` 是 MySQL 命令行客户端命令。Navicat 等工具可直接打开 SQL 文件，在选定库后一次执行整个脚本。字段补丁需要创建临时表和执行 `ALTER TABLE` 的权限。它会检查缺失字段、生成列和不支持的扩展属性，按现有类型、可空性、默认值、字符集、排序规则及自增属性重建字段定义，只修改注释不同的列。成功后 `remaining_fields` 应为 0。
 
-`upgrade_skill_library.sql` 只创建技能、版本、资源、挂载、第三方授权、审计和测试等新表；每个表和字段都带中文注释，状态值和默认值也在字段说明中列出。
+DDL 会隐式提交并取得元数据锁，建议在业务低峰执行。遇到错误请立即停止脚本，断开连接并排除原因后再完整执行。
 
-## 图编排及工具确认
+## 只读核对
 
-现有库可依次执行 `upgrade_graph_policy.sql` 和 `upgrade_tool_operation.sql`，只增加两张表。完整建库脚本已包含这两张表。
+隔离库回归中的 `SchemaCommentsIntegrationTest` 会核对实际表和字段、两份注释补丁及本字典，还会检查开关的 0/1 说明和默认租户的含义。它仅在指定本地随机测试库时启用。
+
+在目标库运行下列查询。本版标准库应返回 71 张表、575 个字段，两项缺失计数均为 0。查询只检查是否含中文。核对具体含义时，可在字段字典中查找 `enabled` 的 1 和 0、`OFFLINE` 的下线含义或 `chunk_strategy` 的分片策略。
+
+```sql
+SELECT COUNT(DISTINCT t.TABLE_NAME) AS table_count,
+       COUNT(*) AS column_count,
+       COUNT(DISTINCT CASE WHEN t.TABLE_COMMENT NOT REGEXP '[一-龥]'
+                           THEN t.TABLE_NAME END) AS missing_table_comments,
+       SUM(c.COLUMN_COMMENT NOT REGEXP '[一-龥]') AS missing_column_comments
+FROM information_schema.TABLES t
+JOIN information_schema.COLUMNS c
+  ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE'
+  AND t.TABLE_NAME REGEXP '^(ai|aic4j)_';
+```
