@@ -188,7 +188,7 @@ public class ContextBuilderNode implements NodeAction<AgentState> {
     }
 
     /**
-     * 选择知识证据；完整条目超预算时尝试用 matchedQuoteText 替代全文并标记为部分内容。
+     * 选择知识证据；完整条目超预算时围绕命中子片补充上下文，并标记为部分内容。
      * 即使降级后仍超预算，该条也会被跳过，并设置 partial 标记。
      *
      * @param raw 知识召回返回的证据列表
@@ -208,9 +208,16 @@ public class ContextBuilderNode implements NodeAction<AgentState> {
                     if (entry.getKey() instanceof String) copy.put((String) entry.getKey(), entry.getValue());
                 Object matched = copy.remove("matchedQuoteText");
                 if (used + estimate(json.writeValueAsString(copy)) + 1 > budget && matched instanceof String) {
-                    copy.put("quoteText", matched);
+                    String source = String.valueOf(copy.getOrDefault("quoteText", ""));
+                    copy.put("quoteText", "");
                     copy.put("unitStatus", "PARTIAL_TO_MODEL");
                     selection.partial = true;
+                    int remaining = budget - used - estimate(json.writeValueAsString(copy)) - 1;
+                    String excerpt = com.aic4j.model.KnowledgeExcerpt.around(source, (String) matched, remaining);
+                    if (excerpt.isBlank()) continue;
+                    copy.put("quoteText", excerpt);
+                    // JSON 中的换行和引号会占用额外预算，仍然超限时退回准确命中的原片。
+                    if (used + estimate(json.writeValueAsString(copy)) + 1 > budget) copy.put("quoteText", matched);
                 }
                 selected = copy;
             }
