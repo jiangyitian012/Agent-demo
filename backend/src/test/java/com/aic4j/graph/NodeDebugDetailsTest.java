@@ -147,7 +147,7 @@ class NodeDebugDetailsTest {
     void nlgExposesTheSameMessagesSentToModel() throws Exception {
         ModelService model = mock(ModelService.class);
         when(model.chatMessages(anyString(), anyString(), anyString(), anyList())).thenReturn("回答");
-        NlgNode node = new NlgNode(model, new ObjectMapper(), mock(AgentPluginService.class), new com.aic4j.service.impl.AttachmentServiceImpl(null));
+        NlgNode node = new NlgNode(model, new ObjectMapper(), mock(AgentPluginService.class), new com.aic4j.service.impl.knowledge.AttachmentServiceImpl(null));
         AgentState state =
                 new AgentState(
                         Map.of(
@@ -176,7 +176,7 @@ class NodeDebugDetailsTest {
     void longUnitFallsBackToMatchedExcerptAndReportsPartialContext() throws Exception {
         ModelService model = mock(ModelService.class);
         when(model.chat(eq("DEMO"), anyString(), anyString(), anyString())).thenReturn("参考片段回答");
-        NlgNode node = new NlgNode(model, new ObjectMapper(), mock(AgentPluginService.class), new com.aic4j.service.impl.AttachmentServiceImpl(null));
+        NlgNode node = new NlgNode(model, new ObjectMapper(), mock(AgentPluginService.class), new com.aic4j.service.impl.knowledge.AttachmentServiceImpl(null));
         Map<String, Object> hit = new java.util.LinkedHashMap<String, Object>();
         hit.put("unitId", 301L); hit.put("unitStatus", "EXPANDED");
         hit.put("quoteText", "完整条目".repeat(2000)); hit.put("matchedQuoteText", "命中的关键步骤");
@@ -200,7 +200,7 @@ class NodeDebugDetailsTest {
     void nlgKeepsNativeRolesAndCurrentQuestionWithinBudget() throws Exception {
         ModelService model = mock(ModelService.class);
         when(model.chatMessages(anyString(), anyString(), anyString(), anyList())).thenReturn("回答");
-        NlgNode node = new NlgNode(model, new ObjectMapper(), mock(AgentPluginService.class), new com.aic4j.service.impl.AttachmentServiceImpl(null));
+        NlgNode node = new NlgNode(model, new ObjectMapper(), mock(AgentPluginService.class), new com.aic4j.service.impl.knowledge.AttachmentServiceImpl(null));
         List<Map<String, String>> history = List.of(
                 Map.of("role", "user", "content", "第一问"),
                 Map.of("role", "assistant", "content", "第一答"),

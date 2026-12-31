@@ -24,9 +24,9 @@
 
 - 项目使用 Java 17、Spring Boot、MyBatis-Plus、LangGraph4j、Apache Tika 和 DashScope Java SDK。见 [pom.xml](../../pom.xml)。
 - 知识库上传、版本、发布和召回接口集中在 [KnowledgeController.java](../../src/main/java/com/aic4j/controller/knowledge/KnowledgeController.java)。
-- [KnowledgeManagementServiceImpl.java](../../src/main/java/com/aic4j/service/impl/KnowledgeManagementServiceImpl.java) 当前先提取文本，再分片；本地提取对文本设置了 200 万字符限制。
-- [KnowledgeDocumentSegmenter.java](../../src/main/java/com/aic4j/service/impl/KnowledgeDocumentSegmenter.java) 的智能推荐根据文本特征为整篇文档推荐策略。现有 AUTO 策略已有部分表格和列表处理，但效果依赖前面的文本提取是否保留了结构。
-- [KnowledgeUploadPreviewServiceImpl.java](../../src/main/java/com/aic4j/service/impl/KnowledgeUploadPreviewServiceImpl.java) 的预处理任务主要保存在进程内，单文件上限为 32 MiB；这些机制需要调整才能可靠处理和恢复大任务。
+- [KnowledgeManagementServiceImpl.java](../../src/main/java/com/aic4j/service/impl/knowledge/KnowledgeManagementServiceImpl.java) 当前先提取文本，再分片；本地提取对文本设置了 200 万字符限制。
+- [KnowledgeDocumentSegmenter.java](../../src/main/java/com/aic4j/service/impl/knowledge/KnowledgeDocumentSegmenter.java) 的智能推荐根据文本特征为整篇文档推荐策略。现有 AUTO 策略已有部分表格和列表处理，但效果依赖前面的文本提取是否保留了结构。
+- [KnowledgeUploadPreviewServiceImpl.java](../../src/main/java/com/aic4j/service/impl/knowledge/KnowledgeUploadPreviewServiceImpl.java) 的预处理任务主要保存在进程内，单文件上限为 32 MiB；这些机制需要调整才能可靠处理和恢复大任务。
 - [ContextNode.java](../../src/main/java/com/aic4j/graph/ContextNode.java) 当前知识召回默认候选数为 20、返回数为 5。这是普通检索的初始设置，不能用来证明全表统计完整。
 - 当前本地提取接受的扩展名包括 txt、md、doc、docx、pdf、xls 和 xlsx。图片与 CSV 在本方案中作为拟增加能力，需要单独实现和验证。
 - 系统已有知识单元、分片、文档版本、资源及索引任务等对象，应优先扩展并保持兼容，不把已有能力整体推倒重建。
@@ -256,7 +256,7 @@ COUNT 行数、COUNT 非空字段值、COUNT 去重值和包含某个状态的�
 5. MySQL 与向量库不是同一个事务，应通过幂等任务、索引就绪检查、明确的状态流转及失败补偿实现一致性；不能宣称跨存储天然原子。
 6. 解析、建索引或发布失败时保持旧版本，错误仅影响新任务；并发更新需要版本检查，避免后完成的旧任务覆盖新版本。
 7. 回滚通过切回仍可用的旧版本完成；旧资源的保留期限与清理由既有数据策略决定，不在本次改造中批量清理历史数据。
-8. 当前上传提交代码涉及文档内容更新，需要在实施时核对并调整，避免草稿处理提前改变已发布版本的来源内容。见 [KnowledgeManagementServiceImpl.java](../../src/main/java/com/aic4j/service/impl/KnowledgeManagementServiceImpl.java)。
+8. 当前上传提交代码涉及文档内容更新，需要在实施时核对并调整，避免草稿处理提前改变已发布版本的来源内容。见 [KnowledgeManagementServiceImpl.java](../../src/main/java/com/aic4j/service/impl/knowledge/KnowledgeManagementServiceImpl.java)。
 
 ## 10. 图流程、记忆库与引用
 

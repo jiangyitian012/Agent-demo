@@ -23,7 +23,7 @@ import com.aic4j.service.ModelService;
 import com.aic4j.service.PermissionService;
 import com.aic4j.service.RagGrantService;
 import com.aic4j.service.SkillRuntimeService;
-import com.aic4j.service.impl.KnowledgeManagementServiceImpl;
+import com.aic4j.service.impl.knowledge.KnowledgeManagementServiceImpl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.LinkedHashMap;

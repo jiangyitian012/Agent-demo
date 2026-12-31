@@ -67,7 +67,7 @@ flowchart LR
 | 任务失败 | 无效 PDF 显示失败，人工重试后仍失败，不冒充成功 | 合成样本通过 |
 | 前后端构建 | 后端 Maven 编译及前端 Vite 构建 | 通过，浏览器联测见下文 |
 
-测试入口为 `backend/src/test/java/com/aic4j/service/impl/RagRealModelAuditTest.java`。它要求显式设置 `AIC4J_RAG_REAL_AUDIT=1`、独立测试库 URL、模型密钥解密文件路径及 PDF SDK 路径，才会调用真实模型。测试可能产生模型费用；不要把密钥写入源码或测试日志。
+测试入口为 `backend/src/test/java/com/aic4j/service/impl/knowledge/RagRealModelAuditTest.java`。它要求显式设置 `AIC4J_RAG_REAL_AUDIT=1`、独立测试库 URL、模型密钥解密文件路径及 PDF SDK 路径，才会调用真实模型。测试可能产生模型费用；不要把密钥写入源码或测试日志。
 
 ## 追加的联测与回归记录
 
@@ -116,7 +116,7 @@ flowchart TD
 
 ### 大文件及队列
 
-在测试类路径运行 `com.aic4j.service.impl.RagLoadSamples`，唯一参数是一个尚不存在的目录。生成四份文件后，通过知识库的新增知识入口上传。先让大表进入索引，再提交另外两份文件。耗时为本机从本轮开始到轮询发现终态的时间，包含排队和模型调用。超限用例预期失败。
+在测试类路径运行 `com.aic4j.service.impl.knowledge.RagLoadSamples`，唯一参数是一个尚不存在的目录。生成四份文件后，通过知识库的新增知识入口上传。先让大表进入索引，再提交另外两份文件。耗时为本机从本轮开始到轮询发现终态的时间，包含排队和模型调用。超限用例预期失败。
 
 | 用例 | 初次结果 | 分离解析与索引后 |
 | --- | --- | --- |

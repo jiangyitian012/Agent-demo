@@ -163,7 +163,7 @@ class SemanticRoutePlannerTest {
         builder.addNode("skill", node_async(new SkillNode(skills, permissions)));
         builder.addNode("context", node_async(new ContextNode(retrieval, memory, json)));
         builder.addNode("nlg", node_async(new NlgNode(models, json, plugins,
-                new com.aic4j.service.impl.AttachmentServiceImpl(null), skills)));
+                new com.aic4j.service.impl.knowledge.AttachmentServiceImpl(null), skills)));
         builder.addEdge(START, "nlu"); builder.addEdge("nlu", "dst"); builder.addEdge("dst", "dpl");
         builder.addEdge("dpl", "skill");
         builder.addConditionalEdges("skill", edge_async(new Route()), Map.of("CONTEXT", "context", "DIRECT", "nlg"));

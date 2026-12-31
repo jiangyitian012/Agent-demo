@@ -79,7 +79,7 @@ export default {
       <p><b>什么是向量？</b>向量模型把文字转成一组数字；本方案使用 1024 维，以便用向量相似度找到意思接近的内容。它不是原文，也不等于事实是否正确。文档分片和问题需要使用相互匹配的模型与维度，修改配置后应重新索引。</p>
       <p><b>什么是召回？</b>在已生效版本中，同时按向量语义和 BM25 关键词寻找候选，再用排名融合得到最多 20 条。向量分数默认低于 0.25 的候选不进入向量路；关键词匹配有助于保留专有名词和编号。默认阈值需结合模型及真实问题评测调整，候选数量是上限而非保证。</p>
       <p><b>什么是重排序？</b>重排序模型结合问题与候选正文重新判断相关性；低于 0.40 或距最高分超过 0.25 的结果不作为证据。通过筛选的候选按完整条目去重，默认最多返回 5 条。重排序失败时保留融合候选；向量召回失败且允许降级时使用 SQL 文本匹配，并返回原因。默认 Verify 对有知识依据的草稿再次调用模型校对原文，校对不保证完全准确，也会产生费用与延迟。新文档版本索引完成前旧版继续生效；导入新版本不会删除原文和旧版本。</p>
-      <p>自动导入的草稿先异步建立索引，失败后可在导入记录中重试；可在知识库查看版本、分片、召回记录和问答效果。实现：<code>service/impl/KnowledgeManagementServiceImpl.java</code>、<code>RetrievalModelServiceImpl.java</code>、<code>model/BailianRetrievalAdapter.java</code>。</p>
+      <p>自动导入的草稿先异步建立索引，失败后可在导入记录中重试；可在知识库查看版本、分片、召回记录和问答效果。实现：<code>service/impl/knowledge/KnowledgeManagementServiceImpl.java</code>、<code>RetrievalModelServiceImpl.java</code>、<code>model/BailianRetrievalAdapter.java</code>。</p>
       <p><b>标签过滤：</b>在文档编辑中维护标签，百炼兼容请求可按知识库传入标签条件。系统先确定符合标签的文档及其发布版本，再进行向量和文本召回；同组标签满足一个即可，不同组都需满足。未命中时不扩大到其他文档；标签过滤本身不是权限控制。</p>
     </section>
 
@@ -92,7 +92,7 @@ export default {
       <p><b>多人同时更新会怎样？</b>服务用 <code>MemoryWriteGuard</code> 按租户、记忆库和精确实体标识获取 Redisson 锁。编辑、迁移和抽取任务在同一范围内按顺序写入。事务提交或回滚后才释放。等待超过两秒会提示冲突，请刷新核对后再提交。</p>
       <p><b>记忆如何变化？</b>画像单值字段更新会保存旧值并标记“已替代”；普通提问只使用当前值，明确询问“以前”等历史时才可能召回旧值并标注其历史身份。事件可识别改期、取消和完成。对“那趟”等指代，系统可回看同一会话最近三条用户原话；跨会话仅在唯一事实规则及唯一计划事件时匹配。无法唯一确定时保留待关联状态，可由管理人员核对并选择同实体、同规则下的目标。事件按来源时间处理，较早事件晚到时重试待关联变更。规则的有效期与任务输入的 24 小时保留期不同。</p>
       <p><b>自定义来源：</b>控制台调试可选择挂载实体；百炼兼容调用可为每个库传独立实体 ID，同一会话不能中途切换。第三方服务端必须先验证用户并确定实体归属；API Key 本身不认证最终用户。若使用短期用户令牌，所有库实体必须与令牌用户一致。</p>
-      <p>实现：<code>service/impl/MemoryManagementServiceImpl.java</code>、<code>MemorySemanticServiceImpl.java</code>、<code>service/impl/MemoryEvidence.java</code> 和记忆库 controller / mapper。</p>
+      <p>实现：<code>service/impl/memory/MemoryManagementServiceImpl.java</code>、<code>MemorySemanticServiceImpl.java</code>、<code>service/impl/memory/MemoryEvidence.java</code> 和记忆库 controller / mapper。</p>
     </section>
 
     <section id="guide-model"><h3>5. 模型配置、适配与数据安全</h3>

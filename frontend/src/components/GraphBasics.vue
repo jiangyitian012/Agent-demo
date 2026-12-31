@@ -10,7 +10,7 @@
       <article><strong>START 和 END · 边界</strong><p>图从 NLU 开始，经过不同分支后由 Commit 提交一次最终回复。等待确认时停在 Await 后，图还没有到达 END。</p></article>
     </div>
     <h4>从构图到执行</h4>
-    <p><code>graph/ConversationGraph.java</code> 注册节点与边，<code>service/impl/GraphServiceImpl.java</code> 按入口选择编译图和保存器。以下节选展示主要连接关系，省略构造注入和节点注册。</p>
+    <p><code>graph/ConversationGraph.java</code> 注册节点与边，<code>service/impl/conversation/GraphServiceImpl.java</code> 按入口选择编译图和保存器。以下节选展示主要连接关系，省略构造注入和节点注册。</p>
     <pre>graph.addEdge(START, "nlu");
 graph.addEdge("nlu", "dst");
 graph.addEdge("dst", "dpl");
