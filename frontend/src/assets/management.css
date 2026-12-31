@@ -1,0 +1,51 @@
+/* 平台和租户的管理页共用同一种表单和列表节奏。仅影响原生管理页。 */
+.management .card { padding: 24px; margin-bottom: 20px; }
+.management h2 { margin: 0; }
+.management .fields {
+  display: flex; align-items: end; flex-wrap: wrap; gap: 16px;
+  margin: 18px 0 0;
+}
+.management .fields label { flex: 1 1 208px; min-width: 0; max-width: 390px; color: #425875; font-size: 13px; line-height: 1.6; }
+.management .fields label input { display: block; margin-top: 7px; }
+.management .fields .primary { min-height: 40px; }
+.management .table-wrap { padding: 0; margin-top: 18px; }
+.management table { min-width: 600px; }
+.management tr td { overflow-wrap: anywhere; }
+.management tr td:first-child { font-weight: 500; color: var(--aic-text); }
+.management tr :is(td, th):last-child { text-align: right; white-space: nowrap; }
+.management td .subtle {
+  color: var(--aic-primary); background: transparent; border: 0;
+  padding: 6px 9px; min-height: 32px; border-radius: 6px;
+}
+.management td .subtle:hover { background: var(--aic-primary-soft); }
+.management td .danger-text { color: var(--aic-danger); }
+.management td .danger-text:hover { background: var(--aic-color-error-bg); }
+.management .muted { font-size: 13px; color: var(--aic-text-muted); }
+.record-state { display: inline-flex; align-items: center; gap: 6px; color: var(--aic-text-muted); font-size: 13px; white-space: nowrap; }
+.record-state::before { content: ''; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+.record-state.enabled { color: #0d815b; }
+.record-state.enabled::before { background: #19b47f; }
+.management .modal > input, .management .migration-form { margin-top: 18px; }
+.management .grant-list { overflow: auto; margin-top: 15px; max-height: 52vh; }
+.management .grant-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(228px,100%), 1fr)); gap: 8px; }
+.management .grant-options label {
+  display: flex; align-items: center; gap: 8px; padding: 10px;
+  background: var(--aic-surface-muted); color: var(--aic-text-secondary); cursor: pointer;
+  border: 1px solid var(--aic-border-soft); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere;
+}
+.management :is(.grant-options label,.role-option):has(:checked) { border-color: var(--aic-primary-border); background: var(--aic-primary-soft); }
+.management .grant-options small { color: var(--aic-text-muted); margin-left: auto; flex: none; }
+@media (max-width: 760px) {
+  .management .card { padding: 16px; }
+  .management .fields { gap: 12px; }
+  .management .fields label { flex-basis: 100%; max-width: none; }
+  .management .fields button { flex: auto; }
+  .management .table-wrap { padding: 0; }
+  .management .card table, .management .card tbody { display: block; min-width: 0; }
+  .management .card thead { display: none; }
+  .management .card tr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 16px 0; border-top: 1px solid var(--aic-border-soft); }
+  .management .card td { display: block; padding: 0; border: 0; }
+  .management .card td:first-child { width: 100%; font-weight: 600; }
+  .management .card td:last-child { width: 100%; text-align: left; white-space: normal; }
+  .management .card td button:first-child { margin-left: -9px; }
+}

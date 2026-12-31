@@ -1,8 +1,10 @@
 <script>
+import PageIntro from '../shell/PageIntro.vue'
 import { request, jsonRequest } from '../api'
 
 /** 平台管理员逐项核对原始记忆和目标实体；源记录不删除。 */
 export default {
+  components: { PageIntro },
   data() {
     return { rows: [], total: 0, page: 1, size: 20, tenants: [], libraries: [], keys: [], selected: null,
       form: { sourceEntryId: null, targetTenantId: '', targetLibraryId: '', targetRuleId: '', accessKeyId: '', externalId: '', fingerprint: '' },
@@ -60,12 +62,12 @@ export default {
 </script>
 
 <template>
-  <div><div class="page-heading"><div><div class="eyebrow">平台管理</div><h1>历史记忆归属</h1><p>原始记忆位于 aiLanggraph。请逐项核对目标租户、接入凭据和实体后再迁移。</p></div></div>
+  <div class="management"><div class="page-heading"><PageIntro page="migration" title="历史记忆归属">原始记忆位于 aiLanggraph。请逐项核对目标租户、接入凭据和实体后再迁移。</PageIntro></div>
     <div v-if="error" class="error">{{ error }}</div><div v-if="notice" class="success">{{ notice }}</div>
     <section class="card migration-card"><h2>待核对的原始记忆</h2><p>迁移会复制记忆和历史，原记录保留。目标智能体需先挂载目标记忆库和对应规则。</p>
       <div class="table-wrap"><table><thead><tr><th>记忆库</th><th>原实体 ID</th><th>类型 / 状态</th><th>内容</th><th>操作</th></tr></thead><tbody>
         <tr v-for="row in rows" :key="row.entryId"><td>{{ row.libraryName }}</td><td>{{ row.sourceEntity }}</td><td>{{ row.type }} / {{ row.status }}</td><td>{{ row.content }}</td><td><button class="subtle" @click="choose(row)">核对迁移</button></td></tr>
-      </tbody></table></div><div class="paging"><span>共 {{ total }} 条</span><button class="subtle" :disabled="page <= 1" @click="turn(-1)">上一页</button><span>{{ page }}</span><button class="subtle" :disabled="page * size >= total" @click="turn(1)">下一页</button></div>
+      </tbody></table><div v-if="!rows.length && !error" class="empty compact">暂无待核对的历史记忆</div></div><div class="paging"><span>共 {{ total }} 条</span><button class="subtle" :disabled="page <= 1" @click="turn(-1)">上一页</button><span>{{ page }}</span><button class="subtle" :disabled="page * size >= total" @click="turn(1)">下一页</button></div>
     </section>
     <section v-if="selected" class="card migration-card"><h2>核对目标</h2><p>来源：{{ selected.libraryName }} / {{ selected.sourceEntity }} · {{ selected.ruleName }} · {{ selected.content }}</p>
       <form class="migration-form" @submit.prevent="preview">
@@ -82,5 +84,5 @@ export default {
 </template>
 
 <style scoped>
-.migration-card { padding:24px; margin-bottom:18px; }.migration-card h2 { font-size:16px; margin:0 0 12px; }.migration-card p { color:#60738b; line-height:1.7; }.paging { display:flex; justify-content:flex-end; align-items:center; gap:12px; margin-top:16px; }.migration-form { display:grid; grid-template-columns:repeat(2,minmax(180px,1fr)); gap:14px; max-width:900px; }.migration-form label { font-size:13px; }.migration-form input,.migration-form select { margin-top:6px; }.migration-form button { align-self:end; }.preview { margin-top:22px; padding:18px; border:1px solid #b7d2ff; border-radius:8px; background:#f4f8ff; }@media(max-width:800px){.migration-form { grid-template-columns:1fr; }}
+.migration-card p { color:#60738b; line-height:1.7; }.paging { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:12px; margin-top:16px; }.migration-form { display:grid; grid-template-columns:repeat(2,minmax(180px,1fr)); gap:14px; max-width:900px; }.migration-form label { font-size:13px; }.migration-form input,.migration-form select { margin-top:6px; }.migration-form button { align-self:end; }.preview { margin-top:22px; padding:18px; border:1px solid #b7d2ff; border-radius:8px; background:#f4f8ff; }@media(max-width:800px){.migration-form { grid-template-columns:1fr; }}
 </style>

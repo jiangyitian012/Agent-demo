@@ -228,13 +228,10 @@ onBeforeUnmount(function () { observer.disconnect() })
 #aic4j-arch-31 h3 { font-size: 18px; }
 #aic4j-arch-31 .form-label { margin: 0 0 6px; min-width: 0; }
 #aic4j-arch-31 select {
-  --arrow: light-dark(rgb(0 0 0 / .6), rgb(255 255 255 / .75));
-  --line: transparent calc(50% - .6px), var(--arrow) calc(50% - .6px) calc(50% + .6px), transparent calc(50% + .6px);
-  appearance: none; display: block; width: 100%; min-width: min(208px, 100%); height: 36px;
-  padding: 0 32px 0 12px; border-radius: 9999px; border: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+  width: 100%; min-width: min(208px, 100%); height: 36px;
+  padding-block: 0; padding-inline-start: 12px; border-radius: 9px; border: 1px solid #dce5f1;
   font: inherit; font-size: 14px; line-height: 18px; color: var(--fg); cursor: pointer;
-  background: linear-gradient(45deg, var(--line)) calc(100% - 20px) 50% / 5.12px 5.12px no-repeat,
-    linear-gradient(135deg, var(--line)) calc(100% - 14.88px) 50% / 5.12px 5.12px no-repeat light-dark(#fff, #333);
+  background-color: light-dark(#fff, #333);
 }
 #aic4j-arch-31 select:focus-visible { outline: 2px solid var(--flow); outline-offset: 1px; }
 @media (pointer: coarse) {

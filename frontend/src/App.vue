@@ -1,5 +1,7 @@
 <script>
 import LoginPanel from './components/LoginPanel.vue'
+import WorkspaceNav from './shell/WorkspaceNav.vue'
+import WorkspaceHeader from './shell/WorkspaceHeader.vue'
 import PasswordPanel from './components/PasswordPanel.vue'
 import { request } from './api'
 import { canOpen, landingPage, pageFromPath, pageTitle, sidebar } from './shell/navigation'
@@ -8,11 +10,24 @@ import zhCN from 'ant-design-vue/es/locale/zh_CN'
 
 /** 管理登录、改密和页面切换。页面入口共用同一份权限清单。 */
 export default {
-  components: { LoginPanel, PasswordPanel },
+  components: { LoginPanel, PasswordPanel, WorkspaceNav, WorkspaceHeader },
   data() {
     return {
-      page: 'graph',
+      page: null,
       locale: zhCN,
+      // 组件库与原生表单共享字号、间距和交互主色，接口与权限不受主题影响。
+      theme: {
+        token: {
+          colorPrimary: '#235de4', colorText: '#243852', colorTextSecondary: '#586c85',
+          colorBorder: '#dce5f1', colorBorderSecondary: '#e8edf5', borderRadius: 8,
+          colorBgLayout: '#f4f7fb', controlHeight: 36, fontFamily: 'Inter, "Microsoft YaHei", sans-serif'
+        },
+        components: {
+          Table: { headerBg: '#f5f8fd', headerColor: '#405676', rowHoverBg: '#f7faff' },
+          Card: { borderRadiusLG: 12 },
+          Button: { primaryShadow: '0 2px 4px #235de41c' }
+        }
+      },
       identity: null,
       loading: true,
       changePassword: false,
@@ -22,7 +37,8 @@ export default {
   computed: {
     visiblePages() { return sidebar(this.identity) },
     currentTitle() { return pageTitle(this.page) },
-    docsAllowed() { return canOpen(this.identity, 'docs') }
+    docsAllowed() { return canOpen(this.identity, 'docs') },
+    graphAllowed() { return canOpen(this.identity, 'graph') }
   },
   watch: {
     '$route.fullPath': 'syncLocation'
@@ -55,15 +71,17 @@ export default {
       if (target === 'docs') this.$refs.docsPanel?.showSection(this.$route.hash)
     },
     openDocs() {
-      if (!this.docsAllowed) return
-      if (this.$route.fullPath === '/docs') this.syncLocation()
-      else this.$router.replace('/docs')
+      // 仅有图菜单的原有账号从同一顶栏进入受限调试台。
+      const path = this.docsAllowed ? '/docs' : '/docs/debug'
+      if (this.$route.fullPath === path) this.syncLocation()
+      else this.$router.replace(path)
     },
     selectPage(id) {
       if (!canOpen(this.identity, id)) return
       const directPage = pageFromPath(this.$route.path)
       if (directPage && directPage !== id) this.$router.replace('/')
       this.page = id
+      window.scrollTo(0, 0)
     },
     canWrite(group) {
       return this.identity.permissions.includes('tenant.' + group + '.write')
@@ -106,7 +124,7 @@ export default {
 </script>
 
 <template>
-  <a-config-provider :locale="locale">
+  <a-config-provider :locale="locale" :theme="theme">
     <div v-if="loading" class="auth-loading">正在恢复登录状态…</div>
     <LoginPanel v-else-if="!identity" @login="loggedIn" />
     <PasswordPanel
@@ -116,47 +134,20 @@ export default {
       @cancel="changePassword = false"
     />
     <div v-else class="shell">
-      <aside class="sidebar">
-        <div class="brand">
-          <div class="brand-icon">AI</div>
-          <div><strong>AI 中台</strong><small>能力管理平台</small></div>
-        </div>
-        <div class="side-label">工作空间</div>
-        <button
-          v-for="item in visiblePages"
-          :key="item.id"
-          class="side-link"
-          :class="{ active: page === item.id }"
-          @click="selectPage(item.id)"
-        >
-          <span class="side-icon">{{ item.icon }}</span>
-          <span>{{ item.name }}</span>
-        </button>
-        <div class="side-note">
-          <span>●</span> 独立 AI 服务<br>
-          <small>NLU · DST · DPL · NLG</small>
-        </div>
-      </aside>
+      <WorkspaceNav v-if="visiblePages.length" ref="navigation" :pages="visiblePages" :current="page" @select="selectPage" />
       <div class="content">
-        <header class="topbar">
-          <span>AI 工作空间 <span class="crumb">/</span> <strong>{{ currentTitle }}</strong></span>
-          <div class="top-right identity-bar">
-            <button v-if="docsAllowed" class="docs-link" @click="openDocs">使用文档</button>
-            <span>{{ identity.workspaceName }}</span>
-            <span>{{ identity.username }}</span>
-            <button class="docs-link" @click="changePassword = true">改密</button>
-            <button class="docs-link" @click="logout">退出</button>
-          </div>
-        </header>
+        <WorkspaceHeader :identity="identity" :title="currentTitle" :has-menu="visiblePages.length > 0"
+          :show-docs="docsAllowed || graphAllowed" :docs-active="page === 'docs' || page === 'graph'"
+          @menu="$refs.navigation?.open()" @docs="openDocs" @password="changePassword = true" @logout="logout" />
         <main class="main">
           <div v-if="error" class="error">{{ error }}</div>
-          <GraphConsole v-if="page === 'graph'" :identity="identity" :key="identity.workspaceTenantId + ':' + identity.userId" />
-          <ModelConfigPanel v-else-if="page === 'models'" />
+          <ModelConfigPanel v-if="page === 'models'" />
           <ToolServerPanel v-else-if="page === 'tools'" @agents="selectPage('agents')" />
           <SkillPanel v-else-if="page === 'skills'" :identity="identity" />
           <KnowledgeBaseView v-else-if="page === 'knowledge'" />
           <MemoryLibraryView v-else-if="page === 'memory-libraries'" />
-          <DocsPanel v-else-if="page === 'docs'" ref="docsPanel" :identity="identity" />
+          <DocsPanel v-else-if="page === 'docs' || page === 'graph'" ref="docsPanel"
+            :key="identity.workspaceTenantId + ':' + identity.userId" :identity="identity" :console-active="page === 'graph'" />
           <TenantPanel v-else-if="page === 'tenants'" :identity="identity" />
           <MemberPanel v-else-if="page === 'members'" :identity="identity" />
           <RolePanel v-else-if="page === 'roles'" :identity="identity" />
@@ -176,15 +167,5 @@ export default {
   min-height: 100vh;
   place-items: center;
   color: #71839a;
-}
-
-.identity-bar {
-  display: flex;
-  gap: 13px;
-  align-items: center;
-}
-
-.identity-bar .docs-link {
-  padding: 0;
 }
 </style>

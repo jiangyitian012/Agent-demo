@@ -1,6 +1,6 @@
 :root {
-  --aic-primary: #1d4ed8;
-  --aic-primary-hover: #2563eb;
+  --aic-primary: #235de4;
+  --aic-primary-hover: #174fcd;
   --aic-primary-active: #1e40af;
   --aic-primary-soft: #eaf1ff;
   --aic-primary-border: #bfdbfe;
@@ -8,7 +8,7 @@
   --aic-bg: #f4f7fb;
   --aic-surface: #ffffff;
   --aic-surface-muted: #f7f9fc;
-  --aic-border: #dfe7f2;
+  --aic-border: #dce5f1;
   --aic-border-soft: #e8edf5;
   --aic-text: #0f172a;
   --aic-text-secondary: #475569;
@@ -174,7 +174,13 @@ body {
   text-decoration: none;
 }
 
-/* 平滑过渡 */
-* {
-  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
+/* 只在交互控件上过渡，避免路由和表格更新时所有文字闪动。 */
+@media (prefers-reduced-motion: no-preference) {
+  :where(button, a, input, textarea, select) {
+    transition: background-color .16s ease, color .16s ease, border-color .16s ease, box-shadow .16s ease;
+  }
+  .shell .page-heading { animation: heading-in .18s ease-out; }
+  .shell .modal, .shell .account-actions { animation: panel-in .16s ease-out; }
+  @keyframes heading-in { from { opacity: .35; translate: 0 3px; } }
+  @keyframes panel-in { from { opacity: 0; translate: 0 -4px; } }
 }

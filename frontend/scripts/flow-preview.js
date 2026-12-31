@@ -1,4 +1,5 @@
 import { createApp, h, KeepAlive } from 'vue'
+import '../src/assets/select.css'
 import PathComparison, { pathCounts } from '../src/components/graph/PathComparison.vue'
 import IntegrationGuide from '../src/components/IntegrationGuide.vue'
 import ArchitectureDiagram from '../src/components/graph/ArchitectureDiagram.vue'

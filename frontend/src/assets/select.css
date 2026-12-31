@@ -1,0 +1,106 @@
+/* 控制台与离线文档共用。弹层可能挂到 body，颜色变量不依赖具体的业务容器。 */
+:root {
+  --choice-row: 38px;
+  --choice-accent: var(--aic-primary, #235de4);
+  --choice-text: var(--aic-text-secondary, #344760);
+  --choice-panel: var(--aic-surface, #fff);
+  --choice-hover: var(--aic-surface-muted, #f5f8fd);
+  --choice-selected: var(--aic-primary-soft, #eaf1ff);
+  --choice-border: var(--aic-border, #dce5f1);
+  --choice-shadow: 0 8px 28px #1735621c, 0 2px 6px #17356209;
+  --choice-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23647b9a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6l5 5 5-5'/%3E%3C/svg%3E");
+}
+
+/* 触屏上放宽手指点按范围，鼠标设备保持紧凑间距。 */
+@media (pointer: coarse) {
+  :root { --choice-row: 44px; }
+}
+
+@media (forced-colors: none) {
+  /* 用单独的背景箭头保证紧凑表单和移动目录的文字对齐。 */
+  select:not([multiple], [size]) {
+    appearance: none; box-sizing: border-box; min-width: 0;
+    padding-inline-end: 34px;
+    background-image: var(--choice-arrow);
+    background-position: right 11px center;
+    background-size: 14px; background-repeat: no-repeat;
+    white-space: nowrap; text-overflow: ellipsis;
+  }
+  select:not([multiple], [size]):enabled:hover { border-color: #a8c2ee; }
+  select:not([multiple], [size]):enabled:focus { border-color: #6495f6; box-shadow: 0 0 0 3px #367df515; }
+
+  /* 保留原生表单值、校验、键盘导航与无障碍语义。旧浏览器自动使用系统选择器。 */
+  @supports (appearance: base-select) and selector(select::picker(select)) {
+    select:not([multiple], [size]), select:not([multiple], [size])::picker(select) {
+      appearance: base-select;
+    }
+    /* 超长名称在箭头前淡出。图标沿用所在表单的底色和箭头，禁用、展开时也保持一致。 */
+    select:not([multiple], [size]) { position: relative; overflow: hidden; }
+    select:not([multiple], [size])::picker-icon {
+      content: ''; display: block; position: absolute; inset: 0 0 0 auto; width: 46px;
+      background: inherit; mask-image: linear-gradient(to right, transparent, black 35%);
+      pointer-events: none;
+    }
+    select:not([multiple], [size]):open {
+      border-color: #6495f6; box-shadow: 0 0 0 3px #367df515;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23235de4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10l5-5 5 5'/%3E%3C/svg%3E");
+    }
+    select::picker(select) {
+      /* 八行单行选项，加上下内边距和边框。小窗口优先保留可用视野。 */
+      box-sizing: border-box; max-height: min(calc(8 * var(--choice-row) + 12px), 45dvh);
+      overflow: auto; scroll-padding-block: 5px;
+      width: anchor-size(width); max-width: calc(100vw - 20px); margin-block: 5px; padding: 5px;
+      border: 1px solid var(--choice-border); border-radius: 11px;
+      color: var(--choice-text); background: var(--choice-panel); box-shadow: var(--choice-shadow);
+      scrollbar-width: thin; scrollbar-color: #c5d2e5 transparent; overscroll-behavior: contain;
+    }
+    select:not([multiple], [size]) option:where(:not([hidden])) {
+      display: flex; align-items: center; gap: 12px;
+      min-height: var(--choice-row); padding: 8px 12px; border-radius: 7px;
+      font: inherit; font-size: 14px; font-weight: 400; line-height: 1.55; text-align: start;
+      white-space: normal; overflow-wrap: anywhere; color: var(--choice-text); cursor: pointer;
+    }
+    select:not([multiple], [size]) option:enabled:is(:hover, :focus-visible) { background: var(--choice-hover); }
+    select:not([multiple], [size]) option:enabled:checked {
+      background: var(--choice-selected); color: var(--choice-accent); font-weight: 600;
+    }
+    select:not([multiple], [size]) option:focus-visible { outline: 1px solid #93b6f9; outline-offset: -1px; }
+    select:not([multiple], [size]) option:disabled { color: #93a2b6; cursor: not-allowed; }
+    select:not([multiple], [size]) option::checkmark { order: 1; margin-inline-start: auto; flex: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      /* 保持面板不透明，避免展开时透出下层文字。 */
+      select::picker(select):popover-open { animation: choice-open .12s ease-out; }
+      @keyframes choice-open { from { box-shadow: 0 2px 8px #1735620a; } }
+      select:not([multiple], [size]) option { transition: background-color .1s; }
+    }
+  }
+}
+
+/* 搜索、多选和分页保留组件库的浮层定位、滚动和键盘管理。 */
+.ant-select-dropdown {
+  padding: 5px; border: 1px solid var(--choice-border); border-radius: 11px;
+  background: var(--choice-panel); box-shadow: var(--choice-shadow);
+}
+.ant-select-dropdown .ant-select-item-option {
+  align-items: center; gap: 10px; min-height: var(--choice-row); border-radius: 7px;
+  padding: 8px 12px; color: var(--choice-text); line-height: 1.55;
+}
+.ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: var(--choice-hover);
+}
+.ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background: var(--choice-selected); color: var(--choice-accent); font-weight: 600;
+}
+/* 单选使用空的状态位画勾，多选保留组件自带的勾，避免出现双图标。 */
+.ant-select-dropdown .ant-select-item-option-selected .ant-select-item-option-state:empty::after {
+  content: ''; display: block; width: 6px; height: 11px; margin: 0 3px 3px;
+  border: solid currentColor; border-width: 0 1.6px 1.6px 0; transform: rotate(45deg);
+}
+.ant-select-dropdown .ant-select-item-option-disabled { color: #93a2b6; }
+.ant-select .ant-select-arrow { color: #647b9a; }
+.ant-select.ant-select-open .ant-select-arrow { color: var(--choice-accent); }
+
+.ant-select.ant-select-open .ant-select-arrow .anticon-down { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .ant-select .ant-select-arrow .anticon-down { transition: transform .15s ease; }
+}
