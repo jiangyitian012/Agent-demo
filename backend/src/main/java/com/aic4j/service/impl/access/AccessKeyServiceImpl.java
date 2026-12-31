@@ -5,8 +5,6 @@ import com.aic4j.entity.AccessKeyScope;
 import com.aic4j.mapper.AccessKeyMapper;
 import com.aic4j.mapper.AccessKeyScopeMapper;
 import com.aic4j.mapper.AgentMapper;
-import com.aic4j.mapper.TenantMapper;
-import com.aic4j.entity.Tenant;
 import com.aic4j.security.TenantContext;
 import com.aic4j.service.AccessKeyService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -27,7 +25,6 @@ public class AccessKeyServiceImpl implements AccessKeyService {
     private final AccessKeyMapper keys;
     private final AgentMapper agents;
     private final AccessKeyScopeMapper scopes;
-    private final TenantMapper tenants;
     private final AccessRateLimiter rateLimiter;
     private final SecureRandom random = new SecureRandom();
 
@@ -37,13 +34,11 @@ public class AccessKeyServiceImpl implements AccessKeyService {
      * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
      * @param scopes 接入凭据与接入方命名空间映射表对应的数据访问接口。
      * @param rateLimiter 第三方凭据和租户共用的请求频率校验器
-     * @param tenants 租户主数据，停用时保留原有数据对应的数据访问接口。
      */
-    public AccessKeyServiceImpl(AccessKeyMapper keys, AgentMapper agents, AccessKeyScopeMapper scopes, TenantMapper tenants, AccessRateLimiter rateLimiter) {
+    public AccessKeyServiceImpl(AccessKeyMapper keys, AgentMapper agents, AccessKeyScopeMapper scopes, AccessRateLimiter rateLimiter) {
         this.keys = keys;
         this.agents = agents;
         this.scopes = scopes;
-        this.tenants = tenants;
         this.rateLimiter = rateLimiter;
     }
 
@@ -54,8 +49,14 @@ public class AccessKeyServiceImpl implements AccessKeyService {
      */
     public List<Map<String, Object>> list() {
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        for (AccessKey item : keys.selectList(new QueryWrapper<AccessKey>().orderByDesc("id")))
-            result.add(view(item));
+        // 两个查询均受同一租户拦截器限制，页内凭据增多时不再逐行读取命名空间。
+        Map<Long, Long> scopeIds = new HashMap<>();
+        for (AccessKeyScope scope : scopes.selectList(new QueryWrapper<AccessKeyScope>())) {
+            scopeIds.put(scope.id, scope.scopeId);
+        }
+        for (AccessKey item : keys.selectList(new QueryWrapper<AccessKey>().orderByDesc("id"))) {
+            result.add(view(item, scopeIds.getOrDefault(item.id, item.id)));
+        }
         return result;
     }
 
@@ -98,14 +99,14 @@ public class AccessKeyServiceImpl implements AccessKeyService {
         item.name = name.trim();
         item.tenantId = TenantContext.require();
         item.agentId = agentId;
-        item.tokenHash = hash(token);
+        item.tokenHash = tokenDigest(token);
         item.prefix = token.substring(0, 14);
         item.enabled = true;
         item.createdAt = LocalDateTime.now();
         keys.insert(item);
         AccessKeyScope relation = new AccessKeyScope(); relation.id = item.id;
         relation.scopeId = existingScope == null ? item.id : existingScope; scopes.insert(relation);
-        Map<String, Object> result = new LinkedHashMap<String, Object>(view(item));
+        Map<String, Object> result = new LinkedHashMap<String, Object>(view(item, relation.scopeId));
         result.put("token", token);
         return result;
     }
@@ -136,7 +137,7 @@ public class AccessKeyServiceImpl implements AccessKeyService {
 
     /**
      * 通过令牌摘要查找启用凭据，校验目标智能体和租户状态，再设置当前线程租户上下文。
-     * 随后在该租户范围内确认智能体仍存在，返回凭据及接入方命名空间信息。
+     * 一次查询返回已核实的凭据、租户及命名空间，避免先设置租户再发现智能体不属于该租户。
      *
      * @param authorization Bearer 格式的接入令牌
      * @param agentId 请求调用的智能体标识
@@ -149,18 +150,13 @@ public class AccessKeyServiceImpl implements AccessKeyService {
         String token = authorization.substring(7);
         if (!token.startsWith("aic4j_") || token.length() > 200)
             throw new SecurityException("接入凭据无效");
-        AccessKey item = keys.selectForAuthentication(hash(token));
-        if (item == null || !Objects.equals(item.agentId, agentId))
-            throw new SecurityException("接入凭据无效或无权调用此智能体");
-        // 第三方只能绑定业务租户，平台账号不持有业务资源。
-        if (item.tenantId == null || item.tenantId <= 0) throw new SecurityException("接入凭据归属无效");
-        Tenant tenant = tenants.selectById(item.tenantId);
-        if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw new SecurityException("接入租户不可用");
-        TenantContext.set(item.tenantId);
-        if (agents.selectById(agentId) == null) throw new SecurityException("接入凭据无权调用此智能体");
-        // 用户令牌签发、兼容 API 等使用原始凭据的请求均在这里计数一次。
-        rateLimiter.acquire(item.id);
-        return new Credential(item.id, item.tenantId, scopeOf(item.id), item.tokenHash);
+        String digest = tokenDigest(token);
+        AccessKeyMapper.Binding binding = keys.selectForAuthentication(digest, agentId);
+        if (binding == null) throw new SecurityException("接入凭据无效或无权调用此智能体");
+        TenantContext.set(binding.tenantId());
+        // 接入方即使显式共用记忆空间，每把密钥的请求仍单独计数。
+        rateLimiter.acquire(binding.id());
+        return new Credential(binding.id(), binding.tenantId(), binding.scopeId(), digest);
     }
 
     /**
@@ -175,9 +171,9 @@ public class AccessKeyServiceImpl implements AccessKeyService {
         if (item == null || !Boolean.TRUE.equals(item.enabled)) throw new IllegalArgumentException("凭据不存在或已停用");
         byte[] bytes = new byte[32]; random.nextBytes(bytes);
         String token = "aic4j_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        item.tokenHash = hash(token); item.prefix = token.substring(0, 14);
+        item.tokenHash = tokenDigest(token); item.prefix = token.substring(0, 14);
         keys.updateById(item);
-        Map<String, Object> result = new LinkedHashMap<String, Object>(view(item)); result.put("token", token); return result;
+        Map<String, Object> result = new LinkedHashMap<String, Object>(view(item, scopeOf(item.id))); result.put("token", token); return result;
     }
 
     /**
@@ -186,7 +182,7 @@ public class AccessKeyServiceImpl implements AccessKeyService {
      * @param token 完整接入令牌
      * @return SHA-256 十六进制摘要
      */
-    private String hash(String token) {
+    static String tokenDigest(String token) {
         try {
             return HexFormat.of()
                     .formatHex(
@@ -212,9 +208,10 @@ public class AccessKeyServiceImpl implements AccessKeyService {
      * 组装不含令牌明文和摘要的凭据展示信息。
      *
      * @param item 接入凭据实体
+     * @param scopeId 已查询的实体命名空间
      * @return 凭据标识、展示前缀、绑定智能体、接入范围和状态等字段
      */
-    private Map<String, Object> view(AccessKey item) {
+    private Map<String, Object> view(AccessKey item, long scopeId) {
         return Map.of(
                 "id",
                 item.id,
@@ -225,7 +222,7 @@ public class AccessKeyServiceImpl implements AccessKeyService {
                 "prefix",
                 item.prefix,
                 "scopeId",
-                scopeOf(item.id),
+                scopeId,
                 "enabled",
                 item.enabled,
                 "createdAt",

@@ -2,31 +2,19 @@ package com.aic4j.service.impl.access;
 
 import com.aic4j.service.impl.memory.MemoryEntityId;
 
-import com.aic4j.entity.AccessKey;
-import com.aic4j.entity.AccessKeyScope;
-import com.aic4j.entity.ExternalSubject;
-import com.aic4j.entity.Tenant;
 import com.aic4j.entity.UserToken;
-import com.aic4j.mapper.AccessKeyMapper;
-import com.aic4j.mapper.AccessKeyScopeMapper;
-import com.aic4j.mapper.AgentMapper;
-import com.aic4j.mapper.ExternalSubjectMapper;
-import com.aic4j.mapper.TenantMapper;
 import com.aic4j.mapper.UserTokenMapper;
 import com.aic4j.security.TenantContext;
 import com.aic4j.service.AccessKeyService;
 import com.aic4j.service.ExternalSubjectService;
 import com.aic4j.service.UserTokenService;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,42 +23,32 @@ import org.springframework.transaction.annotation.Transactional;
 public class UserTokenServiceImpl implements UserTokenService {
     private final UserTokenMapper tokens;
     private final AccessKeyService keys;
-    private final AccessKeyMapper keyMapper;
-    private final AccessKeyScopeMapper scopes;
     private final ExternalSubjectService subjects;
-    private final ExternalSubjectMapper subjectMapper;
-    private final AgentMapper agents;
-    private final TenantMapper tenants;
     private final AccessRateLimiter rateLimiter;
     private final SecureRandom random = new SecureRandom();
 
     /**
-     * 创建该组件实例并接收运行所需的依赖对象。
-     * @param tokens 第三方用户短期访问令牌对应的数据访问接口。
-     * @param keys 第三方接入凭据管理服务。
-     * @param keyMapper 第三方接入凭据表，仅保存令牌哈希和展示前缀对应的数据访问接口。
-     * @param scopes 接入凭据与接入方命名空间映射表对应的数据访问接口。
-     * @param subjects 第三方实体命名空间管理服务。
-     * @param subjectMapper 第三方实体隔离映射表对应的数据访问接口。
-     * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
-     * @param rateLimiter 第三方凭据和租户共用的请求频率校验器
-     * @param tenants 租户主数据，停用时保留原有数据对应的数据访问接口。
+     * @param tokens 令牌签发、撤销及联合鉴权
+     * @param keys 校验签发令牌的接入方
+     * @param subjects 绑定接入方提供的用户和内部实体
+     * @param rateLimiter 按真实凭据和所属租户限制请求频率
      */
-    public UserTokenServiceImpl(UserTokenMapper tokens, AccessKeyService keys, AccessKeyMapper keyMapper,
-            AccessKeyScopeMapper scopes, ExternalSubjectService subjects, ExternalSubjectMapper subjectMapper,
-            AgentMapper agents, TenantMapper tenants, AccessRateLimiter rateLimiter) {
-        this.tokens = tokens; this.keys = keys; this.keyMapper = keyMapper; this.scopes = scopes;
-        this.subjects = subjects; this.subjectMapper = subjectMapper; this.agents = agents; this.tenants = tenants;
+    public UserTokenServiceImpl(UserTokenMapper tokens, AccessKeyService keys,
+            ExternalSubjectService subjects, AccessRateLimiter rateLimiter) {
+        this.tokens = tokens;
+        this.keys = keys;
+        this.subjects = subjects;
         this.rateLimiter = rateLimiter;
     }
 
     /**
-     * 判断用户令牌服务Impl操作是否满足当前处理条件。
-     * @param authorization 调用方身份凭证。
-     * @param agentId 智能体标识。
-     * @param userId 长期记忆实体标识。
-     * @param expiresInSeconds expires在Seconds数值。
-     * @return 返回本次操作生成的结果字段映射。
+     * 为已通过认证的接入方签发短期用户令牌。数据库只保存令牌摘要和签发时的授权范围。
+     *
+     * @param authorization 可信服务端持有的接入凭据
+     * @param agentId 绑定的智能体
+     * @param userId 接入方从已验证登录态取得的用户标识
+     * @param expiresInSeconds 生存时间，缺省 900 秒，允许 60 到 3600 秒
+     * @return 仅本次签发返回的明文令牌和到期时间
      */
     @Transactional
     public Map<String, Object> issue(String authorization, long agentId, String userId, Integer expiresInSeconds) {
@@ -82,9 +60,9 @@ public class UserTokenServiceImpl implements UserTokenService {
         byte[] bytes = new byte[32]; random.nextBytes(bytes);
         String secret = "aic4ju_" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         UserToken token = new UserToken();
-        token.id = hash(secret); token.tenantId = credential.tenantId(); token.accessKeyId = credential.keyId();
+        token.id = AccessKeyServiceImpl.tokenDigest(secret); token.tenantId = credential.tenantId(); token.accessKeyId = credential.keyId();
         token.accessKeyHash = credential.tokenHash(); token.agentId = agentId; token.scopeId = credential.scopeId();
-        token.subjectId = subject; token.createdAt = LocalDateTime.now(ZoneOffset.UTC);
+        token.subjectId = subject; token.createdAt = LocalDateTime.now(ZoneOffset.UTC).withNano(0);
         token.expiresAt = token.createdAt.plusSeconds(ttl); token.revoked = false;
         tokens.insert(token);
         Map<String, Object> result = new LinkedHashMap<String, Object>();
@@ -114,23 +92,13 @@ public class UserTokenServiceImpl implements UserTokenService {
         if (authorization == null || !authorization.startsWith("Bearer ")) throw invalid();
         String secret = authorization.substring(7);
         if (!secret.startsWith("aic4ju_") || secret.length() != 50) throw invalid();
-        UserToken token = tokens.selectForAuthentication(hash(secret));
-        if (token == null || Boolean.TRUE.equals(token.revoked) || !Objects.equals(token.agentId, agentId)
-                || token.expiresAt == null || !token.expiresAt.isAfter(LocalDateTime.now(ZoneOffset.UTC))) throw invalid();
-        AccessKey key = keyMapper.selectForAuthentication(token.accessKeyHash);
-        if (key == null || !Objects.equals(key.id, token.accessKeyId) || !Objects.equals(key.agentId, token.agentId)
-                || !Objects.equals(key.tenantId, token.tenantId)) throw invalid();
-        if (token.tenantId == null || token.tenantId <= 0) throw invalid();
-        Tenant tenant = tenants.selectById(token.tenantId);
-        if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw invalid();
-        TenantContext.set(token.tenantId);
-        if (agents.selectById(agentId) == null) throw invalid();
-        AccessKeyScope scope = scopes.selectById(key.id);
-        long currentScope = scope == null ? key.id : scope.scopeId;
-        if (!Objects.equals(token.scopeId, currentScope)) throw invalid();
-        ExternalSubject subject = subjectMapper.selectById(token.subjectId);
-        if (subject == null || !Objects.equals(subject.accessKeyId, currentScope)) throw invalid();
-        return new Identity(agentId, currentScope, token.subjectId, subject.externalId, token.id, key.id);
+        // 联合查询未通过前不写入租户，后续 MyBatis-Plus 操作只能看到已核实的业务范围。
+        String tokenId = AccessKeyServiceImpl.tokenDigest(secret);
+        UserTokenMapper.Binding binding = tokens.selectForAuthentication(tokenId, agentId);
+        if (binding == null) throw invalid();
+        TenantContext.set(binding.tenantId());
+        return new Identity(agentId, binding.scopeId(), binding.subjectId(), binding.externalId(),
+                tokenId, binding.keyId());
     }
 
     /**
@@ -141,27 +109,12 @@ public class UserTokenServiceImpl implements UserTokenService {
     @Transactional
     public void revoke(String authorization, long agentId) {
         Identity identity = verify(authorization, agentId);
-        UserToken token = tokens.selectById(identity.tokenId());
-        if (token == null) throw invalid();
-        token.revoked = true;
-        tokens.updateById(token);
+        // 只写撤销位，避免整行回写覆盖其他事务对过期时间或绑定信息的变更。
+        tokens.update(null, new UpdateWrapper<UserToken>().eq("id", identity.tokenId()).set("revoked", true));
     }
 
-    /**
-     * 处理无效相关数据，并返回处理结果。
-     * @return 返回本次处理得到的无效对象或结果。
-     */
-    private SecurityException invalid() { return new SecurityException("用户令牌无效、已过期或无权访问此智能体"); }
-
-    /**
-     * 判断用户令牌服务Impl操作是否满足当前处理条件。
-     * @param value 映射值。
-     * @return 返回处理后的用户令牌服务Impl操作文本或标识。
-     */
-    private String hash(String value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception error) { throw new IllegalStateException("无法验证用户令牌", error); }
+    /** 对外统一拒绝原因，避免通过不同的错误消息枚举租户与用户。 */
+    private SecurityException invalid() {
+        return new SecurityException("用户令牌无效、已过期或无权访问此智能体");
     }
 }

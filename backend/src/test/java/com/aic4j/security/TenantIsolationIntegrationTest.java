@@ -189,6 +189,55 @@ class TenantIsolationIntegrationTest {
     }
 
     /**
+     * 使用同一用户和同一记忆范围分别签发令牌，轮换其中一把密钥仅影响它签发的令牌。
+     * 再停用租户，确认认证不会采用上次请求的授权或提前设置线程租户。
+     */
+    @Test
+    void authorizationIsRecheckedForEachCredentialAndTenant() {
+        long tenant = newTenant();
+        TenantContext.set(tenant);
+        Agent agent = new Agent();
+        agent.name = "认证回归";
+        agent.provider = "DEMO";
+        agent.model = "local-demo";
+        agents.insert(agent);
+        Map<String, Object> first = keys.create("原凭据", agent.id);
+        long key = ((Number) first.get("id")).longValue();
+        Map<String, Object> second = keys.create("共享实体的凭据", agent.id, key);
+        String one = "Bearer " + userTokens.issue("Bearer " + first.get("token"), agent.id, "同名用户", 900).get("accessToken");
+        String two = "Bearer " + userTokens.issue("Bearer " + second.get("token"), agent.id, "同名用户", 900).get("accessToken");
+        UserTokenService.Identity prior = userTokens.authenticate(one, agent.id);
+        UserTokenService.Identity shared = userTokens.authenticate(two, agent.id);
+        assertEquals(prior.subjectId(), shared.subjectId());
+        assertNotEquals(prior.accessKeyId(), shared.accessKeyId());
+        keys.rotate(key);
+        rejectToken(one, agent.id);
+        assertEquals(shared, userTokens.authenticate(two, agent.id));
+
+        // 即使凭据和令牌未过期，业务租户停用也应立即生效。
+        Tenant disabled = tenants.selectById(tenant);
+        disabled.enabled = false;
+        tenants.updateById(disabled);
+        rejectToken(two, agent.id);
+    }
+
+    /**
+     * 模拟新 HTTP 请求进入时的空上下文。认证失败后不得残留可操作的租户。
+     *
+     * @param bearer 临时用户令牌
+     * @param agentId 请求的智能体
+     */
+    private void rejectToken(String bearer, long agentId) {
+        TenantContext.clear();
+        try {
+            userTokens.authenticate(bearer, agentId);
+            fail("失效的访问权限不应通过认证");
+        } catch (SecurityException expected) {
+            assertNull(TenantContext.optional(), "拒绝后不应建立租户范围");
+        }
+    }
+
+    /**
      * 处理new租户相关数据，并返回处理结果。
      * @return 返回转换或统计得到的数值。
      */

@@ -15,13 +15,33 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface UserTokenMapper extends BaseMapper<UserToken> {
     /**
-     * 首次认证时按令牌记录标识查询用户令牌，以确定后续请求的租户和用户归属。
-     * 查询显式跳过租户行拦截；令牌有效期和状态等条件由上层认证逻辑处理。
+     * 在一个数据库快照内核实令牌与当前授权，避免分次查询看见不同版本的关联记录。
+     * <p>
+     * 此时尚未建立租户上下文，所有关联必须显式核对租户。只接受原始接入凭据签发的
+     * 有效令牌，不能因为共享记忆就复用另一把密钥的鉴权或限流额度。
      *
-     * @param id 用户令牌记录标识
-     * @return 匹配的用户令牌记录；没有匹配时返回 null
+     * @param id 短期令牌摘要，使用主键定位单条记录
+     * @param agentId 本轮指定的智能体
+     * @return 数据库中已核实的实体和租户，任一授权失效时返回空
      */
     @InterceptorIgnore(tenantLine = "true")
-    @Select("SELECT * FROM aic4j_user_token WHERE id=#{id}")
-    UserToken selectForAuthentication(@Param("id") String id);
+    @Select("""
+            SELECT u.tenant_id, u.access_key_id, u.scope_id, u.subject_id, e.external_id
+              FROM aic4j_user_token u
+              JOIN aic4j_tenant t ON t.id = u.tenant_id AND t.enabled = TRUE
+              JOIN ai_agent a ON a.id = u.agent_id AND a.tenant_id = u.tenant_id
+              JOIN aic4j_access_key k ON k.id = u.access_key_id AND k.tenant_id = u.tenant_id
+                   AND k.agent_id = u.agent_id AND k.token_hash = u.access_key_hash AND k.enabled = TRUE
+              JOIN aic4j_external_subject e ON e.id = u.subject_id AND e.tenant_id = u.tenant_id
+                   AND e.access_key_id = u.scope_id
+              LEFT JOIN aic4j_access_key_scope s ON s.id = k.id
+             WHERE u.id = #{id} AND u.agent_id = #{agentId} AND u.tenant_id > 0
+               AND u.revoked = FALSE AND u.expires_at > UTC_TIMESTAMP()
+               AND (s.id IS NULL OR s.tenant_id = u.tenant_id)
+               AND u.scope_id = COALESCE(s.scope_id, k.id)
+            """)
+    Binding selectForAuthentication(@Param("id") String id, @Param("agentId") long agentId);
+
+    /** 只投影认证需要的列，避免加载智能体配置、用户画像及凭据摘要。 */
+    record Binding(long tenantId, long keyId, long scopeId, String subjectId, String externalId) {}
 }
