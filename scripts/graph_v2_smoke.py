@@ -1,7 +1,8 @@
 """在独立测试环境中验证 Vite 到图服务的登录、身份隔离、请求幂等和跨进程断点恢复。
 
 在项目根目录执行 python scripts/graph_v2_smoke.py，依赖 pymysql、requests、
-已安装的前端依赖和 Maven 测试产物。只使用本机 MySQL 3307 的一次性库与 Redis 6380 的空库 10。
+已安装的前端依赖和 Maven 测试产物。只使用本机 MySQL 3307 的一次性库与 Redis 的空库 10。
+可用 AIC4J_TEST_REDIS_PORT 指向本机独立 Redis，默认 6380。
 前端 18115、后端 28095 有占用时中止。测试不启动容器、不依赖第三方模型密钥。
 """
 from contextlib import contextmanager
@@ -219,6 +220,10 @@ class Checkpoints:
         if database not in (10, 11):
             raise ValueError("只能使用指定的隔离测试库")
         self.database = database
+        # 清理脚本、Java 测试和启动的应用必须连到同一实例，禁止回退到工作区连接。
+        self.port = int(os.environ.get("AIC4J_TEST_REDIS_PORT", "6380"))
+        if not 1024 <= self.port <= 65535:
+            raise ValueError("无效的本机测试端口")
         self.threads = set()
         self.receipts = set()
         self.compatible_sessions = set()
@@ -226,7 +231,7 @@ class Checkpoints:
 
     def redis(self, *args):
         """通过 RESP2 使用 Redis DB10，避免本地测试额外依赖 redis-cli。"""
-        with socket.create_connection(("127.0.0.1", 6380), 5) as sock, sock.makefile("rb") as reader:
+        with socket.create_connection(("127.0.0.1", self.port), 5) as sock, sock.makefile("rb") as reader:
             def read():
                 line = reader.readline()
                 kind, value = line[:1], line[1:-2]
@@ -467,7 +472,7 @@ def exercise(db_name, run, user, password, checkpoints, scenario=None):
     bootstrap = secrets.token_hex(18)
     url = f"jdbc:mysql://127.0.0.1:3307/{db_name}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
     back = dict(common, SPRING_DATASOURCE_URL=url, DB_USER=user, DB_PASSWORD=password, SERVER_PORT="28095",
-                REDIS_DATABASE="10", AIC4J_RATE_NAMESPACE=checkpoints.namespace,
+                REDIS_PORT=str(checkpoints.port), REDIS_DATABASE="10", AIC4J_RATE_NAMESPACE=checkpoints.namespace,
                 REDIS_PASSWORD=os.getenv("REDIS_PASSWORD", ""),
                 AIC4J_BOOTSTRAP_PASSWORD=bootstrap, AIC4J_MASTER_KEY_FILE=str(run / "key"))
     # 可选的本机协议测试复用隔离数据库、随机密钥及受控的两次启动。

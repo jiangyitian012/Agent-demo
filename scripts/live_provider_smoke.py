@@ -22,7 +22,8 @@ class Live:
     def __init__(self):
         if os.environ.get("AIC4J_LIVE_TESTS") != "1" or not __debug__:
             raise RuntimeError("需要授权真实模型测试，且不能关闭断言")
-        self.master = graph.ROOT / "backend/data/master.key"
+        # 独立工作树直接读取明确指定的既有密钥文件，不将其复制到测试目录。
+        self.master = Path(os.environ.get("AIC4J_LIVE_MASTER_KEY_FILE", graph.ROOT / "backend/data/master.key")).resolve()
         if not self.master.is_file() or self.master.stat().st_size == 0:
             raise RuntimeError("原始主密钥文件不存在，已取消测试")
         self.stamp = self.master.stat().st_mtime_ns

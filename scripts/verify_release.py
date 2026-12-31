@@ -47,7 +47,7 @@ def backend(env, mvn, offline):
         url = f"jdbc:mysql://127.0.0.1:3307/{name}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
         key = str(Path(folder) / "it.key")
         it = dict(env, AIC4J_IT_DB=url, AIC4J_IT_OWNER=marker, AIC4J_IT_KEY=key, SPRING_DATASOURCE_URL=url,
-                  SPRING_CONFIG_NAME="application-example", REDIS_DATABASE="11", AIC4J_RATE_NAMESPACE=namespace,
+                  SPRING_CONFIG_NAME="application-example", REDIS_PORT=str(store.port), REDIS_DATABASE="11", AIC4J_RATE_NAMESPACE=namespace,
                   APP_SECURITY_INITIAL_ADMIN_FILE=str(Path(folder) / "it-admin.txt"),
                   AIC4J_MASTER_KEY_FILE=key, AIC4J_BOOTSTRAP_PASSWORD=secrets.token_hex(20),
                   JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8")
@@ -94,10 +94,12 @@ def main():
     output.mkdir(parents=True)
     env.update(PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", DB_USER=user, DB_PASSWORD=password,
                REDIS_PASSWORD=os.getenv("REDIS_PASSWORD", ""), AIC4J_TEST_JAR="1", AIC4J_TEST_PREVIEWS=str(output))
+    env["AIC4J_TEST_REDIS_PORT"] = str(Checkpoints().port)
     if Checkpoints().redis("DBSIZE") != 0:
         raise RuntimeError("Redis DB10 非空，未执行测试")
     ui = ROOT / "frontend"
     run([node, "-e", "require.resolve('playwright')"], env, ui)
+    run([node, "--test", "tests/navigation.test.mjs"], env, ui)
     run([npm, "run", "build"], env, ui)
     run([node, "tests/graph-regression.cjs"], env, ui)
     # 从当前组件导出离线文档，断网验证两组流程图可读且不加载工作区信息。
@@ -113,6 +115,8 @@ def main():
         settings = dict(env, AIC4J_TEST_AUDIT=name)
         if script == "live_provider_smoke":
             settings["AIC4J_LIVE_TESTS"] = "1"
+            if os.getenv("AIC4J_LIVE_MASTER_KEY_FILE"):
+                settings["AIC4J_LIVE_MASTER_KEY_FILE"] = os.environ["AIC4J_LIVE_MASTER_KEY_FILE"]
         run([sys.executable, "-B", "-u", "scripts/" + script + ".py"], settings)
         names.append(name)
     # 只有以下五条会直接触达厂商的媒体调用允许留待真实联调，其余接口必须实际成功。
