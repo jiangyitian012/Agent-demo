@@ -32,6 +32,13 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class RagTableQueryPlanner {
+    /** 只移除句首的礼貌用语与明确的表格指代，不删除筛选条件、来源名称或列名中的字符。 */
+    private static final Pattern PREFIX = Pattern.compile(
+            "^(?:请问|请统计|请计算|统计|计算)?\\s*(?:表格中|表格里|表中|全表中|整张表中)(?:的)?\\s*");
+    /** 这些结尾只改变答案展示方式，不改变统计范围。其余分句原样交给完整匹配。 */
+    private static final Pattern PRESENTATION = Pattern.compile(
+            "[，,。]\\s*(?:不要抽样|不抽样|只给出数字|只返回数字|直接给出数字|只给结果|仅返回数字)[。！？?!\\s]*$");
+
     private static final Pattern COUNT = Pattern.compile(
             "^(?:请问|请统计|统计)?\\s*([^\\s，。！？?]{1,60}?)\\s*(?:等于|为)\\s*[\\\"“']?([A-Za-z0-9_-]{1,80})[\\\"”']?\\s*的?\\s*(?:行数|记录数|记录有多少行|有多少行|多少行|有多少条|多少条)[？?。！!]*$");
     /** 完整匹配字段和明确统计单位，禁止把省略的筛选条件解释为全表。 */
@@ -46,8 +53,29 @@ public class RagTableQueryPlanner {
      * @return 明确请求单字段统计时为真
      */
     public static boolean explicitQuestion(String message) {
-        return message != null && message.length() <= 500
-                && (COUNT.matcher(message.trim()).matches() || AGGREGATE.matcher(message.trim()).matches());
+        if (message == null || message.length() > 500) return false;
+        String question = statisticalText(message);
+        return COUNT.matcher(question).matches() || AGGREGATE.matcher(question).matches();
+    }
+
+    /**
+     * 路由识别和实际执行共享同一份原话处理规则，避免进入统计分支后拿“表格中金额”匹配“金额”。
+     * <p>
+     * 例如“请计算表格中金额的总和，不要抽样，直接给出数字”保留“金额的总和”。
+     * 若用户附加“仅统计本月”，其含义会改变范围，绝不能忽略后按整表计算。
+     *
+     * @param message 已限制在 500 字符内的用户原话，禁止使用模型改写结果
+     * @return 仅去掉语气词、表格指代和展示要求的短句
+     */
+    static String statisticalText(String message) {
+        String value = PREFIX.matcher(message.strip()).replaceFirst("");
+        // 最多接受两个展示要求，超出时保留剩余语句并拒绝不完整匹配。
+        for (int index = 0; index < 2; index++) {
+            Matcher trailing = PRESENTATION.matcher(value);
+            if (!trailing.find()) break;
+            value = value.substring(0, trailing.start()).stripTrailing();
+        }
+        return value;
     }
 
     private final RagTableMapper tables;
@@ -142,10 +170,11 @@ public class RagTableQueryPlanner {
             Map<Long, RagWindow> limits) {
         if (knowledgeId <= 0 || message == null || message.length() > 500)
             return Map.of("status", "NOT_APPLICABLE");
-        Matcher match = COUNT.matcher(message.trim());
+        String question = statisticalText(message);
+        Matcher match = COUNT.matcher(question);
         boolean count = match.matches();
         if (!count) {
-            match = AGGREGATE.matcher(message.trim());
+            match = AGGREGATE.matcher(question);
             if (!match.matches()) return Map.of("status", "NOT_APPLICABLE");
         }
         String header = match.group(1);

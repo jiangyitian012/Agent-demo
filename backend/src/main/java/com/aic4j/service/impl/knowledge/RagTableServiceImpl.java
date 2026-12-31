@@ -133,6 +133,7 @@ public class RagTableServiceImpl implements RagTableService {
                 headers.add(new RagSpreadsheetParser.Column(column.sourceColumn(), column.header(),
                         column.reliable() && !column.header().isBlank()));
             }
+            DocumentMeasures measures = new DocumentMeasures(table);
             visitor.beginSheet(table.ordinal(), table.name(), table.headerRow(), headers, !table.reliable(), false);
             java.util.Set<Integer> rowsSeen = new java.util.HashSet<Integer>();
             for (RagStructuredTable.Row row : table.rows()) {
@@ -145,9 +146,7 @@ public class RagTableServiceImpl implements RagTableService {
                     if (cell == null || !positions.contains(cell.sourceColumn()) || !cellsSeen.add(cell.sourceColumn())
                             || cell.value() == null || cell.value().length() > 32767)
                         throw new IllegalArgumentException("文档表格单元格位置或内容无效");
-                    values.add(new RagSpreadsheetParser.CellValue(cell.sourceColumn(),
-                            cell.value().isEmpty() ? "EMPTY" : "TEXT", cell.value(), cell.value(),
-                            null, null, "", table.reliable() && cell.reliable()));
+                    values.add(measures.convert(cell, table.reliable() && cell.reliable()));
                 }
                 visitor.row(table.ordinal(), row.sourceRow(), values, false);
             }
@@ -257,7 +256,8 @@ public class RagTableServiceImpl implements RagTableService {
         if (column == null || !table.id.equals(column.tableId)) throw new IllegalArgumentException("表格字段不存在");
         if (!Boolean.TRUE.equals(table.complete) || Boolean.TRUE.equals(table.complexHeader)
                 || !Boolean.TRUE.equals(column.reliable)) {
-            throw new IllegalStateException("表格字段存在不确定或不完整内容，无法给出精确统计");
+            // 数据已按设计降级为仅供检索，重复执行不会修复，因此向调用方返回参数错误。
+            throw new IllegalArgumentException("所选表格或字段结构不可靠，请选择可精确统计的独立表格和列");
         }
         // 每个原始行在该字段下只有一个单元格；匹配数量因此等于满足条件的原始行数。
         long observed = cells.selectCount(new QueryWrapper<RagTableCell>()
@@ -305,7 +305,7 @@ public class RagTableServiceImpl implements RagTableService {
                 continue;
             }
             if (!"NUMBER".equals(cell.valueType) || cell.numberValue == null || cell.numberValue.length() > 128)
-                throw new IllegalStateException("字段包含非数值或不可确认的内容，无法执行数值统计");
+                throw new IllegalArgumentException("字段含文本或未识别为度量列，无法执行数值统计");
             java.math.BigDecimal number;
             try {
                 number = new java.math.BigDecimal(cell.numberValue);
@@ -319,7 +319,7 @@ public class RagTableServiceImpl implements RagTableService {
             if (max == null || number.compareTo(max) > 0) max = number;
             numericRows++;
         }
-        if (numericRows == 0) throw new IllegalStateException("字段没有可用于统计的数值");
+        if (numericRows == 0) throw new IllegalArgumentException("字段没有可用于统计的数值");
         java.math.BigDecimal value;
         boolean exact = true;
         if ("SUM".equals(operation)) value = sum;

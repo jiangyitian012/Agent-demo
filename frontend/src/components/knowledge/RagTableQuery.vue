@@ -212,7 +212,7 @@ async function runQuery(page: number) {
   <span>
     <a-button size="small" @click="open">表格查询</a-button>
     <a-modal v-model:open="visible" title="表格精确查询" :footer="null" :width="980">
-      <p class="tip">查询已发布的文件快照；原值匹配区分大小写和前后空格，数值统计仅适用于可靠的数值字段。</p>
+      <p class="tip">原值匹配区分大小写和前后空格。Word 嵌套表请按父行、列号选择独立子表。只有结构可靠的数值列可以求和或计算平均值。</p>
       <a-radio-group v-model:value="mode" style="margin-bottom: 12px">
         <a-radio-button value="rows">精确筛选</a-radio-button>
         <a-radio-button value="aggregate">全表与分组统计</a-radio-button>

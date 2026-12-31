@@ -29,8 +29,7 @@ import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFPicture;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
-import org.apache.poi.xwpf.usermodel.XWPFTableCell;
-import org.apache.poi.xwpf.usermodel.XWPFTableRow;
+import org.apache.poi.xwpf.usermodel.XWPFSDT;
 import org.springframework.stereotype.Component;
 
 /**
@@ -426,6 +425,27 @@ public class RagDocumentParser {
         int[] images = new int[] {0};
         try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(bytes))) {
             RagHeadingPath headings = new RagHeadingPath();
+            WordTableReader reader = new WordTableReader(new WordTableReader.Output() {
+                /** 当前段落和表格共用原文序号，章节路径在顶层元素处理完毕后统一追加。 */
+                public void row(String text) {
+                    addBlock(parts, text, "WORD_TABLE_ROW", ++order[0], true);
+                }
+
+                /** 子表只写入自己的快照，不能把子表行并入父表。 */
+                public void table(RagStructuredTable table) {
+                    tables.add(table);
+                }
+
+                /** 相同结构的风险提示只需展示一次。 */
+                public void warn(String message) {
+                    addWarning(warnings, message);
+                }
+
+                /** 所有层级共用一份图片预算，外部引用不触发下载。 */
+                public String recognize(XWPFPicture picture) throws IOException {
+                    return wordPicture(picture, folder, images, warnings);
+                }
+            });
             for (IBodyElement element : document.getBodyElements()) {
                 int before = parts.size();
                 if (element instanceof XWPFParagraph) {
@@ -434,9 +454,14 @@ public class RagDocumentParser {
                     if (level > 0) headings.update(level, source.getText());
                     paragraph(source, folder, order, images, parts, warnings);
                 } else if (element instanceof XWPFTable) {
-                    table((XWPFTable) element, folder, order, images, parts, warnings, tables);
+                    reader.read((XWPFTable) element);
+                } else if (element instanceof XWPFSDT control) {
+                    // 内容控件可能包裹多个段落或一张表。POI 只给出展示文本，不能据此构造统计列。
+                    String value = control.getContent().getText();
+                    if (value != null && !value.isBlank()) addBlock(parts, value.strip(), "PARAGRAPH", ++order[0], true);
+                    addWarning(warnings, "Word 表单控件按可见文字检索，不将控件内容用于精确统计。");
                 } else {
-                    throw new IllegalArgumentException("Word 包含暂不支持的正文结构");
+                    addWarning(warnings, "Word 包含未知正文对象，已保留其他可识别的正文。");
                 }
                 headings.attach(parts, before);
             }
@@ -489,9 +514,7 @@ public class RagDocumentParser {
                     || (run.getCTR().sizeOfDrawingArray() > 0 && run.getEmbeddedPictures().isEmpty()))
                 addWarning(warnings, "Word 含未识别的图形或嵌入对象，部分内容可能无法检索。");
             for (XWPFPicture picture : run.getEmbeddedPictures()) {
-                if (++images[0] > MAX_IMAGES) throw new IllegalArgumentException("Word 图片数量超过处理上限");
-                String recognized = recognizePicture(picture.getPictureData().getData(), folder, images[0]);
-                addWarning(warnings, "Word 图片使用本地 OCR，关键数字可能需要核对。");
+                String recognized = wordPicture(picture, folder, images, warnings);
                 if (!recognized.isBlank()) addBlock(parts, recognized, "OCR", ++order[0], true);
                 else addWarning(warnings, "部分 Word 图片未识别到文字，图片内容可能无法检索。");
             }
@@ -499,89 +522,23 @@ public class RagDocumentParser {
     }
 
     /**
-     * 以表头和原始列号组织 Word 表格行；不推断跨页表格和业务字段含义。
+     * 识别当前文档实际包含的图片。仅有外部引用时跳过该图片，保留所在行及其余正文。
      *
-     * @param table 当前表格
-     * @param folder 本次任务的临时目录
-     * @param order 内容块序号
-     * @param images 已处理图片数
-     * @param parts 接收分片的列表
-     * @param warnings 接收质量提示的列表
-     * @param tables 接收结构化表格快照的列表
-     * @throws IOException 图片识别失败时抛出
+     * @param picture 段落或表格中的图片
+     * @param folder 当次解析专用临时目录
+     * @param images 全文已遇到的图片数，所有嵌套层级共用
+     * @param warnings 传递给导入任务的去重质量提示
+     * @return 图片文字，缺少内嵌数据时为空
+     * @throws IOException 图片读取或本地识别失败
      */
-    private void table(XWPFTable table, Path folder, int[] order, int[] images,
-            List<KnowledgeChunkDraft> parts, List<String> warnings, List<RagStructuredTable> tables) throws IOException {
-        addWarning(warnings, "Word 表格以首行推断字段；统计仅覆盖解析快照，不能保证源文档理解无误。");
-        String header = "";
-        int rowIndex = 0;
-        int sourceRow = 0;
-        int width = -1;
-        boolean reliable = true;
-        boolean rectangular = true;
-        List<RagStructuredTable.Column> columns = new ArrayList<RagStructuredTable.Column>();
-        List<RagStructuredTable.Row> structuredRows = new ArrayList<RagStructuredTable.Row>();
-        for (XWPFTableRow row : table.getRows()) {
-            sourceRow++;
-            if (sourceRow > 100_001) throw new IllegalArgumentException("Word 表格行数超出处理上限");
-            if (row.getCtRow().isSetTrPr() && (row.getCtRow().getTrPr().sizeOfGridBeforeArray() > 0
-                    || row.getCtRow().getTrPr().sizeOfGridAfterArray() > 0)) reliable = false;
-            StringBuilder text = new StringBuilder();
-            int column = 0;
-            List<RagStructuredTable.Cell> structuredCells = new ArrayList<RagStructuredTable.Cell>();
-            for (XWPFTableCell cell : row.getTableCells()) {
-                column++;
-                if (column > 256) throw new IllegalArgumentException("Word 表格列数超出处理上限");
-                if (!cell.getTables().isEmpty()) throw new IllegalArgumentException("Word 嵌套表格暂不支持自动解析");
-                boolean cellReliable = true;
-                if (cell.getCTTc().isSetTcPr() && (cell.getCTTc().getTcPr().isSetGridSpan()
-                        || cell.getCTTc().getTcPr().isSetHMerge() || cell.getCTTc().getTcPr().isSetVMerge())) {
-                    reliable = false;
-                    cellReliable = false;
-                }
-                String value = cell.getText() == null ? "" : cell.getText();
-                if (value.length() > 32767) throw new IllegalArgumentException("Word 表格单元格内容过长");
-                if (value != null && !value.isBlank())
-                    text.append("第").append(column).append("列：").append(value.trim()).append("\n");
-                for (XWPFParagraph paragraph : cell.getParagraphs()) {
-                    for (XWPFRun run : paragraph.getRuns()) {
-                        if (run.getCTR().sizeOfObjectArray() > 0 || run.getCTR().sizeOfPictArray() > 0
-                                || (run.getCTR().sizeOfDrawingArray() > 0 && run.getEmbeddedPictures().isEmpty())) {
-                            reliable = false;
-                            cellReliable = false;
-                            addWarning(warnings, "Word 表格含未识别的图形或嵌入对象，不能进行精确统计。");
-                        }
-                        for (XWPFPicture picture : run.getEmbeddedPictures()) {
-                            reliable = false;
-                            cellReliable = false;
-                            if (++images[0] > MAX_IMAGES) throw new IllegalArgumentException("Word 图片数量超过处理上限");
-                            String recognized = recognizePicture(picture.getPictureData().getData(), folder, images[0]);
-                            addWarning(warnings, "Word 表格中的图片使用本地 OCR，关键数字可能需要核对。");
-                            if (!recognized.isBlank()) text.append("第").append(column).append("列图片：").append(recognized).append("\n");
-                        }
-                    }
-                }
-                if (sourceRow == 1) columns.add(new RagStructuredTable.Column(column, value, cellReliable));
-                else structuredCells.add(new RagStructuredTable.Cell(column, value, cellReliable));
-            }
-            if (sourceRow == 1) width = column;
-            else {
-                if (column != width) rectangular = false;
-                structuredRows.add(new RagStructuredTable.Row(sourceRow, List.copyOf(structuredCells)));
-            }
-            if (text.length() == 0) continue;
-            if (rowIndex++ == 0) header = text.toString();
-            String content = "表格表头：\n" + header + "表格行：\n" + text;
-            addBlock(parts, content, "WORD_TABLE_ROW", ++order[0], true);
+    private String wordPicture(XWPFPicture picture, Path folder, int[] images, List<String> warnings) throws IOException {
+        if (++images[0] > MAX_IMAGES) throw new IllegalArgumentException("Word 图片数量超过处理上限");
+        if (picture.getPictureData() == null) {
+            addWarning(warnings, "Word 缺少内嵌图片数据，已跳过外部引用。");
+            return "";
         }
-        if (rowIndex == 0) throw new IllegalArgumentException("Word 表格没有可识别的内容");
-        if (width < 1 || !rectangular) {
-            addWarning(warnings, "Word 表格行列不规则，仅用于内容召回，不能进行精确统计。");
-        } else {
-            if (!reliable) addWarning(warnings, "Word 表格含合并单元格或图片，不能进行精确统计。");
-            tables.add(new RagStructuredTable("Word 表格 " + (tables.size() + 1), tables.size(), 1,
-                    List.copyOf(columns), List.copyOf(structuredRows), reliable));
-        }
+        addWarning(warnings, "Word 图片使用本地 OCR，关键数字可能需要核对。");
+        return recognizePicture(picture.getPictureData().getData(), folder, images[0]);
     }
 
     /**

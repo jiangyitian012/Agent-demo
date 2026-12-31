@@ -268,7 +268,8 @@ class RagRealModelAuditTest {
             assertEquals("HALF_UP_12_DECIMALS", average.get("rounding"));
             Map<String, Object> maximum = tables.aggregateNumeric(tableId, amountColumnId, "MAX");
             assertEquals(0, new java.math.BigDecimal("28").compareTo(new java.math.BigDecimal(String.valueOf(maximum.get("value")))));
-            assertThrows(IllegalStateException.class, new org.junit.jupiter.api.function.Executable() {
+            // 文本列求和属于请求参数不匹配，接口应返回 400，不能误报上游不可用。
+            assertThrows(IllegalArgumentException.class, new org.junit.jupiter.api.function.Executable() {
                 public void execute() { tables.aggregateNumeric(tableId, statusColumnId, "SUM"); }
             });
             Map<String, Object> pageOne = tables.rowsExact(tableId, statusColumnId, "CANCEL", 1, 4);
