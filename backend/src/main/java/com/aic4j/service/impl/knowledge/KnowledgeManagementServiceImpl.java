@@ -1,7 +1,7 @@
 package com.aic4j.service.impl.knowledge;
 
-import com.aic4j.service.impl.memory.MemoryRelevance;
 
+import com.aic4j.service.impl.retrieval.RecallThreshold;
 import com.aic4j.entity.*;
 import com.aic4j.mapper.*;
 import com.aic4j.model.KnowledgeChunkDraft;
@@ -59,6 +59,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     private final ObjectMapper json;
     private final ModelService models;
     private final RetrievalModelService retrieval;
+    private final KnowledgeSearch search;
     private final ToolModelService toolModels;
     private final TransactionTemplate transactions;
     private RagImportTargetMapper importTargets;
@@ -117,6 +118,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         this.json = json;
         this.models = models;
         this.retrieval = retrieval;
+        this.search = new KnowledgeSearch(documents, metadata, versions, chunks, chunkMetadata, retrieval, json);
         this.toolModels = toolModels;
         this.transactions = new TransactionTemplate(transactionManager);
     }
@@ -540,7 +542,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                         "/v2/vectordb/entities/delete",
                         Map.of(
                                 "collectionName",
-                                collection(item.knowledgeId, config.embeddingModelId),
+                                KnowledgeSearch.collection(item.knowledgeId, config.embeddingModelId),
                                 "filter",
                                 "id in " + batch));
             }
@@ -1329,7 +1331,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                     if (config.embeddingModelId == null)
                         throw new IllegalStateException("知识库尚未配置向量模型");
                     List<Map<String, Object>> raw =
-                            vectorHits(knowledgeId, config, query, candidates, debug ? vectorTrace : null, eligibleDocuments, permittedVersions);
+                            search.vectorHits(knowledgeId, config, query, candidates, debug ? vectorTrace : null, eligibleDocuments, permittedVersions);
                     double threshold = Math.max(-1.0, Math.min(1.0, minVectorScore));
                     for (Map<String, Object> candidate : raw) {
                         Object score = candidate.get("score");
@@ -1357,7 +1359,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
             if (!"FAILED".equals(status) && (textOnly || vectorReady || fallback)) {
                 long textStart = System.nanoTime();
                 try {
-                    textCandidates = textHits(kb.id, query, candidates, vectorReady, eligibleDocuments, permittedVersions);
+                    textCandidates = search.textHits(kb.id, query, candidates, vectorReady, eligibleDocuments, permittedVersions);
                     textTrace.put("status", "SUCCESS");
                     textTrace.put("matchedCount", textCandidates.size());
                     if (debug) textTrace.put("candidates", new ArrayList<Map<String, Object>>(textCandidates));
@@ -1392,14 +1394,14 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                     long rerankStart = System.currentTimeMillis();
                     try {
                         // 先排序候选，再按所属条目去重，避免同一条目的多个片段挤掉其他结果。
-                        List<Map<String, Object>> reordered = reorder(config.rerankModelId, query, hits, candidates);
+                        List<Map<String, Object>> reordered = search.reorder(config.rerankModelId, query, hits, candidates);
                         List<Double> values = new ArrayList<Double>();
                         for (Map<String, Object> candidate : reordered) {
                             Object value = candidate.get("score");
                             if (value instanceof Number && Double.isFinite(((Number) value).doubleValue()))
                                 values.add(((Number) value).doubleValue());
                         }
-                        double threshold = MemoryRelevance.cutoff(values, minRerankScore, rerankRelativeGap);
+                        double threshold = RecallThreshold.cutoff(values, minRerankScore, rerankRelativeGap);
                         hits = new ArrayList<Map<String, Object>>();
                         for (Map<String, Object> candidate : reordered) {
                             Object score = candidate.get("score");
@@ -1663,7 +1665,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                 KnowledgeSettings config = config(task.knowledgeId);
                 if (config.embeddingModelId == null) throw new IllegalStateException("未配置向量模型");
                 RetrievalModel model = retrieval.require(config.embeddingModelId, "EMBEDDING");
-                String collection = collection(task.knowledgeId, model.id);
+                String collection = KnowledgeSearch.collection(task.knowledgeId, model.id);
                 JsonNode exists =
                         retrieval.vectorRequest(
                                 "/v2/vectordb/collections/has",
@@ -1874,25 +1876,6 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     }
 
     /**
-     * 判断文本检索应使用哪个发布版本：当前版本已索引时使用当前版本；
-     * 否则优先使用仍发布的已索引旧版本，没有旧版本时才使用当前版本。
-     *
-     * @param version 待判断的知识版本
-     * @param meta 文档的当前版本元数据，可为空
-     * @return 该版本可作为文本检索生效版本时为 true
-     */
-    private boolean effectiveForText(KnowledgeVersion version, KnowledgeDocumentMeta meta) {
-        if (meta == null || meta.currentVersionId == null) return true;
-        KnowledgeVersion desired = versions.selectById(meta.currentVersionId);
-        if (desired != null && "PUBLISHED".equals(desired.publishStatus) && "INDEXED".equals(desired.vectorStatus))
-            return Objects.equals(version.id, desired.id);
-        KnowledgeVersion indexed = versions.selectOne(new QueryWrapper<KnowledgeVersion>()
-                .eq("document_id", version.documentId).eq("publish_status", "PUBLISHED")
-                .eq("vector_status", "INDEXED").orderByDesc("id").last("LIMIT 1"));
-        return indexed == null ? Objects.equals(version.id, meta.currentVersionId) : Objects.equals(version.id, indexed.id);
-    }
-
-    /**
      * 在同一事务中检查索引进度与当前版本，完成后下线旧版本并标记新版本已索引。
      * 如果任务对应版本已被替换或进度不完整，则将任务标记 SUPERSEDED。
      *
@@ -1948,196 +1931,6 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
                 return null;
             }
         });
-    }
-
-    /**
-     * 从已发布且符合当前文档状态的版本中收集分片，使用 BM25 文本匹配并补齐来源信息。
-     * 向量路可用时可要求仅使用索引已完成的版本，保证两路召回的数据范围一致。
-     *
-     * @param knowledgeId 当前知识库标识
-     * @param query 用户检索问题
-     * @param limit 最多返回的文本候选数
-     * @param indexedOnly 是否只使用向量索引状态为 INDEXED 的版本
-     * @param permittedVersions 三方授权版本集合，空集合不允许任何版本
-     * @param eligibleDocuments 标签过滤允许的文档标识；null 表示不额外限制
-     * @return 带分片内容、文档来源和 BM25 分数的候选列表
-     */
-    private List<Map<String, Object>> textHits(long knowledgeId, String query, int limit, boolean indexedOnly,
-            Set<Long> eligibleDocuments, Set<Long> permittedVersions) {
-        List<KnowledgeChunk> corpus = new ArrayList<KnowledgeChunk>();
-        Map<Long, KnowledgeChunk> byId = new HashMap<Long, KnowledgeChunk>();
-        Map<Long, KnowledgeVersion> versionById = new HashMap<Long, KnowledgeVersion>();
-        Map<Long, Document> documentById = new HashMap<Long, Document>();
-        Map<Long, KnowledgeDocumentMeta> metaById = new HashMap<Long, KnowledgeDocumentMeta>();
-        for (KnowledgeVersion version : versions.selectList(new QueryWrapper<KnowledgeVersion>()
-                .eq("knowledge_id", knowledgeId).eq("publish_status", "PUBLISHED"))) {
-            if (permittedVersions != null && !permittedVersions.contains(version.id)) continue;
-            if (eligibleDocuments != null && !eligibleDocuments.contains(version.documentId)) continue;
-            if (indexedOnly && !"INDEXED".equals(version.vectorStatus)) continue;
-            Document document = documents.selectById(version.documentId);
-            if (document == null) continue;
-            KnowledgeDocumentMeta meta = metadata.selectById(document.id);
-            if (!effectiveForText(version, meta)) continue;
-            versionById.put(version.id, version);
-            documentById.put(document.id, document);
-            if (meta != null) metaById.put(document.id, meta);
-            for (KnowledgeChunk chunk : chunks.selectList(new QueryWrapper<KnowledgeChunk>().eq("version_id", version.id))) {
-                corpus.add(chunk);
-                byId.put(chunk.id, chunk);
-            }
-        }
-        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        for (KnowledgeHybridSearch.TextScore ranked : KnowledgeHybridSearch.text(query, corpus, limit)) {
-            KnowledgeChunk chunk = byId.get(ranked.chunkId());
-            KnowledgeVersion version = versionById.get(chunk.versionId);
-            Document document = documentById.get(chunk.documentId);
-            KnowledgeDocumentMeta meta = metaById.get(chunk.documentId);
-            Map<String, Object> hit = new LinkedHashMap<String, Object>();
-            hit.put("knowledgeId", knowledgeId);
-            hit.put("documentId", document.id);
-            hit.put("documentCode", meta == null ? "" : meta.documentCode);
-            hit.put("versionId", version.id);
-            hit.put("versionNo", version.versionNo);
-            hit.put("chunkId", chunk.id);
-            hit.put("chunkCode", "chunk_" + chunk.id);
-            hit.put("title", document.name);
-            hit.put("sourceUri", meta == null ? "" : meta.sourceUri);
-            hit.put("quoteText", chunk.chunkText);
-            hit.put("score", ranked.score());
-            hit.put("scoreType", "BM25");
-            hit.put("metadataJson", chunkMetadata(chunk.id));
-            result.add(hit);
-        }
-        return result;
-    }
-
-    /**
-     * 对问题向量化后，在当前知识库和向量模型对应的集合中检索分片。
-     * 只允许检索已发布且索引完成的文档版本，并对返回的分片再次校验版本范围。
-     *
-     * @param knowledgeId 当前知识库标识
-     * @param config 知识库的向量模型及检索配置
-     * @param query 用户检索问题
-     * @param candidates 最多请求的向量候选数
-     * @param trace 非空时接收向量化耗时、维度、集合和检索耗时等明细
-     * @param permittedVersions 三方授权版本集合，空集合不允许任何版本
-     * @param eligibleDocuments 标签过滤允许的文档标识；null 表示不额外按标签限制
-     * @return 附带来源信息、分片文本和向量分数的候选列表
-     * @throws IllegalStateException 没有可检索的已发布且完成索引的文档时抛出
-     */
-    private List<Map<String, Object>> vectorHits(
-            long knowledgeId,
-            KnowledgeSettings config,
-            String query,
-            int candidates,
-            Map<String, Object> trace,
-            Set<Long> eligibleDocuments, Set<Long> permittedVersions) {
-        List<Long> published = new ArrayList<Long>();
-        for (KnowledgeVersion version :
-                versions.selectList(
-                        new QueryWrapper<KnowledgeVersion>()
-                                .eq("knowledge_id", knowledgeId)
-                                .eq("publish_status", "PUBLISHED")
-                                .eq("vector_status", "INDEXED"))) {
-            if (permittedVersions != null && !permittedVersions.contains(version.id)) continue;
-            if (eligibleDocuments == null || eligibleDocuments.contains(version.documentId)) published.add(version.id);
-        }
-        if (published.isEmpty()) throw new IllegalStateException("没有已发布且索引完成的文档");
-        // 只对用户问题向量化；文档分片向量已在索引阶段写入 Milvus。
-        long embeddingStart = System.currentTimeMillis();
-        List<Double> vector = retrieval.embed(config.embeddingModelId, List.of(query), true).get(0);
-        if (trace != null) {
-            trace.put("embeddingLatencyMs", System.currentTimeMillis() - embeddingStart);
-            trace.put("dimension", vector.size());
-        }
-        String filter = "versionId in " + published.toString();
-        long searchStart = System.currentTimeMillis();
-        JsonNode data =
-                retrieval.vectorRequest(
-                        "/v2/vectordb/entities/search",
-                        Map.of(
-                                "collectionName",
-                                collection(knowledgeId, config.embeddingModelId),
-                                "data",
-                                List.of(vector),
-                                "annsField",
-                                "vector",
-                                "limit",
-                                candidates,
-                                "filter",
-                                filter));
-        if (trace != null) {
-            trace.put("searchLatencyMs", System.currentTimeMillis() - searchStart);
-            trace.put("collection", collection(knowledgeId, config.embeddingModelId));
-            trace.put("publishedVersionIds", published);
-        }
-        List<Map<String, Object>> hits = new ArrayList<Map<String, Object>>();
-        // 以数据库记录重新确认分片和所属版本，丢弃失效或不在当前允许范围内的向量命中。
-        for (JsonNode row : data) {
-            KnowledgeChunk chunk = chunks.selectById(row.path("id").asLong());
-            if (chunk == null || !published.contains(chunk.versionId)) continue;
-            KnowledgeVersion version = versions.selectById(chunk.versionId);
-            Document doc = documents.selectById(chunk.documentId);
-            if (version == null || doc == null) continue;
-            KnowledgeDocumentMeta meta = metadata.selectById(doc.id);
-            Map<String, Object> hit = new LinkedHashMap<String, Object>();
-            hit.put("knowledgeId", knowledgeId);
-            hit.put("documentId", doc.id);
-            hit.put("documentCode", meta == null ? "" : meta.documentCode);
-            hit.put("versionId", version.id);
-            hit.put("versionNo", version.versionNo);
-            hit.put("chunkId", chunk.id);
-            hit.put("chunkCode", "chunk_" + chunk.id);
-            hit.put("title", doc.name);
-            hit.put("sourceUri", meta == null ? "" : meta.sourceUri);
-            hit.put("quoteText", chunk.chunkText);
-            hit.put("score", row.path("distance").asDouble());
-            hit.put("scoreType", "VECTOR");
-            hit.put("metadataJson", chunkMetadata(chunk.id));
-            hits.add(hit);
-        }
-        return hits;
-    }
-
-    /**
-     * 把候选正文与问题交给重排序模型，按模型返回的原始下标找回候选元数据。
-     * 向量原始分数在存在时保留，最终 score 和 scoreType 改为重排序结果。
-     *
-     * @param modelId 重排序模型配置标识
-     * @param query 当前检索问题
-     * @param candidates 已召回的知识分片候选，顺序与提交模型的文本顺序一致
-     * @param topK 最多要求重排序模型返回的候选数
-     * @return 按重排序模型结果排列的候选及相关性分数
-     */
-    private List<Map<String, Object>> reorder(
-            long modelId, String query, List<Map<String, Object>> candidates, int topK) {
-        List<String> texts = new ArrayList<String>();
-        // 标题便于索引，但不应重复抬高正文无关的分片。
-        for (Map<String, Object> hit : candidates) texts.add(KnowledgeEvidence.rerankText(hit, json));
-        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        for (Map<String, Object> ranked :
-                retrieval.rerank(modelId, query, texts, Math.min(topK, texts.size()))) {
-            Map<String, Object> hit =
-                    new LinkedHashMap<String, Object>(
-                            candidates.get(((Number) ranked.get("index")).intValue()));
-            if (!hit.containsKey("vectorScore") && "VECTOR".equals(hit.get("scoreType")))
-                hit.put("vectorScore", hit.get("score"));
-            hit.put("score", ranked.get("score"));
-            hit.put("scoreType", "RERANK");
-            result.add(hit);
-        }
-        return result;
-    }
-
-    /**
-     * 生成当前知识库和向量模型使用的 Milvus 集合名称。
-     *
-     * @param knowledgeId 知识库标识
-     * @param modelId 向量模型配置标识
-     * @return 格式为 aic4j_kb_{知识库ID}_m_{模型ID} 的集合名
-     */
-    private String collection(long knowledgeId, long modelId) {
-        return "aic4j_kb_" + knowledgeId + "_m_" + modelId;
     }
 
     /**
@@ -2444,35 +2237,6 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     }
 
     /**
-     * 读取分片的结构元数据，不存在时返回空字符串。
-     *
-     * @param id 分片标识
-     * @return 保存的 JSON 元数据或空字符串
-     */
-    private String chunkMetadata(long id) {
-        KnowledgeChunkMeta meta = chunkMetadata.selectById(id);
-        return meta == null ? "" : meta.metadataJson;
-    }
-
-    /**
-     * 计算简单文本匹配分数：优先判断完整查询是否包含在文本中，否则统计相邻双字符命中数。
-     *
-     * @param query 检索问题
-     * @param value 待匹配文本
-     * @return 非负整数匹配分数
-     */
-    private int score(String query, String value) {
-        String a = query.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
-        String b = value.toLowerCase(Locale.ROOT);
-        if (a.isEmpty()) return 0;
-        if (b.contains(a)) return Math.max(2, a.length());
-        int score = 0;
-        if (a.length() == 1) return b.contains(a) ? 1 : 0;
-        for (int i = 0; i < a.length() - 1; i++) if (b.contains(a.substring(i, i + 2))) score++;
-        return score;
-    }
-
-    /**
      * 组装知识库基础信息、检索模型配置以及关联文档和智能体数量。
      *
      * @param item 知识库实体
@@ -2599,7 +2363,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         // Java 字符长度不是模型 Token 数；保留字段并明确标记未统计。
         result.put("characterCount", item.chunkText.length());
         result.put("tokenCount", null);
-        result.put("metadataJson", chunkMetadata(item.id));
+        result.put("metadataJson", search.chunkMetadata(item.id));
         return result;
     }
 

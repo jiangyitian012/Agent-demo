@@ -1,5 +1,6 @@
 package com.aic4j.service.impl.knowledge;
 
+import com.aic4j.service.impl.retrieval.RecallThreshold;
 import com.aic4j.service.impl.memory.MemoryRelevance;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -16,8 +17,8 @@ class RecallRelevanceTest {
      */
     @Test
     void relativeThresholdFiltersUnrelatedEntries() {
-        assertEquals(0.72, MemoryRelevance.cutoff(List.of(0.94, 0.42, 0.37), 0.50, 0.22), 0.00001);
-        assertEquals(0.50, MemoryRelevance.cutoff(List.of(0.41), 0.50, 0.22), 0.00001);
+        assertEquals(0.72, RecallThreshold.cutoff(List.of(0.94, 0.42, 0.37), 0.50, 0.22), 0.00001);
+        assertEquals(0.50, RecallThreshold.cutoff(List.of(0.41), 0.50, 0.22), 0.00001);
         assertTrue(MemoryRelevance.broad("你记得我什么？"));
         assertFalse(MemoryRelevance.broad("你记得我喜欢什么语言吗？"));
     }

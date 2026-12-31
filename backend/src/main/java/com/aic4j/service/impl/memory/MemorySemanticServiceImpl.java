@@ -1,5 +1,6 @@
 package com.aic4j.service.impl.memory;
 
+import com.aic4j.service.impl.retrieval.RecallThreshold;
 import com.aic4j.entity.*;
 import com.aic4j.mapper.*;
 import com.aic4j.service.MemorySemanticService;
@@ -308,8 +309,8 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
         List<Double> shortlistedScores = new ArrayList<Double>();
         for (MemoryEntry item : result) if (scores.containsKey(item.id)) shortlistedScores.add(scores.get(item.id));
         double threshold = rerankScores.isEmpty()
-                ? MemoryRelevance.cutoff(shortlistedScores, minSemanticScore, 0.10)
-                : MemoryRelevance.cutoff(rerankScores.values(), minRerankScore, rerankRelativeGap);
+                ? RecallThreshold.cutoff(shortlistedScores, minSemanticScore, 0.10)
+                : RecallThreshold.cutoff(rerankScores.values(), minRerankScore, rerankRelativeGap);
         // 具体问题过滤掉低于相关性阈值的候选；概览问题保留多种类型的候选。
         Iterator<MemoryEntry> iterator = result.iterator();
         while (iterator.hasNext() && !broad) {
