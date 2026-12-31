@@ -1,4 +1,6 @@
 <script>
+import PageIntro from '../shell/PageIntro.vue'
+import { CommentOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { request, jsonRequest } from '../api'
 import { hasPermission } from '../permissions'
 import RetrievalModelPanel from './RetrievalModelPanel.vue'
@@ -6,7 +8,7 @@ import ToolModelPanel from './ToolModelPanel.vue'
 
 /** 对话、向量及重排序共用服务端厂商目录。编辑时绝不回填密钥。 */
 export default {
-  components: { RetrievalModelPanel, ToolModelPanel },
+  components: { PageIntro, CommentOutlined, ReloadOutlined, SearchOutlined, RetrievalModelPanel, ToolModelPanel },
   data() {
     return {
       rows: [], providers: [], form: {}, original: null, editing: false, query: '', status: '',
@@ -128,26 +130,38 @@ export default {
 </script>
 
 <template>
-  <div class="page-heading"><div><div class="eyebrow">AI 资源管理</div><h1>模型配置</h1>
-    <p>选择服务商和调用引擎，配置对话、检索与多模态能力。</p></div>
+  <div class="page-heading"><PageIntro page="models" title="模型配置">选择服务商和调用引擎，配置对话、检索与多模态能力。</PageIntro>
     <button v-if="editable" class="primary" :disabled="!providers.length" @click="open(null)">＋ 添加模型</button>
   </div>
   <div v-if="error && !editing" role="alert" class="error">{{ error }}</div>
   <div v-if="notice" role="status" class="success">{{ notice }}</div>
+  <!-- 对话模型在标题旁筛选，其他能力保留各自独立的配置与测试入口。 -->
+  <div class="model-catalog">
   <section class="card">
-    <div class="card-head"><div><h2>对话模型</h2><p>共 {{ rows.length }} 个配置，支持 {{ providers.length }} 个服务商。测试连接会发起一次简短对话。</p></div>
-      <button class="subtle" :disabled="loading || testing !== null" @click="refresh">刷新</button></div>
-    <div class="filters">
-      <input v-model="query" type="search" placeholder="搜索名称、服务商或模型" aria-label="搜索模型">
-      <select v-model="status" aria-label="筛选状态"><option value="">全部状态</option><option value="ready">已配置</option><option value="draft">待补密钥</option><option value="off">已停用</option></select>
+    <div class="card-head">
+      <div class="model-heading">
+        <CommentOutlined aria-hidden="true" />
+        <div><h2>对话模型 <span>{{ rows.length }}</span></h2><p>支持 {{ providers.length }} 个服务商。测试连接会发起一次简短对话。</p></div>
+      </div>
+      <div class="filters">
+        <label class="model-search">
+          <SearchOutlined aria-hidden="true" />
+          <input v-model="query" type="search" placeholder="搜索名称、服务商或模型" aria-label="搜索模型">
+        </label>
+        <select v-model="status" aria-label="筛选状态">
+          <option value="">全部状态</option><option value="ready">已配置</option>
+          <option value="draft">待补密钥</option><option value="off">已停用</option>
+        </select>
+        <button class="subtle" :disabled="loading || testing !== null" @click="refresh"><ReloadOutlined aria-hidden="true" :spin="loading" /> 刷新</button>
+      </div>
     </div>
     <div class="table-wrap"><table class="model-table"><thead><tr><th>配置名称</th><th>服务商 / 模型</th><th>调用引擎</th><th>函数调用</th><th>状态</th><th title="当前后端实例、当前模型配置版本。点击刷新重新读取。">本实例调用</th><th v-if="editable">操作</th></tr></thead>
       <tbody><tr v-for="row in filtered" :key="row.id">
-        <td data-label="配置名称">{{ row.name }}</td>
+        <td data-label="配置名称"><strong>{{ row.name }}</strong></td>
         <td data-label="服务商 / 模型">{{ provider(row.provider).name }}<small>{{ row.model }}</small></td>
-        <td data-label="调用引擎">{{ engine(row.engine) }} · {{ row.timeoutSeconds }} s</td>
+        <td data-label="调用引擎">{{ engine(row.engine) }}<small>超时 {{ row.timeoutSeconds }} 秒</small></td>
         <td data-label="函数调用">{{ row.toolsEnabled ? '允许' : '关闭' }}</td>
-        <td data-label="状态"><span class="pill" :class="{ pending: !row.ready, off: !row.enabled }">{{ !row.enabled ? '已停用' : !row.ready ? '待补密钥' : row.keyConfigured ? '已配置' : '免密配置' }}</span></td>
+        <td data-label="状态"><span class="model-status" :class="{ pending: !row.ready, off: !row.enabled }">{{ !row.enabled ? '已停用' : !row.ready ? '待补密钥' : row.keyConfigured ? '已配置' : '免密配置' }}</span></td>
         <td data-label="本实例调用" class="model-health">
           <span :class="{ paused: row.health?.state && row.health.state !== 'CLOSED' }">{{ health(row) }}</span>
           <small v-if="row.health?.total">平均 {{ row.health.averageMs }} ms · 拦截 {{ row.health.rejected }}</small>
@@ -162,7 +176,10 @@ export default {
   </section>
   <RetrievalModelPanel :providers="providers" :editable="editable" />
   <ToolModelPanel :revision="revision" :editable="editable" />
-  <div v-if="editing" class="overlay" @click.self="!saving && close()" @keydown.esc="!saving && close()">
+  </div>
+  <!-- 下拉选项取得焦点时，Esc 只收起选项，保留弹窗内未保存的内容。 -->
+  <div v-if="editing" class="overlay" @click.self="!saving && close()"
+       @keydown.esc="!$event.target.closest('option') && !saving && close()">
     <form class="modal model-form" role="dialog" aria-modal="true" aria-labelledby="model-dialog-title" @submit.prevent="save">
       <div class="modal-head"><div><h2 id="model-dialog-title">{{ form.id ? '编辑模型' : '添加模型' }}</h2><p>密钥由服务端加密保存，留空可先登记配置。</p></div>
         <button type="button" aria-label="关闭" class="close" :disabled="saving" @click="close">×</button></div>
@@ -178,7 +195,7 @@ export default {
           <option v-for="item in vendor.engines" :key="item" :value="item">{{ engine(item) }}</option></select></div>
         <div class="form-field"><label for="model-timeout">请求超时（秒）</label><input id="model-timeout" v-model.number="form.timeoutSeconds" type="number" min="5" max="180" required></div>
       </div>
-      <p class="engine-note">{{ form.engine === 'SPRING_AI' ? 'Spring AI 负责模型通信。' : '由厂商适配器直接发送请求。' }}两种方式都由同一张图处理检索、工具授权、确认和恢复。</p>
+      <p class="engine-note">{{ form.engine === 'SPRING_AI' ? 'Spring AI 负责模型通信。' : '由厂商适配器直接发送请求。' }}检索、授权、确认与恢复由同一张图处理。</p>
       <p v-if="original?.legacyCustomEndpoint" class="engine-note">此配置正在使用部署时指定的自定义地址。保存前请填写目标地址，并重新提供对应密钥或清空原密钥。取消编辑将保留原有直连配置。</p>
       <div class="form-field"><label for="model-url">服务地址</label><input id="model-url" v-model.trim="form.baseUrl" type="url" maxlength="500" placeholder="https://gateway.example.com/v1" required @change="form.apiKey = ''">
         <p>{{ form.provider === 'EXTERNAL_GATEWAY' ? '自动拼接 /ai/capabilities/invoke。' : '填写包含版本路径的根地址。' }}自建地址须由平台放行主机及端口。地址中请勿填写密钥。</p></div>
@@ -197,8 +214,43 @@ export default {
 </template>
 
 <style scoped>
+/* 四类模型沿用同一标题、状态和筛选间距，避免窄屏操作挤到表格外。 */
+.model-catalog :deep(.card-head) { flex-wrap: wrap; gap: 16px; }
+.model-catalog :deep(.model-heading) { display: flex; align-items: center; gap: 12px; }
+.model-catalog :deep(.model-heading > .anticon) {
+  flex: none; display: grid; place-items: center; width: 38px; height: 38px;
+  color: #2563eb; background: #eef5ff; border-radius: 10px; font-size: 21px;
+}
+.model-catalog :deep(.model-heading h2 span) { margin-left: 4px; font-size: 13px; font-weight: 500; color: #64748b; }
+.model-catalog :deep(.model-status) {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 4px 9px; border-radius: 6px; font-size: 12px; line-height: 1.45;
+  color: #087958; background: #eaf9f4;
+}
+.model-catalog :deep(.model-status::before) { content: ''; width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
+.model-catalog :deep(.model-status.pending) { background: #fff6e7; color: #995e11; }
+.model-catalog :deep(.model-status.off) { background: #f0f2f7; color: #65758a; }
+.model-catalog :deep(.model-table td) { overflow-wrap: anywhere; }
+.model-catalog :deep(.model-table .actions) { white-space: nowrap; }
+.model-catalog :deep(.model-table small) { display: block; color: #6a7e99; margin-top: 4px; font-size: 12px; }
 .model-health { min-width: 118px; font-variant-numeric: tabular-nums; }
 .model-health .paused { color: #aa5010; font-weight: 600; }
-.filters,.pair,.checks,.check{display:flex;align-items:center;gap:12px}.filters{margin:16px 0;flex-wrap:wrap}.filters input{max-width:305px}.filters select{width:150px}.pair>*{flex:1;min-width:0}.model-form{width:min(650px,100%)}.pair .form-field{margin:6px 0}.engine-note{padding:10px 12px;background:#f3f7ff;border-radius:6px;line-height:1.6;font-size:12px;color:#46648c}.check,.form-field label.check{display:flex;align-items:center;gap:6px;font-size:13px;margin:8px 0}.check input{width:15px;height:15px;accent-color:#204bd8}small{display:block;color:#7285a1;margin-top:4px;overflow-wrap:anywhere}.pill.pending{background:#fff5df;color:#995e11}.pill.off{background:#f0f2f7;color:#65758a}.model-table td{overflow-wrap:anywhere}.model-table .actions{white-space:nowrap}
-@media(max-width:600px){.pair{display:block}.filters input,.filters select{max-width:100%;width:100%}.checks{flex-wrap:wrap}.model-form{padding:18px}.model-table .actions{white-space:normal}}
+.filters { display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; align-items: center; }
+.model-search { position: relative; width: 246px; max-width: 100%; }
+.model-search .anticon { position: absolute; top: 50%; left: 12px; transform: translateY(-50%); color: #8090a8; font-size: 16px; }
+.model-search input { padding-left: 36px; }
+.filters select { width: 120px; }
+.pair, .checks, .check { display: flex; align-items: center; gap: 12px; }
+.pair > * { flex: 1; min-width: 0; }
+.model-form { width: min(650px,100%); }
+.pair .form-field { margin: 6px 0; }
+.engine-note { padding: 10px 12px; background: #f3f7ff; border-radius: 8px; line-height: 1.6; font-size: 13px; color: #46648c; }
+.check, .form-field label.check { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 8px 0; }
+.check input { width: 15px; height: 15px; accent-color: #2563eb; }
+@media (max-width: 600px) {
+  .pair { display: block; }
+  .filters, .model-search { width: 100%; }
+  .filters select { flex: 1; }
+  .checks { flex-wrap: wrap; }
+}
 </style>

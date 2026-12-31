@@ -1,8 +1,10 @@
 <script>
+import { AudioOutlined } from '@ant-design/icons-vue'
 import { request, jsonRequest } from '../api'
 
 /** 维护 DeepSeek 的 OCR、ASR、TTS 独立能力。 */
 export default {
+  components: { AudioOutlined },
   props: { revision: Number, editable: Boolean },
   watch: { revision: 'refresh' },
   data() { return { rows: [], chatModels: [], editing: false, form: {}, error: '', notice: '', testing: null } },
@@ -49,13 +51,16 @@ export default {
 
 <template>
   <section class="card tool-models">
-    <div class="card-head"><div><h2>文档与语音模型</h2><p>DeepSeek OCR、语音识别和语音合成可分别配置与测试。测试会调用厂商接口。</p></div><button v-if="editable" class="subtle" @click="open(null)">＋ 添加能力</button></div>
+    <div class="card-head"><div class="model-heading">
+        <AudioOutlined aria-hidden="true" />
+        <div><h2>文档与语音模型 <span>{{ rows.length }}</span></h2><p>可单独配置 DeepSeek OCR、语音识别和语音合成。测试会调用厂商接口。</p></div>
+      </div><button v-if="editable" class="subtle" @click="open(null)">＋ 添加能力</button></div>
     <div v-if="error && !editing" class="error">{{ error }}</div><div v-if="notice" class="success">{{ notice }}</div>
-    <div class="table-wrap"><table><thead><tr><th>配置名称</th><th>服务商</th><th>能力</th><th>API Key</th><th v-if="editable">操作</th></tr></thead><tbody>
-      <tr v-for="row in rows" :key="row.id"><td>{{ row.name }}</td><td>{{ row.provider }}</td><td>{{ name(row.capability) }}</td><td><span class="pill">{{ row.ready ? '已配置' : '待补密钥' }}</span></td><td v-if="editable" class="actions"><button :disabled="testing !== null || !row.ready" @click="test(row)">{{ testing === row.id ? '测试中…' : '测试连接' }}</button><button @click="open(row)">编辑</button><button class="danger-text" @click="remove(row)">删除</button></td></tr>
+    <div class="table-wrap"><table class="model-table"><thead><tr><th>配置名称</th><th>服务商</th><th>能力</th><th>API Key</th><th v-if="editable">操作</th></tr></thead><tbody>
+      <tr v-for="row in rows" :key="row.id"><td data-label="配置名称"><strong>{{ row.name }}</strong></td><td data-label="服务商">{{ row.provider }}</td><td data-label="能力">{{ name(row.capability) }}</td><td data-label="API Key"><span class="model-status" :class="{pending: !row.ready}">{{ row.ready ? '已配置' : '待补密钥' }}</span></td><td data-label="操作" v-if="editable" class="actions"><button :disabled="testing !== null || !row.ready" @click="test(row)">{{ testing === row.id ? '测试中…' : '测试连接' }}</button><button @click="open(row)">编辑</button><button class="danger-text" @click="remove(row)">删除</button></td></tr>
     </tbody></table><div v-if="!rows.length" class="empty">暂无文档与语音模型配置</div></div>
     <div v-if="editing" class="overlay" @click.self="close"><form class="modal" @submit.prevent="save">
-      <div class="modal-head"><h2>{{ form.id ? '编辑' : '添加' }}能力配置</h2><button type="button" class="close" @click="close">×</button></div>
+      <div class="modal-head"><h2>{{ form.id ? '编辑' : '添加' }}能力配置</h2><button type="button" class="close" aria-label="关闭" @click="close">×</button></div>
       <div class="form-field"><label>配置名称</label><input v-model="form.name" required placeholder="例如 DeepSeek 语音识别"></div>
       <div class="form-field"><label>服务商</label><select v-model="form.provider"><option value="DEEPSEEK">DeepSeek</option></select></div>
       <div class="form-field"><label>能力类型</label><select v-model="form.capability"><option value="OCR">OCR 文档识别</option><option value="ASR">ASR 语音识别</option><option value="TTS">TTS 语音合成</option></select></div>

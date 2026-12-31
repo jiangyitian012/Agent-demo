@@ -57,7 +57,9 @@ export default {
 </script>
 
 <template>
-  <div class="overlay" @click.self="$emit('close')" @keydown.esc="$emit('close')">
+  <!-- 下拉选项取得焦点时，Esc 只收起选项，保留弹窗内未保存的内容。 -->
+  <div class="overlay" @click.self="$emit('close')"
+       @keydown.esc="!$event.target.closest('option') && $emit('close')">
     <section class="modal library" role="dialog" aria-modal="true" aria-labelledby="library-heading">
       <div class="modal-head">
         <div><h2 id="library-heading">工具模板</h2><p>共 {{ templates.length }} 项操作示例。选择服务后仍需完成授权、审核与挂载。</p></div>
@@ -90,7 +92,7 @@ export default {
             <b>{{ preset?.endpointUrl ? '已提供 MCP 地址，需配置凭据' : '需要自行填写已授权的服务地址' }}</b>
             <p>接入 MCP 时只使用远端发现的真实工具。HTTP 模板需要提供接收这些参数的 POST 接口，请先核对类型、必填项和权限。模板不会自动创建、授权或执行操作。</p>
           </div>
-          <div v-if="editable" class="actions">
+          <div v-if="editable" class="template-actions">
             <button class="subtle" type="button" @click="http">使用 HTTP 模板</button>
             <button class="primary" type="button" @click="mcp">配置 MCP 服务</button>
           </div>
@@ -119,7 +121,7 @@ code { color: #245997; font-size: 12px; }
 .field { display: grid; grid-template-columns: minmax(80px, 28%) 36px 1fr; gap: 10px; border-top: 1px solid #edf1f7; padding: 11px 0; font-size: 12px; color: #576e8b; line-height: 1.6; }
 .needed { color: #bb5622; }
 .guide { padding: 13px; border-radius: 7px; background: #f4f8ff; color: #244f97; font-size: 13px; margin: 16px 0; }
-.actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.template-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 .no-results { padding: 38px 0; text-align: center; color: #647d9f; }
 @media (max-width: 650px) {
   .search-row { grid-template-columns: 1fr auto; }

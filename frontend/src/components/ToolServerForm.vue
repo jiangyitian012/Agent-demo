@@ -79,12 +79,14 @@ export default {
 </script>
 
 <template>
-  <div class="overlay" @click.self="!saving && $emit('close')" @keydown.esc="!saving && $emit('close')">
+  <!-- 下拉选项取得焦点时，Esc 只收起选项，保留弹窗内未保存的内容。 -->
+  <div class="overlay" @click.self="!saving && $emit('close')"
+       @keydown.esc="!$event.target.closest('option') && !saving && $emit('close')">
     <form class="modal tool-form" role="dialog" aria-modal="true" aria-labelledby="tool-title" @submit.prevent="save">
       <div class="modal-head"><div><h2 id="tool-title">{{ source ? '编辑工具服务' : '添加工具服务' }}</h2>
         <p>保存后请审核并启用需要的工具。</p></div>
         <button type="button" class="close" :disabled="saving" aria-label="关闭" @click="$emit('close')">×</button></div>
-      <div v-if="!source" class="form-field"><label for="preset">快速配置</label>
+      <div v-if="!source" class="form-field preset-group"><label for="preset">快速配置</label>
         <select id="preset" v-model.number="presetIndex" @change="reset">
           <option v-for="(preset,index) in presets" :key="preset.name" :value="index">{{ preset.name }}</option>
         </select>
@@ -137,6 +139,9 @@ export default {
 </template>
 
 <style scoped>
+.preset-group { padding: 16px; border-radius: 9px; background: #f4f8ff; }
+.preset-group p { line-height: 1.65; }
+
 .tool-form{width:min(660px,100%)}.pair{display:flex;align-items:center;gap:14px}.pair>*{flex:1;min-width:0;margin:5px 0}.check,.form-field label.check{display:flex;align-items:center;gap:7px;margin:14px 0;font-size:13px}.check input{width:15px;height:15px;accent-color:#1e4ad8}.contract{padding:14px 16px;border-radius:8px;background:#f4f7fe;font-size:13px;color:#44648d}.contract h3{font-size:15px;margin:0 0 6px}#tool-schema{font:12px/1.6 Consolas,monospace}
 @media(max-width:640px){.pair{display:block}.tool-form{padding:16px}.form-field{margin:10px 0}}
 </style>

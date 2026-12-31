@@ -1,8 +1,10 @@
 <script>
+import { FileSearchOutlined, DatabaseOutlined } from '@ant-design/icons-vue'
 import { request, jsonRequest } from '../api'
 
 /** 向量、重排序模型以及 Milvus 的独立配置。 */
 export default {
+  components: { FileSearchOutlined, DatabaseOutlined },
   props: { providers: { type: Array, required: true }, editable: Boolean },
   computed: {
     field() { return this.form.modelType === 'EMBEDDING' ? 'embeddingUrl' : 'rerankUrl' },
@@ -80,23 +82,30 @@ export default {
   <div v-if="error && !editing" class="error retrieval-message">{{ error }}</div>
   <div v-if="notice" class="success retrieval-message">{{ notice }}</div>
   <section class="card retrieval-section">
-    <div class="card-head"><div><h2>向量与重排序模型</h2><p>知识检索默认召回 20 条候选，再排序保留 5 条。</p></div><div v-if="editable"><button class="subtle" @click="open(null, 'EMBEDDING')">添加向量模型</button> <button class="subtle" @click="open(null, 'RERANK')">添加重排序模型</button></div></div>
-    <div class="table-wrap"><table><thead><tr><th>配置名称</th><th>类型</th><th>模型</th><th>向量维度</th><th>状态</th><th v-if="editable">操作</th></tr></thead><tbody>
-      <tr v-for="row in rows" :key="row.id"><td>{{ row.name }}</td><td>{{ row.modelType === 'EMBEDDING' ? '向量模型' : '重排序模型' }}</td><td>{{ row.provider }} / {{ row.model }}</td><td>{{ row.modelType === 'EMBEDDING' ? row.dimension : '—' }}</td><td>{{ row.ready ? '已配置' : '待补密钥' }}</td><td v-if="editable" class="actions"><button :disabled="testing !== null || !row.ready" @click="test(row)">{{ testing === row.id ? '测试中…' : '测试连接' }}</button><button @click="open(row)">编辑</button><button class="danger-text" @click="remove(row)">删除</button></td></tr>
+    <div class="card-head"><div class="model-heading">
+        <FileSearchOutlined aria-hidden="true" />
+        <div><h2>向量与重排序模型 <span>{{ rows.length }}</span></h2><p>知识检索默认召回 20 条候选，重排序后最多保留 5 条。</p></div>
+      </div>
+      <div v-if="editable" class="retrieve-actions"><button class="subtle" @click="open(null, 'EMBEDDING')">添加向量模型</button> <button class="subtle" @click="open(null, 'RERANK')">添加重排序模型</button></div></div>
+    <div class="table-wrap"><table class="model-table"><thead><tr><th>配置名称</th><th>类型</th><th>模型</th><th>向量维度</th><th>状态</th><th v-if="editable">操作</th></tr></thead><tbody>
+      <tr v-for="row in rows" :key="row.id"><td data-label="配置名称"><strong>{{ row.name }}</strong></td><td data-label="类型">{{ row.modelType === 'EMBEDDING' ? '向量模型' : '重排序模型' }}</td><td data-label="模型">{{ row.provider }}<small>{{ row.model }}</small></td><td data-label="向量维度">{{ row.modelType === 'EMBEDDING' ? row.dimension : '—' }}</td><td data-label="状态"><span class="model-status" :class="{pending: !row.ready}">{{ row.ready ? '已配置' : '待补密钥' }}</span></td><td data-label="操作" v-if="editable" class="actions"><button :disabled="testing !== null || !row.ready" @click="test(row)">{{ testing === row.id ? '测试中…' : '测试连接' }}</button><button @click="open(row)">编辑</button><button class="danger-text" @click="remove(row)">删除</button></td></tr>
     </tbody></table><div v-if="!rows.length" class="empty compact">暂无检索模型配置</div></div>
   </section>
   <section class="card retrieval-section">
-    <div class="card-head"><div><h2>向量数据库</h2><p>连接 Milvus，索引使用本项目独立集合。</p></div></div>
-    <p v-if="!editable" class="hint">{{ store.configured ? store.name + " · " + store.baseUrl : "尚未配置向量数据库" }}</p>
+    <div class="card-head"><div class="model-heading">
+        <DatabaseOutlined aria-hidden="true" />
+        <div><h2>向量数据库</h2><p>连接 Milvus，索引使用本项目独立集合。</p></div>
+      </div></div>
+    <p v-if="!editable" class="store-address">{{ store.configured ? store.name + " · " + store.baseUrl : "尚未配置向量数据库" }}</p>
     <form v-else class="vector-form" @submit.prevent="saveStore">
       <label>名称<input v-model="store.name" required></label><label>服务地址<input v-model="store.baseUrl" required></label>
       <label>用户名:密码<input v-model="store.token" type="password" autocomplete="new-password" :required="!store.configured" :placeholder="store.configured ? '留空保留原凭据' : '请输入凭据'"></label>
-      <div><button type="submit" class="primary">保存</button> <button type="button" class="subtle" @click="testStore">测试连接</button></div>
+      <div class="retrieve-actions"><button type="submit" class="primary">保存</button> <button type="button" class="subtle" @click="testStore">测试连接</button></div>
     </form>
   </section>
   <div v-if="editing" class="overlay" @click.self="close">
     <form class="modal" @submit.prevent="save">
-      <div class="modal-head"><div><h2>{{ form.id ? '编辑' : '添加' }}{{ form.modelType === 'EMBEDDING' ? '向量模型' : '重排序模型' }}</h2><p>请核对模型支持的维度和服务地域。保存后可测试实际响应。</p></div><button type="button" class="close" @click="close">×</button></div>
+      <div class="modal-head"><div><h2>{{ form.id ? '编辑' : '添加' }}{{ form.modelType === 'EMBEDDING' ? '向量模型' : '重排序模型' }}</h2><p>请核对模型支持的维度和服务地域。保存后可测试实际响应。</p></div><button type="button" class="close" aria-label="关闭" @click="close">×</button></div>
       <div class="form-field"><label>配置名称</label><input v-model="form.name" required></div>
       <div class="form-field"><label for="retrieval-vendor">服务商</label><select id="retrieval-vendor" v-model="form.provider" @change="changeVendor" required><option v-for="vendor in vendors" :key="vendor.code" :value="vendor.code">{{ vendor.name }}</option></select></div>
       <div class="form-field"><label>模型名称</label><input v-model="form.model" required></div>
@@ -114,6 +123,9 @@ export default {
 .clear input{width:auto;margin:10px 5px 0 0}
 .retrieval-section { margin-top: 20px; }.retrieval-message { margin-top: 16px; }
 .vector-form { display: grid; grid-template-columns: 1fr 1.5fr 1fr auto; gap: 14px; align-items: end; padding: 0 22px 22px; }
-.vector-form label { color: #71849d; font-size: 12px; }.vector-form input { margin-top: 6px; }
+.retrieve-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.store-address { padding: 0 22px 22px; overflow-wrap: anywhere; }
+.vector-form label { min-width: 0; color: #475569; font-size: 13px; }.vector-form input { margin-top: 6px; }
 @media(max-width: 1000px) { .vector-form { grid-template-columns: 1fr 1fr; } }
+@media(max-width: 600px) { .vector-form { grid-template-columns: 1fr; padding: 0 16px 16px; } }
 </style>
