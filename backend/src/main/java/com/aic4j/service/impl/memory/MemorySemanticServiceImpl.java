@@ -8,10 +8,9 @@ import com.aic4j.service.RetrievalModelService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,7 +25,7 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
     private final MemoryVectorMapper vectors;
     private final MemoryLibraryMapper libraries;
     private final MemoryEntryMapper entries;
-    private final MemoryDetailMapper details;
+    private final MemoryIndexWorker index;
     private final RetrievalModelMapper retrievalModels;
     private final RetrievalModelService models;
     private final ObjectMapper json;
@@ -47,6 +46,7 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
      * @param retrievalModels 检索模型配置表，保存向量化与重排序模型连接配置对应的数据访问接口。
      * @param models 向量、重排序模型和向量数据库调用服务。
      * @param json 处理 JSON 序列化和解析的工具。
+     * @param redis 复用现有连接协调同库索引任务，仅保存进度，不写入记忆原文。
      */
     public MemorySemanticServiceImpl(
             MemorySemanticConfigMapper configs,
@@ -56,12 +56,13 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
             MemoryDetailMapper details,
             RetrievalModelMapper retrievalModels,
             RetrievalModelService models,
-            ObjectMapper json) {
+            ObjectMapper json,
+            RedissonClient redis) {
         this.configs = configs;
         this.vectors = vectors;
         this.libraries = libraries;
         this.entries = entries;
-        this.details = details;
+        this.index = new MemoryIndexWorker(configs, vectors, entries, details, models, json, redis);
         this.retrievalModels = retrievalModels;
         this.models = models;
         this.json = json;
@@ -81,21 +82,9 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
         result.put("embeddingModelId", config == null ? null : config.embeddingModelId);
         result.put("rerankModelId", config == null ? null : config.rerankModelId);
         result.put("effectiveRerankModelId", config == null ? null : rerankModel(config));
-        long indexed = 0;
-        long eligible = 0;
-        if (config != null) {
-            for (MemoryEntry item :
-                    entries.selectList(
-                            new QueryWrapper<MemoryEntry>().eq("library_id", libraryId))) {
-                MemoryDetail detail = details.selectById(item.id);
-                if (!active(detail)) continue;
-                eligible++;
-                MemoryVector vector = vectors.selectById(item.id);
-                if (valid(vector, item, config.embeddingModelId)) indexed++;
-            }
-        }
-        result.put("eligibleCount", eligible);
-        result.put("indexedCount", indexed);
+        MemoryIndexWorker.Counts counts = index.count(config);
+        result.put("eligibleCount", counts.eligible());
+        result.put("indexedCount", counts.indexed());
         return result;
     }
 
@@ -231,11 +220,19 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
                                         List.of(query.substring(0, Math.min(query.length(), 2000))),
                                         true)
                                 .get(0);
-                for (MemoryEntry item : result) {
-                    MemoryVector vector = vectors.selectById(item.id);
-                    if (!valid(vector, item, config.embeddingModelId)
-                            || vector.dimension != queryVector.size()) continue;
-                    scores.put(item.id, cosine(queryVector, json.readTree(vector.vectorJson)));
+                // 只读取当前授权候选。分批释放大字段，避免 5000 条向量 JSON 同时驻留在内存中。
+                for (int start = 0; start < result.size(); start += 50) {
+                    Map<Long, MemoryEntry> batch = new LinkedHashMap<>();
+                    for (MemoryEntry item : result.subList(start, Math.min(start + 50, result.size()))) {
+                        batch.put(item.id, item);
+                    }
+                    for (MemoryVector vector : vectors.selectByIds(batch.keySet())) {
+                        MemoryEntry item = batch.get(vector.id);
+                        if (item != null && Objects.equals(vector.dimension, queryVector.size())
+                                && MemoryIndexWorker.matches(vector, item, config.embeddingModelId)) {
+                            scores.put(item.id, cosine(queryVector, json.readTree(vector.vectorJson)));
+                        }
+                    }
                 }
                 if (scores.size() != result.size()) reason = "部分记忆向量尚未就绪，其余条目使用文本匹配";
             } catch (Exception ignored) {
@@ -362,130 +359,10 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
         return available.size() == 1 ? available.get(0).id : null;
     }
 
-    /**
-     * 为启用语义检索的记忆库补建向量：每轮每个库最多处理一条缺失或过期的有效记忆。
-     * 模型暂时不可用时保留原始记忆，后续调度可再次尝试。
-     */
+    /** 只在调度器绑定的当前租户下分批补建向量，未就绪的条目继续走文本召回。 */
     @Override
     public void indexMemories() {
-        for (MemorySemanticConfig config :
-                configs.selectList(new QueryWrapper<MemorySemanticConfig>().eq("enabled", true))) {
-            try {
-                long offset = 0;
-                boolean indexed = false;
-                while (!indexed) {
-                    List<MemoryEntry> page =
-                            entries.selectList(
-                                    new QueryWrapper<MemoryEntry>()
-                                            .eq("library_id", config.id)
-                                            .orderByDesc("id")
-                                            .last("LIMIT " + offset + ",200"));
-                    for (MemoryEntry item : page) {
-                        MemoryDetail detail = details.selectById(item.id);
-                        if (!active(detail)) continue;
-                        MemoryVector existing = vectors.selectById(item.id);
-                        if (valid(existing, item, config.embeddingModelId)) continue;
-                        indexOne(config, item);
-                        indexed = true;
-                        break;
-                    }
-                    if (page.size() < 200) break;
-                    offset += page.size();
-                }
-            } catch (Exception ignored) {
-                /* 模型暂时不可用时保留词法召回，后续重试。 */
-            }
-        }
-    }
-
-    /**
-     * 为单条记忆生成并保存向量；调用模型前后分别核对正文、有效状态和当前模型配置。
-     * 若保存后发现记忆或配置已变化，删除该向量，避免旧内容进入后续排序。
-     *
-     * @param config 当前记忆库的语义索引配置
-     * @param item 待建立向量索引的记忆条目
-     * @throws Exception 向量模型调用或向量序列化失败时抛出
-     */
-    private void indexOne(MemorySemanticConfig config, MemoryEntry item) throws Exception {
-        String hash = hash(item.content);
-        List<Double> vector =
-                models.embed(config.embeddingModelId, List.of(item.content), false).get(0);
-        MemoryEntry current = entries.selectById(item.id);
-        MemoryDetail detail = details.selectById(item.id);
-        MemorySemanticConfig latest = configs.selectById(config.id);
-        if (current == null
-                || !active(detail)
-                || !hash.equals(hash(current.content))
-                || latest == null
-                || !Boolean.TRUE.equals(latest.enabled)
-                || !Objects.equals(latest.embeddingModelId, config.embeddingModelId)) return;
-        MemoryVector stored = vectors.selectById(item.id);
-        boolean create = stored == null;
-        if (create) {
-            stored = new MemoryVector();
-            stored.id = item.id;
-        }
-        stored.modelId = config.embeddingModelId;
-        stored.contentHash = hash;
-        stored.dimension = vector.size();
-        stored.vectorJson = json.writeValueAsString(vector);
-        stored.updatedAt = LocalDateTime.now();
-        if (create) vectors.insert(stored);
-        else vectors.updateById(stored);
-        current = entries.selectById(item.id);
-        detail = details.selectById(item.id);
-        latest = configs.selectById(config.id);
-        if (current == null
-                || !active(detail)
-                || !hash.equals(hash(current.content))
-                || latest == null
-                || !Boolean.TRUE.equals(latest.enabled)
-                || !Objects.equals(latest.embeddingModelId, config.embeddingModelId))
-            vectors.deleteById(item.id);
-    }
-
-    /**
-     * 判断记忆详情是否仍可参与索引；旧数据缺少详情时按可用处理。
-     *
-     * @param detail 可为空的记忆详情
-     * @return 详情缺失，或状态为 ACTIVE 且未过期时为 true
-     */
-    private boolean active(MemoryDetail detail) {
-        return detail == null
-                || ("ACTIVE".equals(detail.status)
-                        && (detail.expiresAt == null
-                                || detail.expiresAt.isAfter(LocalDateTime.now())));
-    }
-
-    /**
-     * 检查保存的向量是否使用当前模型且正文摘要仍与记忆内容一致。
-     *
-     * @param vector 可为空的已保存向量
-     * @param item 当前记忆条目
-     * @param modelId 当前向量模型配置标识
-     * @return 向量存在且模型、内容均匹配时为 true
-     */
-    private boolean valid(MemoryVector vector, MemoryEntry item, long modelId) {
-        return vector != null
-                && Objects.equals(vector.modelId, modelId)
-                && hash(item.content).equals(vector.contentHash);
-    }
-
-    /**
-     * 计算记忆正文摘要，用于检测索引生成前后内容是否变化。
-     *
-     * @param text 当前记忆正文
-     * @return SHA-256 十六进制摘要
-     */
-    private String hash(String text) {
-        try {
-            return HexFormat.of()
-                    .formatHex(
-                            MessageDigest.getInstance("SHA-256")
-                                    .digest(text.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception error) {
-            throw new IllegalStateException("无法生成记忆索引", error);
-        }
+        index.process();
     }
 
     /**
