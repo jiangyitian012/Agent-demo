@@ -1,5 +1,6 @@
 package com.aic4j.service.impl.access;
 
+import com.aic4j.config.DatabaseStartup;
 import com.aic4j.entity.AdminSession;
 import com.aic4j.entity.AdminUser;
 import com.aic4j.entity.Tenant;
@@ -42,6 +43,7 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
     private final AdminSessionMapper sessions;
     private final TenantMapper tenants;
     private final PermissionService permissions;
+    private final DatabaseStartup startup;
     private final SecureRandom random = new SecureRandom();
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(12);
     private String dummyHash;
@@ -55,8 +57,11 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
      * @param sessions 管理端会话数据访问接口
      * @param tenants 租户基本信息数据访问接口
      * @param permissions 查询当前账号有效权限的服务
+     * @param startup 生产启动不能创建平台账号或写入初始口令文件
      */
-    public ConsoleAuthServiceImpl(AdminUserMapper users, AdminSessionMapper sessions, TenantMapper tenants, PermissionService permissions) {
+    public ConsoleAuthServiceImpl(AdminUserMapper users, AdminSessionMapper sessions, TenantMapper tenants,
+            PermissionService permissions, DatabaseStartup startup) {
+        this.startup = startup;
         this.users = users; this.sessions = sessions; this.tenants = tenants; this.permissions = permissions;
     }
 
@@ -67,6 +72,13 @@ public class ConsoleAuthServiceImpl implements ConsoleAuthService {
     @PostConstruct
     public void bootstrap() {
         dummyHash = encoder.encode(randomToken());
+        if (startup.validationOnly()) {
+            // 已有账号的启用状态由管理员决定，生产重启绝不能重置账号或凭据。
+            if (users.selectCount(new QueryWrapper<AdminUser>().eq("tenant_id", 0).eq("role_name", "PLATFORM_ADMIN")) == 0) {
+                throw new IllegalStateException("未找到平台管理员，请先检查目标数据库和初始账号");
+            }
+            return;
+        }
         if (users.selectCount(null) != 0) return;
         Path generatedFile = null;
         if (bootstrapPassword == null || bootstrapPassword.isBlank()) {

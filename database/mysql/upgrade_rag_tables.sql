@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_table (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_table_sheet (tenant_id, version_id, sheet_index),
   KEY idx_rag_table_knowledge (tenant_id, knowledge_id, version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格，记录文档来源、版本和解析状态';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格，记录文档来源、版本和解析状态';
 
 CREATE TABLE IF NOT EXISTS aic4j_rag_column (
   id BIGINT NOT NULL AUTO_INCREMENT COMMENT '结构化表格列主键，自动递增',
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_column (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_column_source (tenant_id, table_id, source_column),
   KEY idx_rag_column_table (tenant_id, table_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格列，保留原始列号及表头';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格列，保留原始列号及表头';
 
 CREATE TABLE IF NOT EXISTS aic4j_rag_cell (
   id BIGINT NOT NULL AUTO_INCREMENT COMMENT '结构化表格单元格主键，自动递增',
@@ -50,4 +50,4 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_cell (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_cell_position (tenant_id, table_id, source_row, source_column),
   KEY idx_rag_cell_query (tenant_id, table_id, column_id, reliable, source_row)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格单元格，保留原始行列和值';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格单元格，保留原始行列和值';

@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill (
  created_at DATETIME NOT NULL COMMENT '创建时间',
  updated_at DATETIME NOT NULL COMMENT '最近修改时间',
  UNIQUE KEY uk_skill_tenant_code (tenant_id,code), KEY idx_skill_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能库基础信息表，按租户保存可复用技能。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能库基础信息表，按租户保存可复用技能。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_version (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能版本主键 ID，自动递增',
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_version (
  created_at DATETIME NOT NULL COMMENT '版本创建时间',
  published_at DATETIME NULL COMMENT '发布时间；NULL=尚未发布',
  UNIQUE KEY uk_skill_version (tenant_id,skill_id,version_no), KEY idx_skill_version_status (tenant_id,skill_id,status)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能版本表，保存操作说明、触发条件、资源策略和工具授权。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能版本表，保存操作说明、触发条件、资源策略和工具授权。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_asset (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能资源主键 ID，自动递增',
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_asset (
  file_content MEDIUMBLOB NOT NULL COMMENT '技能资源文件内容',
  file_size BIGINT NOT NULL COMMENT '文件大小，单位为字节',
  UNIQUE KEY uk_skill_asset_path (tenant_id,version_id,file_path), KEY idx_skill_asset_version (tenant_id,version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能包资源表，保存参考资料、模板和脚本文件。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能包资源表，保存参考资料、模板和脚本文件。';
 
 CREATE TABLE IF NOT EXISTS aic4j_agent_skill (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '智能体技能挂载主键 ID，自动递增',
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS aic4j_agent_skill (
  created_at DATETIME NOT NULL COMMENT '挂载创建时间',
  updated_at DATETIME NOT NULL COMMENT '最近修改时间',
  UNIQUE KEY uk_agent_skill (tenant_id,agent_id,skill_id), KEY idx_agent_skill_enabled (tenant_id,agent_id,enabled)
-) DEFAULT CHARSET=utf8mb4 COMMENT='智能体技能挂载表，控制技能版本、触发方式和优先级。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体技能挂载表，控制技能版本、触发方式和优先级。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_run (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能运行记录主键 ID，自动递增',
@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_run (
  created_at DATETIME NOT NULL COMMENT '运行开始时间',
  completed_at DATETIME NULL COMMENT '运行结束时间；NULL=尚未结束',
  KEY idx_skill_run_tenant (tenant_id,created_at), KEY idx_skill_run_agent (tenant_id,agent_id,created_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能运行审计表，记录命中版本、授权主体摘要和运行结果。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能运行审计表，记录命中版本、授权主体摘要和运行结果。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_test_case (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能测试用例主键 ID，自动递增',
@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_test_case (
  created_at DATETIME NOT NULL COMMENT '测试用例创建时间',
  updated_at DATETIME NOT NULL COMMENT '测试用例最近修改时间',
  KEY idx_skill_case (tenant_id,skill_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能测试用例表，供调试和回归评估使用。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能测试用例表，供调试和回归评估使用。';
 
 CREATE TABLE IF NOT EXISTS aic4j_access_skill_scope (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '凭据技能授权主键 ID，自动递增',
@@ -90,12 +90,12 @@ CREATE TABLE IF NOT EXISTS aic4j_access_skill_scope (
  skill_id BIGINT NOT NULL COMMENT '允许该凭据使用的技能 ID',
  created_at DATETIME NOT NULL COMMENT '授权创建时间',
  UNIQUE KEY uk_access_skill_scope (tenant_id,access_key_id,skill_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方凭据与技能的授权关系；没有记录时不得使用该技能。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方凭据与技能的授权关系；没有记录时不得使用该技能。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_permission_init (
  id BIGINT PRIMARY KEY COMMENT '完成技能权限初始化的租户 ID',
  completed_at DATETIME NOT NULL COMMENT '技能权限初始化完成时间'
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能权限迁移标记，防止重启时恢复被撤销的授权。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能权限迁移标记，防止重启时恢复被撤销的授权。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_review (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能审核记录主键 ID，自动递增',
@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_review (
  note VARCHAR(500) NOT NULL DEFAULT '' COMMENT '审核说明；空字符串表示未填写',
  created_at DATETIME NOT NULL COMMENT '审核操作时间',
  KEY idx_skill_review (tenant_id,version_id,created_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能版本审核记录表，保存提交、通过和驳回的操作轨迹。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能版本审核记录表，保存提交、通过和驳回的操作轨迹。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_evaluation (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能评估记录主键 ID，自动递增',
@@ -123,4 +123,4 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_evaluation (
  created_at DATETIME NOT NULL COMMENT '评估开始时间',
  completed_at DATETIME NULL COMMENT '评估结束时间；NULL=尚未结束',
  KEY idx_skill_evaluation (tenant_id,skill_id,created_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能测试评估记录表，保存用例、版本、结果和耗时。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能测试评估记录表，保存用例、版本、结果和耗时。';

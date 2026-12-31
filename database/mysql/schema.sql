@@ -4,40 +4,40 @@ CREATE TABLE IF NOT EXISTS ai_prompt (
  content TEXT NOT NULL COMMENT '提示词模板正文，可包含约定的变量', description VARCHAR(500) COMMENT '说明和描述；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='提示词模板表，保存提示词正文、名称和使用说明。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='提示词模板表，保存提示词正文、名称和使用说明。';
 CREATE TABLE IF NOT EXISTS ai_knowledge (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识库主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '知识库名称',
  description VARCHAR(500) COMMENT '说明和描述；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识库基础信息表，保存知识库名称和描述。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识库基础信息表，保存知识库名称和描述。';
 CREATE TABLE IF NOT EXISTS ai_document (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识文档主键 ID；自动递增', knowledge_id BIGINT NOT NULL COMMENT '关联的知识库 ID',
  name VARCHAR(200) NOT NULL COMMENT '知识文档名称', content MEDIUMTEXT NOT NULL COMMENT '知识文档原始文本内容',
  INDEX idx_document_knowledge (knowledge_id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识文档表，保存文档正文及所属知识库。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识文档表，保存文档正文及所属知识库。';
 CREATE TABLE IF NOT EXISTS ai_memory_library (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆库主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '记忆库名称',
  description VARCHAR(500) COMMENT '说明和描述；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆库基础信息表，保存记忆库名称和描述。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆库基础信息表，保存记忆库名称和描述。';
 CREATE TABLE IF NOT EXISTS ai_memory_entry (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆条目主键 ID；自动递增', library_id BIGINT NOT NULL COMMENT '关联的记忆库 ID',
  user_key VARCHAR(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL COMMENT '记忆所属实体标识，第三方调用时为隔离后的内部用户标识', content TEXT NOT NULL COMMENT '长期记忆的文本内容',
  INDEX idx_memory_user (library_id, user_key),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='长期记忆条目表，按记忆库和用户标识保存记忆内容。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='长期记忆条目表，按记忆库和用户标识保存记忆内容。';
 CREATE TABLE IF NOT EXISTS ai_agent (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '智能体主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '智能体名称',
  description VARCHAR(500) COMMENT '说明和描述；NULL=未设置', provider VARCHAR(30) NOT NULL COMMENT '多模态服务商：DEEPSEEK=深度求索，OPENAI=OpenAI，NEW_API=自建兼容网关，EXTERNAL_GATEWAY=外部能力网关，OLLAMA=本地模型，OPENROUTER=多模型路由，GOOGLE_GEMINI=谷歌双子座，POLLINATIONS=Pollinations 聚合平台，MOONSHOT=月之暗面，SILICONFLOW=硅基流动，VOLCENGINE_ARK=火山方舟，HUNYUAN=腾讯混元，QIANFAN=百度千帆，MINIMAX=稀宇科技，XINGHUO=讯飞星火，ANTHROPIC=Claude 系列，XAI=Grok 系列，GROQ=Groq 推理服务，MISTRAL=法国 Mistral 模型，TOGETHER=Together AI 平台，PERPLEXITY=联网问答平台，COHERE=Cohere 语言模型，FIREWORKS=Fireworks AI 平台',
  model VARCHAR(120) NOT NULL COMMENT '厂商提供的模型标识或名称', prompt_id BIGINT COMMENT '绑定的提示词模板 ID；NULL=未设置', knowledge_id BIGINT COMMENT '关联的知识库 ID；NULL=未设置', memory_library_id BIGINT COMMENT '智能体绑定的默认记忆库 ID；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='智能体配置表，保存模型、提示词、知识库和记忆库绑定。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体配置表，保存模型、提示词、知识库和记忆库绑定。';
 CREATE TABLE IF NOT EXISTS aic4j_agent_plugin (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '智能体工具配置主键 ID；自动递增',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
@@ -53,46 +53,39 @@ CREATE TABLE IF NOT EXISTS aic4j_agent_plugin (
  enabled TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用：1=启用，0=停用；默认 1',
  created_at DATETIME NOT NULL COMMENT '创建时间', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  UNIQUE KEY uk_aic4j_agent_plugin (tenant_id,agent_id,tool_id), INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='智能体自定义工具挂载配置表。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体自定义工具挂载配置表。';
 CREATE TABLE IF NOT EXISTS aic4j_agent_options (
  id BIGINT PRIMARY KEY COMMENT '关联的智能体 ID', history_turns INT NOT NULL DEFAULT 6 COMMENT '短期记忆携带的历史对话轮数；0=仅本轮；默认 6', voice_mode VARCHAR(20) NOT NULL DEFAULT 'TEXT' COMMENT '交互模式：TEXT=纯文本，CASCADE=语音识别、对话、语音合成三段式；默认 TEXT',
  asr_config_id BIGINT COMMENT '语音识别（ASR）工具模型配置 ID；NULL=未设置', tts_config_id BIGINT COMMENT '语音合成（TTS）工具模型配置 ID；NULL=未设置', voice_id VARCHAR(30) NOT NULL DEFAULT 'stella' COMMENT '语音合成音色：stella=海星女声，tide=暗潮男声；默认 stella',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='智能体运行选项表，保存对话轮数和语音能力配置。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体运行选项表，保存对话轮数和语音能力配置。';
 CREATE TABLE IF NOT EXISTS aic4j_agent_context_options (
  id BIGINT PRIMARY KEY COMMENT '关联的智能体 ID', archive_enabled BOOLEAN NOT NULL DEFAULT FALSE COMMENT '较早对话摘录开关：1=开启，0=关闭；默认 0',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='智能体上下文选项表，保存较早对话摘录开关。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体上下文选项表，保存较早对话摘录开关。';
 CREATE TABLE IF NOT EXISTS aic4j_tool_model (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '工具模型配置主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '工具模型配置名称', provider VARCHAR(30) NOT NULL COMMENT '模型服务商编码：DEEPSEEK=深度求索，GLM=智谱，BAILIAN=阿里云百炼，OPENAI=OpenAI，NEW_API=自建兼容网关，EXTERNAL_GATEWAY=外部能力网关，OLLAMA=本地模型，OPENROUTER=多模型路由，GOOGLE_GEMINI=谷歌双子座，POLLINATIONS=Pollinations 聚合平台，MOONSHOT=月之暗面，SILICONFLOW=硅基流动，VOLCENGINE_ARK=火山方舟，HUNYUAN=腾讯混元，QIANFAN=百度千帆，MINIMAX=稀宇科技，XINGHUO=讯飞星火，ANTHROPIC=Claude 系列，XAI=Grok 系列，GROQ=Groq 推理服务，MISTRAL=法国 Mistral 模型，TOGETHER=Together AI 平台，PERPLEXITY=联网问答平台，COHERE=Cohere 语言模型，FIREWORKS=Fireworks AI 平台',
  capability VARCHAR(16) NOT NULL COMMENT '工具能力：OCR=文档识别，ASR=语音识别，TTS=语音合成', key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥；空字符串表示待补充或该模型无需密钥',
  INDEX idx_aic4j_tool_capability (capability),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='工具模型配置表，保存文档解析和语音模型密文配置。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工具模型配置表，保存文档解析和语音模型密文配置。';
 CREATE TABLE IF NOT EXISTS ai_model_config (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '对话模型配置主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '对话模型配置名称',
  provider VARCHAR(30) NOT NULL COMMENT '检索服务商：BAILIAN=百炼向量与重排序，OPENAI=OpenAI 向量，GLM=智谱向量，NEW_API=自建兼容接口，OLLAMA=本地向量，EXTERNAL_GATEWAY=外部能力网关，SILICONFLOW=硅基流动，MISTRAL=法国 Mistral 模型，TOGETHER=Together AI 平台，FIREWORKS=Fireworks AI 平台，GOOGLE_GEMINI=谷歌双子座，VOLCENGINE_ARK=火山方舟，QIANFAN=百度千帆，OPENROUTER=多模型路由，COHERE=Cohere 重排序', model VARCHAR(120) NOT NULL COMMENT '厂商提供的模型标识或名称',
  key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥；空字符串表示待补充或该模型无需密钥',
- UNIQUE KEY uk_model_provider_name (provider, model),
+ UNIQUE KEY uk_model_provider_name (tenant_id, provider, model),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='对话模型配置表，保存服务商、模型标识和加密后的密钥。';
-INSERT INTO ai_prompt (id,name,content,description)
- SELECT 1,'通用助手','你是一个严谨、友好的 AI 助手。优先使用给定的上下文回答，不确定时如实说明。','内置示例提示词'
- WHERE NOT EXISTS (SELECT id FROM ai_prompt WHERE id=1);
-INSERT INTO ai_agent (id,name,description,provider,model,prompt_id)
- SELECT 1,'智能助手','智能对话与 AI 能力配置','DEMO','local-demo',1
- WHERE NOT EXISTS (SELECT id FROM ai_agent WHERE id=1);
-
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对话模型配置表，保存服务商、模型标识和加密后的密钥。';
 -- 以下是独立项目新增的数据表，不修改参考项目或已有表中的记录。
 CREATE TABLE IF NOT EXISTS aic4j_memory_library_meta (
  id BIGINT PRIMARY KEY COMMENT '关联的记忆库 ID', created_at DATETIME NOT NULL COMMENT '创建时间', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆库元数据表，保存记忆库的创建和更新时间。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆库元数据表，保存记忆库的创建和更新时间。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_rule (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆规则主键 ID；自动递增', library_id BIGINT NOT NULL COMMENT '关联的记忆库 ID',
  type VARCHAR(16) NOT NULL COMMENT '规则类型：FACT=事实及事件，PROFILE=用户画像，SKILL=技能', name VARCHAR(120) NOT NULL COMMENT '记忆规则名称', description VARCHAR(500) COMMENT '说明和描述；NULL=未设置',
@@ -102,7 +95,7 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_rule (
  INDEX idx_aic4j_rule_library (library_id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆规则表，保存事实、事件、画像和技能的抽取规则。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆规则表，保存事实、事件、画像和技能的抽取规则。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_detail (
  id BIGINT PRIMARY KEY COMMENT '关联的记忆条目 ID', rule_id BIGINT COMMENT '关联的记忆规则 ID；NULL=未设置', agent_id BIGINT COMMENT '关联的智能体 ID；NULL=未设置', source_id VARCHAR(120) COMMENT '来源请求或任务标识；NULL=未设置',
  type VARCHAR(16) COMMENT '记忆类型：FACT=事实，EVENT=事件，PROFILE=画像，SKILL=技能；NULL=未设置', field_name VARCHAR(120) COMMENT '画像字段名称或技能名称；NULL=未设置', field_code VARCHAR(64) COMMENT '画像字段编码；NULL=未设置',
@@ -111,35 +104,35 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_detail (
  INDEX idx_aic4j_detail_rule (rule_id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆详情表，保存条目类型、规则字段和有效期状态。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆详情表，保存条目类型、规则字段和有效期状态。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_event (
  id BIGINT PRIMARY KEY COMMENT '关联的记忆条目 ID', start_date DATE COMMENT '事件开始日期；NULL=未设置', end_date DATE COMMENT '事件结束日期（时间范围右边界）；NULL=未设置', precision_name VARCHAR(16) COMMENT '事件日期精度：DAY=具体日期，WEEK=周，RANGE=日期区间；NULL=未设置',
  timezone_name VARCHAR(40) COMMENT '事件日期使用的时区，例如 Asia/Shanghai=中国标准时间；NULL=未设置', last_source_at DATETIME COMMENT '事件最近一次来源任务时间；NULL=未设置', last_source_task_id BIGINT COMMENT '事件最近一次来源任务 ID；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='事件记忆表，保存结构化日期、时区和来源信息。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='事件记忆表，保存结构化日期、时区和来源信息。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_deferred (
  id BIGINT PRIMARY KEY COMMENT '关联的待处理记忆条目 ID', operation VARCHAR(20) NOT NULL COMMENT '待关联操作：UPDATE=更新，CANCEL=取消，COMPLETE=完成，DEFER=暂缓关联', target_text VARCHAR(80) COMMENT '待关联变更中模型识别出的目标描述；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='待核实记忆变更表，保存操作类型和待匹配目标。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='待核实记忆变更表，保存操作类型和待匹配目标。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_deferred_context (
    id BIGINT PRIMARY KEY COMMENT '关联的待处理记忆条目 ID', payload_cipher LONGTEXT NOT NULL COMMENT '加密保存的待关联事件上下文', expires_at DATETIME NOT NULL COMMENT '过期时间',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='待核实记忆上下文表，加密保存用于后续确认的上下文。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='待核实记忆上下文表，加密保存用于后续确认的上下文。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_semantic_config (
  id BIGINT PRIMARY KEY COMMENT '关联的记忆库 ID', embedding_model_id BIGINT NOT NULL COMMENT '向量化（Embedding）模型配置 ID', rerank_model_id BIGINT COMMENT '重排序（Rerank）模型配置 ID；NULL=未设置', enabled BOOLEAN NOT NULL DEFAULT TRUE COMMENT '启用状态：1=启用，0=停用；默认 1',
  updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆语义索引配置表，保存向量模型和启用状态。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆语义索引配置表，保存向量模型和启用状态。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_vector (
  id BIGINT PRIMARY KEY COMMENT '关联的记忆条目 ID', model_id BIGINT NOT NULL COMMENT '生成该记忆向量的向量模型配置 ID', content_hash CHAR(64) NOT NULL COMMENT '记忆内容摘要，用于判断向量是否需要更新',
  dimension INT NOT NULL COMMENT '向量维度', vector_json MEDIUMTEXT NOT NULL COMMENT '向量数组，JSON 格式', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆向量表，保存向量模型标识、向量维度和向量内容。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆向量表，保存向量模型标识、向量维度和向量内容。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_history (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆变更历史主键 ID；自动递增', library_id BIGINT NOT NULL COMMENT '关联的记忆库 ID', entry_id BIGINT NOT NULL COMMENT '关联的记忆条目 ID',
  operation VARCHAR(24) NOT NULL COMMENT '历史变更操作：MANUAL_UPDATE=人工修改，CONFIRM=人工确认，UPDATE=更新，CANCEL=取消，COMPLETE=完成，REPLACE=替换', previous_content TEXT COMMENT '变更前的记忆正文；NULL=未设置', previous_event_time VARCHAR(80) COMMENT '变更前的事件时间原文；NULL=未设置',
@@ -147,12 +140,12 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_history (
  INDEX idx_aic4j_history_entry (library_id,entry_id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆变更历史表，保存条目修改前的内容和状态。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆变更历史表，保存条目修改前的内容和状态。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_history_event (
  id BIGINT PRIMARY KEY COMMENT '关联的记忆变更历史 ID', previous_start_date DATE COMMENT '变更前的事件开始日期；NULL=未设置', previous_end_date DATE COMMENT '变更前的事件结束日期（右边界）；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='事件历史详情表，保存事件修改前的起止日期。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='事件历史详情表，保存事件修改前的起止日期。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_audit (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆审计记录主键 ID；自动递增', library_id BIGINT NOT NULL COMMENT '关联的记忆库 ID', entry_id BIGINT NOT NULL COMMENT '关联的记忆条目 ID',
  rule_id BIGINT COMMENT '关联的记忆规则 ID；NULL=未设置', subject_ref VARCHAR(256) COMMENT '记忆所属实体的引用标识；NULL=未设置', agent_id BIGINT COMMENT '关联的智能体 ID；NULL=未设置', source_id VARCHAR(120) COMMENT '来源请求或任务标识；NULL=未设置',
@@ -161,14 +154,14 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_audit (
  INDEX idx_aic4j_audit_library (library_id,id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆审计表，记录记忆写入、更新、确认和删除操作。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆审计表，记录记忆写入、更新、确认和删除操作。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_mount (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆库挂载主键 ID；自动递增', agent_id BIGINT NOT NULL COMMENT '关联的智能体 ID', library_id BIGINT NOT NULL COMMENT '关联的记忆库 ID',
  access_mode VARCHAR(20) NOT NULL COMMENT '挂载权限：READ_ONLY=只读，READ_WRITE=读写', usage_hint VARCHAR(500) COMMENT '记忆库挂载的用途说明；NULL=未设置', rule_ids_json MEDIUMTEXT COMMENT '挂载允许使用的记忆规则 ID 列表，JSON 格式；NULL=未设置',
  entity_id_field VARCHAR(120) COMMENT '记忆挂载的实体标识来源字段，例如 userId；NULL=未设置', default_entity_id VARCHAR(120) COMMENT '百炼兼容接口默认实体 ID；NULL=请求未指定时跳过该库', UNIQUE KEY uk_aic4j_memory_mount (agent_id,library_id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='智能体记忆库挂载表，保存访问权限和实体标识配置。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体记忆库挂载表，保存访问权限和实体标识配置。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_task (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆抽取任务主键 ID；自动递增', library_id BIGINT NOT NULL COMMENT '关联的记忆库 ID', agent_id BIGINT NOT NULL COMMENT '关联的智能体 ID',
  rule_id BIGINT NOT NULL COMMENT '关联的记忆规则 ID', user_key VARCHAR(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL COMMENT '记忆所属实体标识，第三方调用时为隔离后的内部用户标识', source_id VARCHAR(120) NOT NULL COMMENT '来源请求或任务标识',
@@ -178,7 +171,7 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_task (
  INDEX idx_aic4j_task_library (library_id,id), INDEX idx_aic4j_task_work (status,updated_at),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='记忆抽取任务表，保存异步任务状态、重试次数和加密载荷。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='记忆抽取任务表，保存异步任务状态、重试次数和加密载荷。';
 CREATE TABLE IF NOT EXISTS aic4j_memory_external_request (
  id CHAR(36) PRIMARY KEY COMMENT '外部记忆请求 ID', agent_id BIGINT NOT NULL COMMENT '关联的智能体 ID', library_id BIGINT NOT NULL COMMENT '关联的记忆库 ID',
  subject_ref CHAR(64) NOT NULL COMMENT '记忆所属实体的引用标识', idempotency_hash CHAR(64) NOT NULL COMMENT '幂等键摘要，用于识别重复请求', payload_hash CHAR(64) NOT NULL COMMENT '请求内容摘要，用于识别幂等请求内容是否一致',
@@ -186,22 +179,22 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_external_request (
  UNIQUE KEY uk_aic4j_memory_external (agent_id,library_id,subject_ref,idempotency_hash),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='开放接口请求幂等表，防止外部记忆写入任务重复提交。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='开放接口请求幂等表，防止外部记忆写入任务重复提交。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_settings (
  id BIGINT PRIMARY KEY COMMENT '关联的知识库 ID', knowledge_code VARCHAR(120) COMMENT '知识库业务编码；NULL=未设置', business_scope VARCHAR(20) COMMENT '使用范围：AGENT=智能体，GLOBAL=全局，PRIVATE=私有；NULL=未设置', chunk_strategy VARCHAR(20) COMMENT '分片策略：SMART=智能推荐，ENTRY=按条目，SECTION=按章节条款，QUESTION=按问答，TEXT=按段落，AUTO=原有自动，CUSTOM=自定义长度，GENERAL=原有通用，PARAGRAPH=原有段落，QA=原有问答；NULL=未设置',
  status VARCHAR(20) COMMENT '知识库状态：ACTIVE=启用，INACTIVE=停用，DELETED=已删除；NULL=未设置', remark VARCHAR(500) COMMENT '备注说明；NULL=未设置', vector_instance_id BIGINT COMMENT '向量数据库连接配置 ID；NULL=未设置', embedding_model_id BIGINT COMMENT '向量化（Embedding）模型配置 ID；NULL=未设置', rerank_model_id BIGINT COMMENT '重排序（Rerank）模型配置 ID；NULL=未设置',
  created_at DATETIME COMMENT '创建时间；NULL=未设置', updated_at DATETIME COMMENT '最后更新时间；NULL=未设置',
- UNIQUE KEY uk_aic4j_kb_code (knowledge_code),
+ UNIQUE KEY uk_aic4j_kb_code (tenant_id, knowledge_code),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识库检索设置表，保存切片策略、向量模型和重排序模型。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识库检索设置表，保存切片策略、向量模型和重排序模型。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_document (
  id BIGINT PRIMARY KEY COMMENT '关联的知识文档 ID', document_code VARCHAR(120) COMMENT '文档业务编码；NULL=未设置', source_type VARCHAR(20) COMMENT '文档来源：FILE=文件，TEXT=文本，URL=网页地址，API=接口；NULL=未设置', source_uri VARCHAR(500) COMMENT '文档来源地址或资源引用；NULL=未设置',
  language VARCHAR(20) COMMENT '文档语言编码，例如 zh-CN=简体中文；NULL=未设置', status VARCHAR(20) COMMENT '文档状态：DRAFT=草稿，PARSING=解析中，PARSED=已解析，PENDING=待处理，PUBLISHED=已发布，OFFLINE=已下线，FAILED=失败，DELETED=已删除；NULL=未设置', current_version_id BIGINT COMMENT '文档当前引用的已发布版本 ID；NULL=未设置', remark VARCHAR(500) COMMENT '备注说明；NULL=未设置',
  tags_json MEDIUMTEXT COMMENT '文档检索标签，JSON 数组；NULL=未设置', created_at DATETIME COMMENT '创建时间；NULL=未设置', updated_at DATETIME COMMENT '最后更新时间；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识文档元数据表，保存来源、状态和当前发布版本。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识文档元数据表，保存来源、状态和当前发布版本。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_version (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识文档版本主键 ID；自动递增', knowledge_id BIGINT NOT NULL COMMENT '关联的知识库 ID', document_id BIGINT NOT NULL COMMENT '关联的知识文档 ID',
  version_no VARCHAR(40) NOT NULL COMMENT '知识文档版本号', chunk_strategy VARCHAR(20) COMMENT '分片策略：SMART=智能推荐，ENTRY=按条目，SECTION=按章节条款，QUESTION=按问答，TEXT=按段落，AUTO=原有自动，CUSTOM=自定义长度，GENERAL=原有通用，PARAGRAPH=原有段落，QA=原有问答；NULL=未设置', chunk_count INT COMMENT '文档版本的分片数量；NULL=未设置', publish_status VARCHAR(20) COMMENT '发布状态：DRAFT=草稿，PUBLISHED=已发布，OFFLINE=已下线；NULL=未设置',
@@ -209,7 +202,7 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_version (
  INDEX idx_aic4j_kb_version (document_id,id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识文档版本表，保存分片策略、发布状态和索引状态。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识文档版本表，保存分片策略、发布状态和索引状态。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_chunk (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识分片主键 ID；自动递增', knowledge_id BIGINT NOT NULL COMMENT '关联的知识库 ID', document_id BIGINT NOT NULL COMMENT '关联的知识文档 ID',
  version_id BIGINT NOT NULL COMMENT '关联的知识文档版本 ID', chunk_no INT NOT NULL COMMENT '分片在文档版本中的序号', chunk_text MEDIUMTEXT NOT NULL COMMENT '知识分片的文本内容', vector_status VARCHAR(20) COMMENT '向量索引状态：ABSENT=未索引，PENDING=待索引，INDEXING=索引中，INDEXED=已索引，FAILED=失败，OFFLINE=已下线；NULL=未设置',
@@ -217,12 +210,12 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_chunk (
  INDEX idx_aic4j_kb_chunk_knowledge (knowledge_id,id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识分片表，保存文档版本拆分后的文本及向量索引状态。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识分片表，保存文档版本拆分后的文本及向量索引状态。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_chunk_meta (
  id BIGINT PRIMARY KEY COMMENT '关联的知识分片 ID', metadata_json TEXT NOT NULL COMMENT '分片来源、章节等元数据的 JSON 内容',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识分片元数据表，保存分片对应的结构化来源信息。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识分片元数据表，保存分片对应的结构化来源信息。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_unit (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '完整知识条目主键 ID；自动递增',
  knowledge_id BIGINT NOT NULL COMMENT '所属知识库 ID',
@@ -237,7 +230,7 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_unit (
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_kb_unit_version (tenant_id, version_id, unit_no),
  INDEX idx_aic4j_kb_unit_document (tenant_id, knowledge_id, document_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识文档完整条目表，关联分片并支持按租户和版本回取完整上下文。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识文档完整条目表，关联分片并支持按租户和版本回取完整上下文。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_recall (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识召回记录主键 ID；自动递增', knowledge_id BIGINT NOT NULL COMMENT '关联的知识库 ID', request_id VARCHAR(100) COMMENT '本次召回请求的唯一标识；NULL=未设置',
  query_text TEXT NOT NULL COMMENT '召回时输入的查询文本', top_k INT COMMENT '召回或重排序最终返回的最大条数；NULL=未设置', hit_count INT COMMENT '本次召回命中的分片数量；NULL=未设置', latency_ms BIGINT COMMENT '执行耗时，单位毫秒；NULL=未设置', result_status VARCHAR(20) COMMENT '召回结果：HIT=命中，NO_HIT=未命中，FAILED=失败；NULL=未设置',
@@ -245,7 +238,7 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_recall (
  INDEX idx_aic4j_kb_recall (knowledge_id,id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识召回记录表，记录查询、命中数、耗时和降级原因。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识召回记录表，记录查询、命中数、耗时和降级原因。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_task (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '知识索引任务主键 ID；自动递增', knowledge_id BIGINT NOT NULL COMMENT '关联的知识库 ID', document_id BIGINT NOT NULL COMMENT '关联的知识文档 ID',
  version_id BIGINT NOT NULL COMMENT '关联的知识文档版本 ID', task_type VARCHAR(30) COMMENT '索引任务类型：UPSERT_VECTOR=新增或更新向量索引；NULL=未设置', status VARCHAR(30) COMMENT '索引任务状态：PENDING=待处理，CLAIMED=处理中，SUCCEEDED=已完成，FAILED_RETRYING=等待重试，QUARANTINED=失败隔离，SUPERSEDED=已失效；NULL=未设置', retry_count INT COMMENT '知识索引任务重试次数；NULL=未设置',
@@ -253,33 +246,33 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_task (
  INDEX idx_aic4j_kb_task (knowledge_id,id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识索引任务表，保存索引进度、状态和重试信息。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识索引任务表，保存索引进度、状态和重试信息。';
 CREATE TABLE IF NOT EXISTS aic4j_kb_resource (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '上传文件资源主键 ID；自动递增', original_name VARCHAR(255) COMMENT '上传文件的原始名称；NULL=未设置', mime_type VARCHAR(120) COMMENT '文件媒体类型，例如 application/pdf=PDF 文档；NULL=未设置',
  file_size BIGINT COMMENT '上传文件大小，单位字节；NULL=未设置', content LONGBLOB NOT NULL COMMENT '上传文件的原始二进制内容', created_at DATETIME COMMENT '创建时间；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识文件资源表，保存上传文件的名称、类型和原始内容。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识文件资源表，保存上传文件的名称、类型和原始内容。';
 CREATE TABLE IF NOT EXISTS aic4j_retrieval_model (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '检索模型配置主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '检索模型配置名称', model_type VARCHAR(20) NOT NULL COMMENT '检索模型类型：EMBEDDING=向量化，RERANK=重排序',
  provider VARCHAR(30) NOT NULL COMMENT '模型服务商编码：DEMO=本地演示，DEEPSEEK=深度求索，GLM=智谱，BAILIAN=阿里云百炼', model VARCHAR(120) NOT NULL COMMENT '厂商提供的模型标识或名称', base_url VARCHAR(500) NOT NULL COMMENT '服务连接地址',
  dimension INT COMMENT '向量维度；NULL=未设置', key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥；空字符串表示待补充或该模型无需密钥', created_at DATETIME NOT NULL COMMENT '创建时间', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='检索模型配置表，保存向量化与重排序模型连接配置。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='检索模型配置表，保存向量化与重排序模型连接配置。';
 CREATE TABLE IF NOT EXISTS aic4j_vector_config (
  id BIGINT PRIMARY KEY COMMENT '当前租户的向量数据库配置 ID', name VARCHAR(120) NOT NULL COMMENT '向量数据库配置名称', base_url VARCHAR(500) NOT NULL COMMENT '服务连接地址',
  token_ciphertext TEXT NOT NULL COMMENT '加密保存的向量数据库访问凭据', created_at DATETIME NOT NULL COMMENT '创建时间', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='向量数据库连接配置表，保存连接地址和加密后的访问凭据。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='向量数据库连接配置表，保存连接地址和加密后的访问凭据。';
 CREATE TABLE IF NOT EXISTS aic4j_access_key (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '接入凭据主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '接入凭据名称', agent_id BIGINT NOT NULL COMMENT '关联的智能体 ID',
  token_hash CHAR(64) NOT NULL COMMENT '接入凭据的哈希摘要，数据库不保存凭据明文', prefix VARCHAR(24) NOT NULL COMMENT '接入凭据的展示前缀，不是完整令牌', enabled BOOLEAN NOT NULL DEFAULT TRUE COMMENT '启用状态：1=启用，0=停用；默认 1',
  created_at DATETIME NOT NULL COMMENT '创建时间', UNIQUE KEY uk_aic4j_access_hash (token_hash),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方接入凭据表，仅保存令牌哈希和展示前缀。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方接入凭据表，仅保存令牌哈希和展示前缀。';
 
 -- 第三方实体映射；旧版未分命名空间的记忆保留原样。
 CREATE TABLE IF NOT EXISTS aic4j_external_subject (
@@ -287,12 +280,12 @@ CREATE TABLE IF NOT EXISTS aic4j_external_subject (
  created_at DATETIME NOT NULL COMMENT '创建时间', INDEX idx_aic4j_external_subject_key (access_key_id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方实体隔离映射表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方实体隔离映射表';
 CREATE TABLE IF NOT EXISTS aic4j_access_key_scope (
  id BIGINT PRIMARY KEY COMMENT '关联的接入凭据 ID', scope_id BIGINT NOT NULL COMMENT '接入方命名空间 ID', INDEX idx_aic4j_access_scope (scope_id),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='接入凭据与接入方命名空间映射表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='接入凭据与接入方命名空间映射表';
 
 -- 用户令牌只保存摘要，关联签发时的密钥版本；轮换或停用密钥后令牌立即失效。
 CREATE TABLE IF NOT EXISTS aic4j_user_token (
@@ -300,14 +293,14 @@ CREATE TABLE IF NOT EXISTS aic4j_user_token (
  access_key_hash CHAR(64) NOT NULL COMMENT '签发时的接入凭据哈希，凭据轮换后旧令牌失效', agent_id BIGINT NOT NULL COMMENT '关联的智能体 ID', scope_id BIGINT NOT NULL COMMENT '接入方命名空间 ID',
  subject_id VARCHAR(80) NOT NULL COMMENT '令牌绑定的内部隔离实体 ID', expires_at DATETIME NOT NULL COMMENT '过期时间', created_at DATETIME NOT NULL COMMENT '创建时间',
  revoked BOOLEAN NOT NULL DEFAULT FALSE COMMENT '用户访问令牌撤销状态：1=已撤销，0=未撤销；默认 0', INDEX idx_aic4j_user_token_expiry (tenant_id, expires_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方用户短期访问令牌';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方用户短期访问令牌';
 
 -- 平台账号、租户账号和业务数据独立于参考项目，现有工作区归入 aiLanggraph 租户。
 CREATE TABLE IF NOT EXISTS aic4j_tenant (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '租户主键 ID；自动递增', code VARCHAR(64) NOT NULL COMMENT '租户登录编码，例如 ailanggraph=默认历史租户', name VARCHAR(120) NOT NULL COMMENT '租户名称',
  enabled BOOLEAN NOT NULL DEFAULT TRUE COMMENT '启用状态：1=启用，0=停用；默认 1', created_at DATETIME NOT NULL COMMENT '创建时间',
  UNIQUE KEY uk_aic4j_tenant_code (code)
-) DEFAULT CHARSET=utf8mb4 COMMENT='租户主数据，停用时保留原有数据';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='租户主数据，停用时保留原有数据';
 INSERT INTO aic4j_tenant (id,code,name,enabled,created_at)
  SELECT 1,'ailanggraph','aiLanggraph',TRUE,NOW()
  WHERE NOT EXISTS (SELECT id FROM aic4j_tenant WHERE id=1);
@@ -318,54 +311,54 @@ CREATE TABLE IF NOT EXISTS aic4j_admin_user (
  credential_version INT NOT NULL DEFAULT 1 COMMENT '账号凭据版本，修改密码或状态后递增以使旧会话失效；默认 1', failed_attempts INT NOT NULL DEFAULT 0 COMMENT '连续登录失败次数，达到阈值会触发暂时锁定；默认 0',
  locked_until DATETIME COMMENT '账号锁定截止时间；NULL=当前没有锁定截止时间', created_at DATETIME NOT NULL COMMENT '创建时间',
  UNIQUE KEY uk_aic4j_user_name (tenant_id,username)
-) DEFAULT CHARSET=utf8mb4 COMMENT='平台与租户管理账号，保存密码哈希及凭据状态';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台与租户管理账号，保存密码哈希及凭据状态';
 CREATE TABLE IF NOT EXISTS aic4j_admin_session (
  id CHAR(64) PRIMARY KEY COMMENT '管理会话令牌的哈希摘要', user_id BIGINT NOT NULL COMMENT '关联的管理账号 ID', credential_version INT NOT NULL COMMENT '账号凭据版本，修改密码或状态后递增以使旧会话失效',
  workspace_tenant_id BIGINT NOT NULL DEFAULT 0 COMMENT '会话所属工作区租户 ID；0=平台工作区', csrf_token VARCHAR(64) NOT NULL COMMENT '当前会话的跨站请求伪造防护令牌',
  expires_at DATETIME NOT NULL COMMENT '过期时间', created_at DATETIME NOT NULL COMMENT '创建时间',
  INDEX idx_aic4j_session_user (user_id), INDEX idx_aic4j_session_expiry (expires_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='管理端会话，仅保存会话令牌哈希';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='管理端会话，仅保存会话令牌哈希';
 CREATE TABLE IF NOT EXISTS aic4j_memory_migration (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '记忆迁移记录主键 ID；自动递增', source_entry_id BIGINT NOT NULL COMMENT '历史迁移的原记忆条目 ID', target_tenant_id BIGINT NOT NULL COMMENT '管理操作或历史迁移的目标租户 ID',
  target_library_id BIGINT NOT NULL COMMENT '历史迁移的目标记忆库 ID', target_entry_id BIGINT NOT NULL COMMENT '历史迁移后生成的目标记忆条目 ID', target_subject VARCHAR(120) NOT NULL COMMENT '历史迁移的目标实体标识',
  operator_id BIGINT NOT NULL COMMENT '执行管理操作的账号 ID', created_at DATETIME NOT NULL COMMENT '创建时间',
  UNIQUE KEY uk_aic4j_migration_target (source_entry_id,target_tenant_id,target_library_id,target_subject),
  INDEX idx_aic4j_migration_entry (target_entry_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='历史记忆迁移审计和幂等记录';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='历史记忆迁移审计和幂等记录';
 CREATE TABLE IF NOT EXISTS aic4j_security_audit (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '安全审计记录主键 ID；自动递增', operator_id BIGINT NOT NULL COMMENT '执行管理操作的账号 ID', subject_tenant_id BIGINT NOT NULL COMMENT '操作者所属租户 ID；0=平台',
  target_tenant_id BIGINT NOT NULL COMMENT '管理操作或历史迁移的目标租户 ID', action VARCHAR(40) NOT NULL COMMENT '管理操作：TENANT_CREATE=创建租户，TENANT_ENABLE=启用租户，TENANT_DISABLE=停用租户，TENANT_ADMIN_CREATE=创建租户管理员，TENANT_ADMIN_ENABLE=启用租户管理员，TENANT_ADMIN_DISABLE=停用租户管理员，TENANT_ADMIN_PASSWORD_RESET=重置租户管理员密码，USER_CREATE=创建成员，USER_ENABLE=启用成员，USER_DISABLE=停用成员，USER_PASSWORD_RESET=重置成员密码，ROLE_CREATE=创建角色，ROLE_UPDATE=修改角色，ROLE_DELETE=删除角色，ROLE_GRANTS=角色授权，USER_ROLES=分配角色，TENANT_GRANTS=租户授权，PERMISSION_UPDATE=修改权限目录，TOOL_SERVER_CREATE=创建工具服务，TOOL_SERVER_UPDATE=修改工具服务，TOOL_SERVER_DELETE=删除工具服务，TOOL_PROBE_OK=发现成功，TOOL_PROBE_FAILED=发现失败，TOOL_SELECTION=审核工具开关，TOOL_BIND=挂载目录工具，TOOL_UNBIND=移除挂载，TOOL_CREATE=创建独立工具，TOOL_UPDATE=更新独立工具，TOOL_GRANT=调整凭据工具授权', target_id BIGINT COMMENT '管理操作涉及的目标记录 ID；NULL=未设置',
  created_at DATETIME NOT NULL COMMENT '创建时间', INDEX idx_aic4j_security_audit (target_tenant_id,id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='租户与账号管理操作审计';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='租户与账号管理操作审计';
 
 -- 权限目录由代码注册，角色、授权和成员关联按租户隔离；已有业务记录不变。
 CREATE TABLE IF NOT EXISTS aic4j_permission_catalog (
  code VARCHAR(100) PRIMARY KEY COMMENT '服务端注册的权限编码；menu=菜单，platform=平台，tenant=租户，tenants=租户管理，graph=图流程，agents=智能体，models=模型，prompts=提示词，knowledge=知识库，memory=记忆库，access=接入凭据，members=成员，roles=角色，permissions=权限，migration=迁移，docs=文档，read=查看，write=维护，recall=召回，run=执行，admin=管理员操作，grant=授权', label VARCHAR(120) NOT NULL COMMENT '权限展示名称', plane VARCHAR(16) NOT NULL COMMENT '权限所属范围：PLATFORM=平台管理，TENANT=租户工作区',
  kind VARCHAR(16) NOT NULL COMMENT '权限类型：MENU=菜单权限，API=接口权限', group_name VARCHAR(80) NOT NULL COMMENT '权限所属分组名称', enabled BOOLEAN NOT NULL DEFAULT TRUE COMMENT '启用状态：1=启用，0=停用；默认 1',
  sort_order INT NOT NULL DEFAULT 0 COMMENT '权限目录展示排序号，数字越小越靠前；默认 0'
-) DEFAULT CHARSET=utf8mb4 COMMENT='菜单和接口权限目录，权限编码由服务端注册';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='菜单和接口权限目录，权限编码由服务端注册';
 CREATE TABLE IF NOT EXISTS aic4j_rbac_role (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '角色主键 ID；自动递增', tenant_id BIGINT NOT NULL COMMENT '所属范围 ID；0=平台角色，其他值=对应租户 ID', code VARCHAR(80) NOT NULL COMMENT '角色唯一编码；member-default=默认成员，role_ 前缀=自定义角色',
  name VARCHAR(120) NOT NULL COMMENT '角色名称', description VARCHAR(500) COMMENT '说明和描述；NULL=未设置', builtin BOOLEAN NOT NULL DEFAULT FALSE COMMENT '角色是否内置：1=系统内置，0=自定义；默认 0',
  enabled BOOLEAN NOT NULL DEFAULT TRUE COMMENT '启用状态：1=启用，0=停用；默认 1', created_at DATETIME NOT NULL COMMENT '创建时间',
  UNIQUE KEY uk_aic4j_role_code (tenant_id,code), INDEX idx_aic4j_role_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='平台或租户自定义角色';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台或租户自定义角色';
 CREATE TABLE IF NOT EXISTS aic4j_rbac_role_permission (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '角色权限关联主键 ID；自动递增', tenant_id BIGINT NOT NULL COMMENT '所属范围 ID；0=平台，其他值=对应租户 ID', role_id BIGINT NOT NULL COMMENT '关联的角色 ID',
  permission_code VARCHAR(100) NOT NULL COMMENT '权限编码，关联权限目录；menu=菜单，platform=平台，tenant=租户，tenants=租户管理，graph=图流程，agents=智能体，models=模型，prompts=提示词，knowledge=知识库，memory=记忆库，access=接入凭据，members=成员，roles=角色，permissions=权限，migration=迁移，docs=文档，read=查看，write=维护，recall=召回，run=执行，admin=管理员操作，grant=授权',
  UNIQUE KEY uk_aic4j_role_permission (tenant_id,role_id,permission_code)
-) DEFAULT CHARSET=utf8mb4 COMMENT='角色与菜单或接口权限的授权关系';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='角色与菜单或接口权限的授权关系';
 CREATE TABLE IF NOT EXISTS aic4j_rbac_user_role (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '用户角色关联主键 ID；自动递增', tenant_id BIGINT NOT NULL COMMENT '所属范围 ID；0=平台，其他值=对应租户 ID', user_id BIGINT NOT NULL COMMENT '关联的管理账号 ID',
  role_id BIGINT NOT NULL COMMENT '关联的角色 ID', UNIQUE KEY uk_aic4j_user_role (tenant_id,user_id,role_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='管理账号与角色的租户内关联';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='管理账号与角色的租户内关联';
 CREATE TABLE IF NOT EXISTS aic4j_rbac_tenant_grant (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '租户权限授权主键 ID；自动递增', tenant_id BIGINT NOT NULL COMMENT '所属租户 ID；1=aiLanggraph 历史租户', permission_code VARCHAR(100) NOT NULL COMMENT '权限编码，关联权限目录；menu=菜单，platform=平台，tenant=租户，tenants=租户管理，graph=图流程，agents=智能体，models=模型，prompts=提示词，knowledge=知识库，memory=记忆库，access=接入凭据，members=成员，roles=角色，permissions=权限，migration=迁移，docs=文档，read=查看，write=维护，recall=召回，run=执行，admin=管理员操作，grant=授权',
  UNIQUE KEY uk_aic4j_tenant_grant (tenant_id,permission_code)
-) DEFAULT CHARSET=utf8mb4 COMMENT='平台授予租户的菜单和接口权限上限';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台授予租户的菜单和接口权限上限';
 CREATE TABLE IF NOT EXISTS aic4j_rbac_init (
  id BIGINT PRIMARY KEY COMMENT '已初始化权限的租户 ID', completed_at DATETIME NOT NULL COMMENT '初始化完成时间'
-) DEFAULT CHARSET=utf8mb4 COMMENT='租户权限初始化记录，防止重启时重复授权';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='租户权限初始化记录，防止重启时重复授权';
 
 
 -- 技能库增量补丁：仅新增本项目的表，不修改已有业务数据。
@@ -380,7 +373,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill (
  created_at DATETIME NOT NULL COMMENT '创建时间',
  updated_at DATETIME NOT NULL COMMENT '最近修改时间',
  UNIQUE KEY uk_skill_tenant_code (tenant_id,code), KEY idx_skill_tenant (tenant_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能库基础信息表，按租户保存可复用技能。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能库基础信息表，按租户保存可复用技能。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_version (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能版本主键 ID，自动递增',
@@ -399,7 +392,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_version (
  created_at DATETIME NOT NULL COMMENT '版本创建时间',
  published_at DATETIME NULL COMMENT '发布时间；NULL=尚未发布',
  UNIQUE KEY uk_skill_version (tenant_id,skill_id,version_no), KEY idx_skill_version_status (tenant_id,skill_id,status)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能版本表，保存操作说明、触发条件、资源策略和工具授权。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能版本表，保存操作说明、触发条件、资源策略和工具授权。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_asset (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能资源主键 ID，自动递增',
@@ -409,7 +402,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_asset (
  file_content MEDIUMBLOB NOT NULL COMMENT '技能资源文件内容',
  file_size BIGINT NOT NULL COMMENT '文件大小，单位为字节',
  UNIQUE KEY uk_skill_asset_path (tenant_id,version_id,file_path), KEY idx_skill_asset_version (tenant_id,version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能包资源表，保存参考资料、模板和脚本文件。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能包资源表，保存参考资料、模板和脚本文件。';
 
 CREATE TABLE IF NOT EXISTS aic4j_agent_skill (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '智能体技能挂载主键 ID，自动递增',
@@ -423,7 +416,7 @@ CREATE TABLE IF NOT EXISTS aic4j_agent_skill (
  created_at DATETIME NOT NULL COMMENT '挂载创建时间',
  updated_at DATETIME NOT NULL COMMENT '最近修改时间',
  UNIQUE KEY uk_agent_skill (tenant_id,agent_id,skill_id), KEY idx_agent_skill_enabled (tenant_id,agent_id,enabled)
-) DEFAULT CHARSET=utf8mb4 COMMENT='智能体技能挂载表，控制技能版本、触发方式和优先级。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体技能挂载表，控制技能版本、触发方式和优先级。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_run (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能运行记录主键 ID，自动递增',
@@ -439,7 +432,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_run (
  created_at DATETIME NOT NULL COMMENT '运行开始时间',
  completed_at DATETIME NULL COMMENT '运行结束时间；NULL=尚未结束',
  KEY idx_skill_run_tenant (tenant_id,created_at), KEY idx_skill_run_agent (tenant_id,agent_id,created_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能运行审计表，记录命中版本、授权主体摘要和运行结果。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能运行审计表，记录命中版本、授权主体摘要和运行结果。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_test_case (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能测试用例主键 ID，自动递增',
@@ -451,7 +444,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_test_case (
  created_at DATETIME NOT NULL COMMENT '测试用例创建时间',
  updated_at DATETIME NOT NULL COMMENT '测试用例最近修改时间',
  KEY idx_skill_case (tenant_id,skill_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能测试用例表，供调试和回归评估使用。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能测试用例表，供调试和回归评估使用。';
 
 CREATE TABLE IF NOT EXISTS aic4j_access_skill_scope (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '凭据技能授权主键 ID，自动递增',
@@ -460,12 +453,12 @@ CREATE TABLE IF NOT EXISTS aic4j_access_skill_scope (
  skill_id BIGINT NOT NULL COMMENT '允许该凭据使用的技能 ID',
  created_at DATETIME NOT NULL COMMENT '授权创建时间',
  UNIQUE KEY uk_access_skill_scope (tenant_id,access_key_id,skill_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方凭据与技能的授权关系；没有记录时不得使用该技能。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方凭据与技能的授权关系；没有记录时不得使用该技能。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_permission_init (
  id BIGINT PRIMARY KEY COMMENT '完成技能权限初始化的租户 ID',
  completed_at DATETIME NOT NULL COMMENT '技能权限初始化完成时间'
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能权限迁移标记，防止重启时恢复被撤销的授权。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能权限迁移标记，防止重启时恢复被撤销的授权。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_review (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能审核记录主键 ID，自动递增',
@@ -477,7 +470,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_review (
  note VARCHAR(500) NOT NULL DEFAULT '' COMMENT '审核说明；空字符串表示未填写',
  created_at DATETIME NOT NULL COMMENT '审核操作时间',
  KEY idx_skill_review (tenant_id,version_id,created_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能版本审核记录表，保存提交、通过和驳回的操作轨迹。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能版本审核记录表，保存提交、通过和驳回的操作轨迹。';
 
 CREATE TABLE IF NOT EXISTS aic4j_skill_evaluation (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '技能评估记录主键 ID，自动递增',
@@ -493,7 +486,7 @@ CREATE TABLE IF NOT EXISTS aic4j_skill_evaluation (
  created_at DATETIME NOT NULL COMMENT '评估开始时间',
  completed_at DATETIME NULL COMMENT '评估结束时间；NULL=尚未结束',
  KEY idx_skill_evaluation (tenant_id,skill_id,created_at)
-) DEFAULT CHARSET=utf8mb4 COMMENT='技能测试评估记录表，保存用例、版本、结果和耗时。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='技能测试评估记录表，保存用例、版本、结果和耗时。';
 
 -- RAG 结构化表格增量补丁。仅创建新表，不修改、删除或迁移既有记录。
 -- 租户 ID 必须由服务端可信上下文写入，不能使用固定默认租户。
@@ -515,7 +508,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_table (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_table_sheet (tenant_id, version_id, sheet_index),
   KEY idx_rag_table_knowledge (tenant_id, knowledge_id, version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格，记录文档来源、版本和解析状态';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格，记录文档来源、版本和解析状态';
 
 CREATE TABLE IF NOT EXISTS aic4j_rag_column (
   id BIGINT NOT NULL AUTO_INCREMENT COMMENT '结构化表格列主键，自动递增',
@@ -527,7 +520,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_column (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_column_source (tenant_id, table_id, source_column),
   KEY idx_rag_column_table (tenant_id, table_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格列，保留原始列号及表头';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格列，保留原始列号及表头';
 
 CREATE TABLE IF NOT EXISTS aic4j_rag_cell (
   id BIGINT NOT NULL AUTO_INCREMENT COMMENT '结构化表格单元格主键，自动递增',
@@ -547,7 +540,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_cell (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_cell_position (tenant_id, table_id, source_row, source_column),
   KEY idx_rag_cell_query (tenant_id, table_id, column_id, reliable, source_row)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格单元格，保留原始行列和值';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 结构化表格单元格，保留原始行列和值';
 
 -- RAG 自动导入增量补丁，只创建新表，不更改现有业务数据。
 
@@ -571,7 +564,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_import_job (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_import_request (tenant_id, knowledge_id, request_key),
   KEY idx_rag_import_poll (tenant_id, status, lease_until, id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 文件自动导入任务，记录租户、来源及处理状态';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 文件自动导入任务，记录租户、来源及处理状态';
 
 -- 已有文档的新版本导入目标。仅创建新表，不修改现有文档或版本。
 CREATE TABLE IF NOT EXISTS aic4j_rag_import_target (
@@ -584,7 +577,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_import_target (
   PRIMARY KEY (job_id),
   UNIQUE KEY uk_rag_target_version (tenant_id, draft_version_id),
   KEY idx_rag_target_document (tenant_id, knowledge_id, document_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 已有文档版本导入目标，记录发布版本快照以检测并发变化';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 已有文档版本导入目标，记录发布版本快照以检测并发变化';
 
 -- 仅创建自动导入的局部 OCR 断点，不修改任何历史文件、租户或知识版本。
 CREATE TABLE IF NOT EXISTS aic4j_rag_ocr_checkpoint (
@@ -597,7 +590,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_ocr_checkpoint (
   created_at DATETIME NOT NULL COMMENT '断点写入时间，任务提交后删除临时识别数据',
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_ocr_unit (tenant_id, job_id, image_hash, engine_version)
-) DEFAULT CHARSET=utf8mb4 COMMENT='自动文档导入的局部 OCR 恢复断点';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自动文档导入的局部 OCR 恢复断点';
 
 -- RAG 授权按租户、第三方凭据与发布版本隔离。未授权的自动导入资料默认不对第三方开放。
 CREATE TABLE IF NOT EXISTS aic4j_rag_grant (
@@ -611,7 +604,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_grant (
   updated_at DATETIME(6) NOT NULL COMMENT '授权最近修改时间，精确至微秒',
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_grant (tenant_id, key_id, version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方自动导入资料授权，正文和统计分别授予，未配置时均禁止';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方自动导入资料授权，正文和统计分别授予，未配置时均禁止';
 
 -- 仅新建策略表。原智能体没有行时仍按命中知识才校对，首次主动保存后才插入。
 CREATE TABLE IF NOT EXISTS aic4j_graph_policy (
@@ -657,7 +650,7 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_window (
   allow_group TINYINT(1) NOT NULL DEFAULT 0 COMMENT '分组统计，0=禁止，1=允许，默认禁止且必须先开统计',
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_window (tenant_id,key_id,version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方表格授权范围，与整版全文和整版统计互斥，更新人及时间见版本授权表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方表格授权范围，与整版全文和整版统计互斥，更新人及时间见版本授权表';
 
 -- 模型接入与工具中心。仅新建扩展表，既有模型与单独挂载的工具无需迁移。
 CREATE TABLE IF NOT EXISTS aic4j_model_route (

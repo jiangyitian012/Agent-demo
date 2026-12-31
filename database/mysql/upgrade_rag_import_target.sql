@@ -9,4 +9,4 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_import_target (
   PRIMARY KEY (job_id),
   UNIQUE KEY uk_rag_target_version (tenant_id, draft_version_id),
   KEY idx_rag_target_document (tenant_id, knowledge_id, document_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 已有文档版本导入目标，记录发布版本快照以检测并发变化';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 已有文档版本导入目标，记录发布版本快照以检测并发变化';

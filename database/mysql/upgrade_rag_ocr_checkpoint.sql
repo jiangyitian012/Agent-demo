@@ -9,4 +9,4 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_ocr_checkpoint (
   created_at DATETIME NOT NULL COMMENT '断点写入时间，任务提交后删除临时识别数据',
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_ocr_unit (tenant_id, job_id, image_hash, engine_version)
-) DEFAULT CHARSET=utf8mb4 COMMENT='自动文档导入的局部 OCR 恢复断点';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自动文档导入的局部 OCR 恢复断点';

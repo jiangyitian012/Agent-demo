@@ -20,4 +20,4 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_import_job (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_import_request (tenant_id, knowledge_id, request_key),
   KEY idx_rag_import_poll (tenant_id, status, lease_until, id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='RAG 文件自动导入任务，记录租户、来源及处理状态';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RAG 文件自动导入任务，记录租户、来源及处理状态';

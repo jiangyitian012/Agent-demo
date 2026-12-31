@@ -13,4 +13,4 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_unit (
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_kb_unit_version (tenant_id, version_id, unit_no),
  INDEX idx_aic4j_kb_unit_document (tenant_id, knowledge_id, document_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='知识文档完整条目表，关联分片并支持按租户和版本回取完整上下文。';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='知识文档完整条目表，关联分片并支持按租户和版本回取完整上下文。';

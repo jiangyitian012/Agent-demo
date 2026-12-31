@@ -1,5 +1,6 @@
 package com.aic4j.service.impl.access;
 
+import com.aic4j.config.DatabaseStartup;
 import com.aic4j.entity.*;
 import com.aic4j.mapper.*;
 import com.aic4j.security.ConsoleContext;
@@ -44,6 +45,7 @@ public class PermissionServiceImpl implements PermissionService {
     private final AdminUserMapper users;
     private final SecurityAuditMapper audits;
     private final TransactionTemplate transactions;
+    private final DatabaseStartup startup;
 
     /**
      * 注入权限目录、角色、成员、租户授权和审计数据访问接口。
@@ -60,12 +62,14 @@ public class PermissionServiceImpl implements PermissionService {
      * @param users 管理端账号访问接口
      * @param audits 权限变更审计访问接口
      * @param transactions 用于初始化和授权变更的事务模板
+     * @param startup 生产环境只读权限目录，不补授权或锁定租户
      */
     public PermissionServiceImpl(PermissionDefinitionMapper definitions, PermissionRoleMapper roles,
             RolePermissionMapper rolePermissions, UserRoleMapper userRoles, TenantPermissionGrantMapper grants,
             RbacInitializationMapper initialized, SkillPermissionInitializationMapper skillInitialized,
             ToolPermissionInitMapper toolInitialized, TenantMapper tenants, AdminUserMapper users,
-            SecurityAuditMapper audits, TransactionTemplate transactions) {
+            SecurityAuditMapper audits, TransactionTemplate transactions, DatabaseStartup startup) {
+        this.startup = startup;
         this.definitions = definitions; this.roles = roles; this.rolePermissions = rolePermissions;
         this.userRoles = userRoles; this.grants = grants; this.initialized = initialized; this.skillInitialized = skillInitialized;
         this.toolInitialized = toolInitialized;
@@ -73,19 +77,42 @@ public class PermissionServiceImpl implements PermissionService {
     }
 
     /**
-     * 启动时补齐系统权限目录，并为尚未初始化的租户建立默认授权和角色。
+     * 一次读取系统权限编码。生产环境只检查目录完整性，迁移和开发时补齐默认授权和角色。
      * 初始化标记防止服务重启时重新授予管理员已经撤销的权限。
      */
     @PostConstruct
     public void initialize() {
-        int order = 0;
-        for (PermissionRegistry.Item item : PermissionRegistry.items()) {
-            if (definitions.selectById(item.code()) != null) continue;
-            PermissionDefinition row = new PermissionDefinition(); row.code = item.code(); row.label = item.label();
-            row.plane = item.plane(); row.kind = item.kind(); row.groupName = item.group(); row.enabled = true; row.sortOrder = order++;
-            try { definitions.insert(row); } catch (DuplicateKeyException concurrent) { /* 另一实例已注册。 */ }
+        Set<String> registered = new LinkedHashSet<>();
+        for (PermissionDefinition row : definitions.selectList(new QueryWrapper<PermissionDefinition>().select("code"))) {
+            registered.add(row.code);
         }
-        for (Tenant tenant : tenants.selectList(null)) { initializeTenant(tenant.id); initializeExtensionPermissions(tenant.id); }
+        List<PermissionRegistry.Item> items = PermissionRegistry.items();
+        for (int order = 0; order < items.size(); order++) {
+            PermissionRegistry.Item item = items.get(order);
+            if (registered.contains(item.code())) continue;
+            if (startup.validationOnly()) {
+                throw new IllegalStateException("缺少权限定义 " + item.code() + "，请先单独执行 --migrate");
+            }
+            PermissionDefinition row = new PermissionDefinition();
+            row.code = item.code();
+            row.label = item.label();
+            row.plane = item.plane();
+            row.kind = item.kind();
+            row.groupName = item.group();
+            row.enabled = true;
+            row.sortOrder = order;
+            try {
+                definitions.insert(row);
+            } catch (DuplicateKeyException concurrent) {
+                // 另一实例已注册同一编码，保留其已有启用状态。
+            }
+        }
+        // 正常运行时新建租户仍由创建事务显式初始化，此处不再逐租户加锁。
+        if (startup.validationOnly()) return;
+        for (Tenant tenant : tenants.selectList(null)) {
+            initializeTenant(tenant.id);
+            initializeExtensionPermissions(tenant.id);
+        }
     }
 
     /**

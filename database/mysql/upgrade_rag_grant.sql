@@ -10,4 +10,4 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_grant (
   updated_at DATETIME(6) NOT NULL COMMENT '授权最近修改时间，精确至微秒',
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_grant (tenant_id, key_id, version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方自动导入资料授权，正文和统计分别授予，未配置时均禁止';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方自动导入资料授权，正文和统计分别授予，未配置时均禁止';

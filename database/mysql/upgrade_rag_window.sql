@@ -14,4 +14,4 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_window (
   allow_group TINYINT(1) NOT NULL DEFAULT 0 COMMENT '分组统计，0=禁止，1=允许，默认禁止且必须先开统计',
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_window (tenant_id,key_id,version_id)
-) DEFAULT CHARSET=utf8mb4 COMMENT='第三方表格授权范围，与整版全文和整版统计互斥，更新人及时间见版本授权表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方表格授权范围，与整版全文和整版统计互斥，更新人及时间见版本授权表';

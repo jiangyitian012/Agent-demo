@@ -1,8 +1,11 @@
 package com.aic4j;
 
+import com.aic4j.config.DatabaseMigration;
 import java.util.Map;
 import org.mybatis.spring.annotation.MapperScan;
+import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
@@ -19,9 +22,16 @@ public class AiCenterApplication {
      * @param args 命令行启动参数，由 Spring Boot 解析
      */
     public static void main(String[] args) {
-        SpringApplication application = new SpringApplication(AiCenterApplication.class);
+        // 显式升级使用独立的最小上下文，不能让服务在迁移账号下接收请求。
+        boolean migrate = new DefaultApplicationArguments(args).containsOption("migrate");
+        SpringApplication application = new SpringApplication(migrate ? DatabaseMigration.class : AiCenterApplication.class);
         // 只设置最低优先级的默认值，继续支持显式指定 SPRING_CONFIG_NAME。
         application.setDefaultProperties(Map.of("spring.config.name", "application-example,application"));
+        if (migrate) {
+            application.setWebApplicationType(WebApplicationType.NONE);
+            application.run(args).close();
+            return;
+        }
         application.run(args);
     }
 }
