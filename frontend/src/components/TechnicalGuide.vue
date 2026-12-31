@@ -5,22 +5,15 @@ import GraphBasics from './GraphBasics.vue'
 import RetrievalGuide from './knowledge/RetrievalGuide.vue'
 export default {
   components: { GraphBasics, RouteDiagram, RetrievalGuide },
-  data() { return { phases } },
-  methods: {
-    jump(id) {
-      const section = document.getElementById(id)
-      if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
-  }
+  data() { return { phases } }
 }
 </script>
 
 <template>
   <div class="technical-guide">
-    <h2>技术实现与原理</h2>
+    <h2 id="implementation">技术实现与原理</h2>
     <p>以下按一次请求的真实执行顺序说明。图节点、检索和记忆抽取均可在控制台对应页面检查；源码位置相对于 <code>backend/src/main/java/com/aic4j/</code>。</p>
     <GraphBasics />
-    <nav><a href="#guide-graph" @click.prevent="jump('guide-graph')">图与节点</a><a href="#guide-checkpoint" @click.prevent="jump('guide-checkpoint')">会话与检查点</a><a href="#guide-knowledge" @click.prevent="jump('guide-knowledge')">知识库</a><a href="#entity" @click.prevent="jump('entity')">长期记忆</a><a href="#guide-model" @click.prevent="jump('guide-model')">模型与安全</a><a href="#guide-tenant" @click.prevent="jump('guide-tenant')">租户与权限</a><a href="#guide-try" @click.prevent="jump('guide-try')">动手验证</a></nav>
 
     <section id="guide-graph"><h3>1. 图编排与技术实现</h3>
       <RouteDiagram />
@@ -49,7 +42,7 @@ export default {
 
     <section id="guide-checkpoint"><h3>2. RedisSaver、会话与状态恢复</h3>
       <p><code>config/RedisGraphConfig.java</code> 通过 Redisson 创建 RedisSaver，编译图时传入检查点保存器。线程按租户、智能体 ID、用户身份和 sessionId 区分，控制台还会绑定当前管理账号。单步调试使用独立的运行编号、租户和账号。旧检查点不会在新的账号范围中自动合并。图流程调试页可查看真实检查点和节点状态。</p>
-      <p>在“可视化单步调试”中选择智能体和实体，勾选 Observe 断点后开始。继续运行将停在待执行的 Observe 之前。刷新同一标签页后，页面按租户和账号找回运行编号，并向服务端核验检查点。再次继续时若发生补查，会在下一次 Observe 前重新暂停。点击执行路径中的两次 Context 可分别检查首查与补查。</p>
+      <p>从“使用文档 → 图流程调试 → 在线调试”进入“可视化单步调试”。选择智能体和实体，勾选 Observe 断点后开始。继续运行将停在待执行的 Observe 之前。刷新同一标签页后，页面按租户和账号找回运行编号，并向服务端核验检查点。再次继续时若发生补查，会在下一次 Observe 前重新暂停。点击执行路径中的两次 Context 可分别检查首查与补查。</p>
       <p>单步调试不执行真实外部工具和脚本，不写入普通对话的长期记忆。遇到过期检查点请先刷新，不能重复使用旧编号。普通对话若需要授权，在操作卡核对工具、目标、参数和截止时间后决定批准或取消。刷新后可在“普通对话与检查点”中重新核验待办。恢复不新增用户问题。</p>
       <p><b>检查点能保留多久？</b>新建普通会话默认保留 7 天，逐节点调试默认 24 小时，百炼兼容会话的检查点保留 61 分钟。每次写入会延长线程和当前快照的期限，旧快照按各自的写入时间过期。查看历史不会续期。升级前已永久保存的普通和调试线程维持原有策略。</p>
       <p>保留时间与智能体的短期记忆轮数分别控制存储时间和模型能看到的对话轮数。最新快照丢失而索引仍在时，恢复会停止。先核对待办与工具执行记录，避免从旧节点重复执行。检查点过期不会自动删除 MySQL 中的长期记忆。</p>
@@ -119,7 +112,7 @@ export default {
       <li>上传文件，在导入记录中等待索引成功，再发布版本。可在「检索调试」核对原文，或查看表格统计。</li>
       <li>创建记忆规则，在智能体配置中绑定知识库并以读写方式挂载记忆库，实体字段填写 userId。</li>
       <li>以 userId=甲 发送明确的个人偏好，等待抽取任务完成；新建会话继续用甲提问，再切换 userId=乙 验证隔离。</li>
-      <li>在图流程调试中查看实际执行路径、检索时间轴、模型请求与检查点；第三方服务端验证用户后签发用户令牌，再使用令牌调用相同智能体。</li>
+      <li>从“使用文档 → 图流程调试 → 在线调试”查看实际执行路径、检索时间轴、模型请求与检查点；第三方服务端验证用户后签发用户令牌，再使用令牌调用相同智能体。</li>
     </ol><p>阅读源码时从 <code>GraphController</code> 或 <code>OpenChatController</code> 进入 <code>GraphServiceImpl.run</code>，再看 <code>ConversationGraph.compile</code> 的节点与条件边。<code>DebugNode</code> 汇总每步耗时、实际模型请求与用量。单步图还记录输入、输出和变化字段。</p></section>
   </div>
 </template>
@@ -131,5 +124,5 @@ export default {
 .node-row b{color:#243c5b}.node-row p{margin:0}.node-row small{display:block;margin-top:5px;overflow-wrap:anywhere;color:#4b6b96;font-size:12px}
 @media(max-width:930px){.node-row{grid-template-columns:1fr}}
 
-.technical-guide{color:#536980;font-size:14px;line-height:1.85}.technical-guide h2{color:#182840;margin-top:34px}.technical-guide h3{color:#233c5b;margin:32px 0 12px}.technical-guide section{scroll-margin-top:20px}.technical-guide p{margin:10px 0}.technical-guide nav{display:flex;gap:14px;flex-wrap:wrap;margin:16px 0}.technical-guide nav a{color:#2464dc}.diagram{white-space:pre-wrap;overflow:auto;background:#f2f7ff;border:1px solid #d6e5fb;border-radius:8px;padding:16px;color:#23466f;font-family:monospace;line-height:1.9}.technical-guide li{margin:6px 0}.technical-guide code{color:#2354a2;overflow-wrap:anywhere}
+.technical-guide{color:#536980;font-size:14px;line-height:1.85}.technical-guide h2{color:#182840;margin-top:34px}.technical-guide h3{color:#233c5b;margin:32px 0 12px}.technical-guide section{scroll-margin-top:20px}.technical-guide p{margin:10px 0}.diagram{white-space:pre-wrap;overflow:auto;background:#f2f7ff;border:1px solid #d6e5fb;border-radius:8px;padding:16px;color:#23466f;font-family:monospace;line-height:1.9}.technical-guide li{margin:6px 0}.technical-guide code{color:#2354a2;overflow-wrap:anywhere}
 </style>

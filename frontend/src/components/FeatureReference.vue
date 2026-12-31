@@ -1,32 +1,5 @@
 <script>
-import guideMarkdown from '../docs/function-reference.md?raw'
-
-/** 将本地 Markdown 详解解析成页面词条，页面只用文本插值展示内容。 */
-function parseGuide(markdown) {
-  const groups = []
-  let currentGroup = null
-  let currentItem = null
-  const lines = markdown.split(/\r?\n/)
-  for (const line of lines) {
-    if (line.startsWith('## ')) {
-      currentGroup = { id: 'section-' + groups.length, title: line.substring(3).trim(), items: [] }
-      groups.push(currentGroup)
-      currentItem = null
-    } else if (line.startsWith('### ') && currentGroup) {
-      currentItem = { title: line.substring(4).trim(), details: [] }
-      currentGroup.items.push(currentItem)
-    } else if (line.startsWith('- ') && currentItem) {
-      const content = line.substring(2)
-      const separator = content.indexOf('：')
-      if (separator > 0) {
-        currentItem.details.push({ label: content.substring(0, separator), text: content.substring(separator + 1) })
-      }
-    }
-  }
-  return groups
-}
-
-const guideGroups = parseGuide(guideMarkdown)
+import { guideGroups } from '../docs/terms'
 
 export default {
   name: 'FeatureReference',
@@ -88,11 +61,11 @@ export default {
     <p v-if="!filteredGroups.length" class="feature-empty">没有找到匹配内容。可换个关键词或清除筛选条件。</p>
     <section v-for="group in filteredGroups" :key="group.id" class="feature-group">
       <h2>{{ group.title }} <span>{{ group.items.length }} 项</span></h2>
-      <article v-for="item in group.items" :key="item.title" class="feature-item">
+      <article v-for="item in group.items" :key="item.id" :id="item.id" class="feature-item">
         <h3>{{ item.title }}</h3>
         <dl>
-          <div v-for="detail in item.details" :key="detail.label">
-            <dt>{{ detail.label }}</dt>
+          <div v-for="(detail, index) in item.details" :key="index">
+            <dt v-if="detail.label">{{ detail.label }}</dt>
             <dd>{{ detail.text }}</dd>
           </div>
         </dl>
@@ -107,7 +80,7 @@ export default {
 .feature-intro { margin: 0 0 18px; color: #536980; line-height: 1.75; }
 .feature-filters { display: grid; grid-template-columns: auto minmax(220px, 1fr) auto minmax(180px, .75fr) auto; gap: 10px; align-items: center; margin: 18px 0 8px; }
 .feature-filters label { color: #536980; font-size: 13px; }
-.feature-filters input, .feature-filters select { width: 100%; min-height: 38px; padding: 7px 10px; border: 1px solid #d6e0ef; border-radius: 6px; color: #19304d; background: #fff; }
+.feature-filters input, .feature-filters select { width: 100%; min-height: 38px; padding-block: 7px; padding-inline-start: 10px; border: 1px solid #d6e0ef; border-radius: 6px; color: #19304d; background-color: #fff; }
 .feature-filters button { min-height: 38px; padding: 0 14px; border: 1px solid #cbd8eb; border-radius: 6px; color: #2553c7; background: #fff; cursor: pointer; }
 .feature-count { color: #6b7f98; font-size: 12px; }
 .feature-group { margin-top: 24px; }
@@ -115,6 +88,8 @@ export default {
 .feature-group > h2 span { color: #8292a7; font-size: 12px; font-weight: 400; }
 .feature-item { margin: 12px 0; padding: 16px 18px; border: 1px solid #e3eaf3; border-radius: 8px; background: #fff; }
 .feature-item h3 { margin: 0 0 12px; color: #1d4ed8; font-size: 15px; }
+.feature-item { scroll-margin-top: 16px; }
+.feature-item dd:only-child { grid-column: 1 / -1; }
 .feature-item dl { margin: 0; }
 .feature-item dl > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 10px; padding: 7px 0; }
 .feature-item dt { color: #536980; font-weight: 600; }

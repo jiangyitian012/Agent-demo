@@ -195,7 +195,9 @@ async function suite() {
       if (label === '检索记录') await page.locator('.recall-tab .knowledge-help').getByText(/命中数/).first().waitFor()
     }
     console.log('PASS 知识详情七个页签、显式选择问答模型、真实后端生成和引用展示')
-    await menu('图流程调试')
+    await button('使用文档').click()
+    await button('图流程调试').click()
+    await button('在线调试').click()
     await page.locator('h1').filter({ hasText: '可视化图调试' }).waitFor()
     await button('普通对话与检查点').click()
     await page.locator('h1').filter({ hasText: '图流程调试' }).waitFor()

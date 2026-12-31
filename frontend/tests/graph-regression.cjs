@@ -6,6 +6,7 @@
 const { chromium } = require('playwright')
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const fs = require('node:fs')
 const checkArchitecture = require('./architecture-diagram.cjs')
 const base = path.resolve(__dirname, '../dist')
 const permissions = [
@@ -103,6 +104,88 @@ function serve(request, resource) {
   return []
 }
 
+/** 文档中心使用页面内的静态内容，不向平台外发送搜索词。 */
+async function checkDocsNavigation(page) {
+  const search = page.getByRole('combobox', { name: '搜索使用文档' })
+  const original = page.viewportSize()
+  async function preview(name) {
+    if (process.env.AIC4J_TEST_PREVIEWS) {
+      await page.screenshot({ animations: 'disabled', path: path.join(process.env.AIC4J_TEST_PREVIEWS, 'docs-' + name + '.png') })
+    }
+  }
+  await search.waitFor()
+  await page.mouse.move(0, 0)
+  await preview('home')
+  // 每个目录项应能直接复制打开，且当前页面确实展示了对应的章节。
+  for (const title of ['图流程调试', '技能库', '模型与工具', '第三方接入', '平台架构']) {
+    await page.locator('.doc-head').getByRole('button', { name: title, exact: true }).click()
+    await page.locator('.doc-head button[aria-pressed=true]').filter({ hasText: title }).waitFor()
+    const validLinks = await page.locator('.directory .links a').evaluateAll(function (links) {
+      return links.length > 0 && links.every(function (link) {
+        const anchor = link.hash.split('#')[2]
+        return link.hash.startsWith('#/docs#') && !!document.getElementById(anchor)
+      })
+    })
+    assert.ok(validLinks, title + ' 的目录有无效链接')
+  }
+  await page.mouse.move(0, 0)
+  await page.keyboard.press('Control+k')
+  assert.ok(await search.evaluate(function (node) { return document.activeElement === node }))
+  await search.fill('BM25')
+  await page.locator('#doc-match-0').waitFor()
+  await preview('search')
+  await search.press('ArrowDown')
+  assert.equal(await search.getAttribute('aria-activedescendant'), 'doc-match-1')
+  await search.press('ArrowUp')
+  assert.equal(await search.getAttribute('aria-activedescendant'), 'doc-match-0')
+  await search.fill('无匹配的测试关键词007')
+  await page.locator('#doc-matches [role=status]').waitFor()
+  await search.press('Escape')
+  assert.equal(await search.inputValue(), '')
+  assert.equal(await search.getAttribute('aria-expanded'), 'false')
+  await search.fill('断点恢复')
+  await search.press('Enter')
+  await page.locator('.links a[href="#/docs#guide-checkpoint"][aria-current]').waitFor()
+  await preview('chapter')
+  await page.getByRole('button', { name: '回到顶部' }).click()
+  await page.waitForFunction(function () { return window.scrollY === 0 })
+  await search.fill('图流程调试')
+  await search.press('Enter')
+  await page.locator('#debug-intro').waitFor()
+  await page.locator('.points [aria-pressed=true]').filter({ hasText: 'Context' }).waitFor()
+  await preview('debug')
+  await page.locator('.points').getByRole('button', { name: 'Observe' }).click()
+  await page.locator('.example').filter({ hasText: '确认书名' }).first().waitFor()
+  await search.fill('BM25')
+  await page.locator('#doc-matches [role=option]').filter({ hasText: '功能详解' }).first().click()
+  await page.locator('.feature-item h3').first().waitFor()
+  assert.ok(await page.evaluate(function () {
+    const current = document.getElementById(location.hash.split('#').pop())
+    return current?.classList.contains('feature-item') && Math.abs(current.getBoundingClientRect().top) < 30
+  }))
+  await page.getByRole('button', { name: '平台架构', exact: true }).click()
+  await page.locator('.docs #start').waitFor()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await preview('mobile')
+  await page.locator('.doc-head').getByRole('button', { name: '图流程调试' }).click()
+  await page.locator('#debug-intro').waitFor()
+  await preview('debug-mobile')
+  assert.ok(await page.evaluate(function () {
+    return document.documentElement.scrollWidth <= window.innerWidth
+  }), '窄屏指南应能直接阅读')
+  await page.locator('.doc-head').getByRole('button', { name: '平台架构' }).click()
+  await page.locator('#overview').waitFor()
+  const menu = page.getByLabel('跳转到章节', { exact: true })
+  await menu.selectOption('entity')
+  await page.waitForFunction(function () {
+    return Math.abs(document.getElementById('entity').getBoundingClientRect().top) < 30
+  })
+  await page.setViewportSize(original)
+  await page.getByRole('button', { name: '使用文档', exact: true }).click()
+  await page.waitForFunction(function () { return window.scrollY === 0 })
+  console.log('PASS 文档搜索、键盘选择、功能定位、桌面目录及窄屏章节切换')
+}
+
 async function runSuite() {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined })
   const context = await browser.newContext({ viewport: { width: 1440, height: 940 }, serviceWorkers: 'block' })
@@ -145,6 +228,21 @@ async function runSuite() {
     }
   })
   function button(name) { return page.getByRole('button', { name, exact: true }) }
+  async function enterDebug() {
+    assert.equal(await page.locator('.sidebar').getByText('图流程调试', { exact: true }).count(), 0)
+    await button('使用文档').click()
+    await page.locator('.doc-head').getByRole('button', { name: '图流程调试' }).click()
+    await page.locator('#debug-intro').waitFor()
+    assert.equal(await page.locator('.debug-form').count(), 0)
+    await button('在线调试').click()
+    await page.locator('.debug-form').waitFor()
+    assert.match(page.url(), /#\/docs\/debug$/)
+    assert.equal(await button('在线调试').getAttribute('aria-pressed'), 'true')
+    assert.equal(await button('调试指南').getAttribute('aria-pressed'), 'false')
+    if (process.env.AIC4J_TEST_PREVIEWS) {
+      await page.screenshot({ animations: 'disabled', path: path.join(process.env.AIC4J_TEST_PREVIEWS, 'docs-console.png') })
+    }
+  }
   async function checkDocsStart() {
     await page.locator('.docs #start').waitFor()
     assert.equal(await page.locator('.docs .tabs .selected').innerText(), '平台架构')
@@ -183,11 +281,17 @@ async function runSuite() {
     console.log('PASS 登录实际请求脚本', scripts.size, '个，共', bytes, '字节')
     login = owner
     await page.goto('http://127.0.0.1:18791/')
+    await enterDebug()
     await page.waitForSelector('.debug-form option', { state: 'attached' })
     assert.equal(await page.locator('.debug-status').innerText(), '未开始')
     const toggle = page.getByLabel('Observe 断点', { exact: true })
     await toggle.check()
     await page.fill('.debug-form textarea', '请帮我对照偏好和资料')
+    await button('调试指南').click()
+    await page.locator('#debug-intro').waitFor()
+    await button('在线调试').click()
+    assert.equal(await page.locator('.debug-form textarea').inputValue(), '请帮我对照偏好和资料')
+    assert.equal(await toggle.isChecked(), true)
     await page.locator('.extra summary').click()
     await page.fill('.extra input', '{"customerId":"user-a"}')
     await button('开始调试').click()
@@ -253,8 +357,9 @@ async function runSuite() {
     console.log('PASS 请求编号重试、跨租户隐藏待办、凭据隐藏、刷新恢复、批准与取消不重复发问')
     await button('使用文档').click()
     await page.waitForSelector('#path-comparison .question')
+    await checkDocsNavigation(page)
     await checkArchitecture(page)
-    await page.locator('.docs .links a[href="#node-groups"]').click()
+    await page.locator('.docs .links a[href="#/docs#node-groups"]').click()
     await page.locator('.docs .flow-map .station button').first().click()
     assert.equal(await page.locator('.docs .flow-map .station').count(), 14)
     assert.equal(await page.locator('#guide-graph .node-row').count(), 14)
@@ -285,6 +390,9 @@ async function runSuite() {
     assert.equal(await page.locator('#path-comparison .question').innerText(), originalQuestion)
     await button('模型与工具').click()
     assert.equal(await comparisons.count(), 1)
+    const rollout = page.getByRole('region', { name: '生产部署与恢复' })
+    assert.match(await rollout.innerText(), /--migrate/)
+    assert.match(await rollout.innerText(), /--spring.profiles.active=prod/)
     assert.match(await page.locator('.checks').innerText(), /13 个场景均附验证结果/)
     const report = page.locator('.release-checks')
     await report.locator('summary').click()
@@ -303,12 +411,18 @@ async function runSuite() {
     assert.ok(await comparisons.evaluate(function (node) { return node.scrollWidth <= node.clientWidth + 1 }))
     await page.setViewportSize({ width: 1440, height: 900 })
     await button('功能详解').click()
-    assert.equal(await page.locator('.feature-item').count(), 175)
+    // 文档会持续迭代。逐条比较实际标题及顺序，比固定词条总数更容易发现遗漏。
+    const source = fs.readFileSync(path.resolve(__dirname, '../src/docs/function-reference.md'), 'utf8')
+    const headings = []
+    for (const line of source.split(/\r?\n/)) {
+      if (line.startsWith('### ')) headings.push(line.slice(4).trim())
+    }
+    assert.deepEqual(await page.locator('.feature-item h3').allTextContents(), headings)
     await page.locator('#feature-reference-search').fill('待办恢复与撤权')
     await page.locator('.feature-item').getByText(/approvalAllowed/).waitFor()
     await page.locator('#feature-reference-search').fill('语义检索')
     assert.ok(await page.locator('.feature-item').count() > 0)
-    await button('技能库').click()
+    await page.locator('.doc-head').getByRole('button', { name: '技能库', exact: true }).click()
     await button('第三方接入').click()
     await page.locator('.docs pre').filter({ hasText: 'event:progress' }).waitFor()
     await page.locator('.docs code').filter({ hasText: '/api/open/v1/pending' }).waitFor()
@@ -325,6 +439,8 @@ async function runSuite() {
     await page.goto('http://127.0.0.1:18791/#/docs#entity')
     await page.reload()
     await checkMemorySection()
+    await button('第三方接入').click()
+    await page.locator('#access-start').waitFor()
     await button('使用文档').click()
     await checkDocsStart()
     releaseKeys()
@@ -335,11 +451,10 @@ async function runSuite() {
     // 从智能体的字段示例进入第 4 节后，切回业务页再打开文档应从头开始。
     await page.goto('http://127.0.0.1:18791/#/docs#entity')
     await checkMemorySection()
-    await page.locator('.sidebar').getByText('图流程调试', { exact: true }).click()
-    await page.locator('.debug-form').waitFor()
+    await enterDebug()
     await button('使用文档').click()
     await checkDocsStart()
-    await page.locator('.docs .links a[href="#entity"]').click()
+    await page.locator('.docs .links a[href="#/docs#entity"]').click()
     await checkMemorySection()
     await button('第三方接入').click()
     await button('使用文档').click()
@@ -353,6 +468,19 @@ async function runSuite() {
     await page.getByText('智能体开发', { exact: true }).click()
     await button('配置').click()
     await page.waitForSelector('#review-mode')
+    // 使用模拟配置检查返回导航与小屏分栏，不访问真实智能体数据。
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 930 })
+      await page.locator('.page-back').waitFor()
+      assert.ok(await page.evaluate(function () {
+        const back = document.querySelector('.page-back').getBoundingClientRect()
+        const heading = document.querySelector('.page-heading h1').getBoundingClientRect()
+        return document.documentElement.scrollWidth <= window.innerWidth && back.bottom + 6 < heading.top
+      }), '智能体导航与标题应分行且无横向溢出 ' + width)
+      if (process.env.AIC4J_TEST_PREVIEWS) {
+        await page.screenshot({ animations: 'disabled', path: path.join(process.env.AIC4J_TEST_PREVIEWS, 'agent-' + width + '.png') })
+      }
+    }
     await page.selectOption('#review-mode', 'ALWAYS')
     await button('保存配置').click()
     await page.getByText('智能体配置已保存', { exact: false }).waitFor()
@@ -360,7 +488,7 @@ async function runSuite() {
     await page.fill('textarea[placeholder="输入消息"]', '明早九点提醒我')
     await button('发送').click()
     await page.getByText('本地日历', { exact: true }).waitFor()
-    await button('← 返回智能体').click()
+    await page.getByRole('button', { name: /^(←\s*)?返回智能体$/ }).click()
     await button('配置').click()
     await page.locator('.resume-tools button').click()
     await button('取消操作').click()
@@ -407,6 +535,23 @@ async function runSuite() {
     await page.locator('.result').filter({ hasText: '已取消提醒' }).waitFor()
     assert.deepEqual(decisions, [true, false, false, false, false])
     console.log('PASS 手动技能测试使用具体操作确认')
+    // 文档菜单和图调试权限独立。直达调试地址也不能绕过菜单或资源读取权限。
+    const beforeDenied = reads
+    login = { ...owner, permissions: ['menu.tenant.docs'] }
+    await page.goto('http://127.0.0.1:18791/#/docs/debug')
+    await page.reload()
+    await button('使用文档').click()
+    await page.locator('.doc-head').getByRole('button', { name: '图流程调试' }).click()
+    await page.locator('#debug-intro').waitFor()
+    assert.equal(await button('在线调试').count(), 0)
+    assert.equal(await page.locator('.debug-form').count(), 0)
+    assert.equal(reads, beforeDenied)
+    login = { ...owner, permissions: permissions.filter(function (name) { return name !== 'menu.tenant.docs' }) }
+    await page.reload()
+    await button('使用文档').click()
+    await page.locator('.debug-form').waitFor()
+    assert.equal(await page.locator('.doc-head, #path-comparison').count(), 0)
+    console.log('PASS 图调试改从使用文档进入，阅读与调试分权，保留原调试角色入口和表单')
     login = { ...owner, permissions: ['menu.tenant.graph'] }
     await page.reload()
     await page.getByText('当前账号需要图运行', { exact: false }).waitFor()

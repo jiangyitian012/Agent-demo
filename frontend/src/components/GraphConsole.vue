@@ -1,5 +1,7 @@
 <script>
 import { request, jsonRequest } from '../api'
+import { BugOutlined, MessageOutlined } from '@ant-design/icons-vue'
+import { canRunGraph } from '../shell/navigation'
 import VisualDebug from './VisualDebug.vue'
 import FlowMap from './graph/FlowMap.vue'
 import RetrievalTrace from './graph/RetrievalTrace.vue'
@@ -11,7 +13,7 @@ import { nodeInfo, entities, pretty, submitTurn, needsConfirmation, pendingScope
  * 每轮使用同一个会话标识与用户身份，暂停时冻结实体绑定，恢复时不重复插入用户原话。
  */
 export default {
-  components: { VisualDebug, FlowMap, ToolApproval, RetrievalTrace },
+  components: { BugOutlined, MessageOutlined, VisualDebug, FlowMap, ToolApproval, RetrievalTrace },
   props: { identity: { type: Object, required: true } },
   data() {
     return {
@@ -28,10 +30,7 @@ export default {
     } catch (error) { this.loadError = error.message }
   },
   computed: {
-    canRun() {
-      const permissions = this.identity.permissions || []
-      return this.identity.subjectTenantId > 0 && ['tenant.graph.run', 'tenant.agents.read', 'tenant.knowledge.read', 'tenant.memory.read'].every(function (name) { return permissions.includes(name) })
-    },
+    canRun() { return canRunGraph(this.identity) },
     activeNode() { return nodeInfo(this.selected) },
     trace() { return this.result?.trace || [] },
     pending() { return needsConfirmation(this.result) },
@@ -120,10 +119,17 @@ export default {
 <template>
   <div v-if="!canRun" class="error">当前账号需要图运行、智能体查看、知识库查看和记忆库查看权限。</div>
   <template v-else>
-  <div class="tabs"><button :class="{ selected: mode === 'debug' }" @click="mode = 'debug'">可视化单步调试</button><button :class="{ selected: mode === 'chat' }" @click="showChat">普通对话与检查点<span v-if="saved.length"> · {{ saved.length }} 待核对</span></button></div>
+  <div class="tabs session-tabs" role="group" aria-label="调试模式">
+    <button type="button" :class="{ selected: mode === 'debug' }" :aria-pressed="mode === 'debug'" @click="mode = 'debug'">
+      <BugOutlined aria-hidden="true" />可视化单步调试
+    </button>
+    <button type="button" :class="{ selected: mode === 'chat' }" :aria-pressed="mode === 'chat'" @click="showChat">
+      <MessageOutlined aria-hidden="true" />普通对话与检查点<span v-if="saved.length"> · {{ saved.length }} 待核对</span>
+    </button>
+  </div>
   <VisualDebug v-if="mode === 'debug'" :agents="agents" :identity="identity" :load-error="loadError" />
   <template v-else>
-  <div class="page-heading"><div><div class="eyebrow">AI 工作空间</div><h1>图流程调试</h1><p>普通对话使用真实会话，按权限处理长期记忆。外部动作需要逐项确认。</p></div><button class="subtle" :disabled="locked" @click="reset">＋ 新建会话</button></div>
+  <div class="page-heading"><div><h1>图流程调试</h1><p>普通对话使用真实会话，按权限处理长期记忆。外部动作需要逐项确认。</p></div><button class="subtle" :disabled="locked" @click="reset">＋ 新建会话</button></div>
   <div v-if="error || loadError" class="error">{{ error || loadError }}</div>
   <section v-if="!pending && saved.length" class="resume-actions card">
     <strong>恢复未完成的工具确认</strong>
@@ -167,6 +173,22 @@ export default {
   </template>
 </template>
 <style scoped>
+.session-tabs { padding: 0 6px; gap: 12px; margin-bottom: 22px; border-bottom: 1px solid var(--aic-border); }
+.session-tabs button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 0;
+  border-bottom: 2px solid transparent; padding: 10px 8px; font-size: 14px;
+}
+.session-tabs .selected { border-bottom-color: var(--aic-primary); color: var(--aic-primary); background: transparent; }
+.session-tabs .anticon { font-size: 16px; }
+.workspace .settings label { min-width: 0; }
+@media(max-width: 760px) {
+  .session-tabs { gap: 4px; padding: 0; }
+  .main .session-tabs button { padding: 10px 4px; flex: 1 1 120px; font-size: 13px; white-space: normal; flex-wrap: wrap; }
+  .settings { flex-direction: column; padding: 0 16px 16px; }
+  .checkpoint-head, .context-summary { flex-wrap: wrap; gap: 8px; }
+  .checkpoint-head .subtle { padding: 6px 10px; }
+}
+
 .resume-actions{padding:16px 22px;margin-bottom:18px}.resume-actions button{margin:8px 8px 0 0;white-space:normal;overflow-wrap:anywhere}
 .chart,.tool-slot,.node-purpose{padding:0 22px 18px}.node-purpose{color:#516880;font-size:13px;line-height:1.7}.inspect-panel,.chat-panel{min-width:0}.tabs{flex-wrap:wrap}
 </style>

@@ -1,5 +1,6 @@
 <script>
 import { request, jsonRequest } from '../api'
+import { CaretRightOutlined, PauseOutlined, PlayCircleOutlined, ReloadOutlined, StepForwardOutlined, StopOutlined } from '@ant-design/icons-vue'
 import GraphBasics from './GraphBasics.vue'
 import FlowMap from './graph/FlowMap.vue'
 import RetrievalTrace from './graph/RetrievalTrace.vue'
@@ -7,7 +8,7 @@ import { nodeInfo, graphNodes, sessionNamespace, pretty, entities } from './grap
 
 /** 每次调用只恢复一个真实节点；继续运行由前端逐步推进以支持暂停。 */
 export default {
-  components: { GraphBasics, FlowMap, RetrievalTrace },
+  components: { CaretRightOutlined, PauseOutlined, PlayCircleOutlined, ReloadOutlined, StepForwardOutlined, StopOutlined, GraphBasics, FlowMap, RetrievalTrace },
   props: { identity: { type: Object, required: true }, agents: { type: Array, required: true }, loadError: String },
   data() {
     return {
@@ -39,6 +40,8 @@ export default {
       }
     } catch (error) { this.error = '无法读取当前调试指针，已忽略该指针。'; sessionStorage.removeItem(this.storageKey) }
   },
+  // 切回调试指南时保留表单和断点，已发起的节点结束后不再自动推进。
+  deactivated() { this.continuing = false },
   beforeUnmount() { this.continuing = false },
   computed: {
     costs() { return this.selectedStep?.output?.build || null },
@@ -184,13 +187,21 @@ export default {
 </script>
 
 <template>
-  <div class="page-heading"><div><div class="eyebrow">AI 工作空间</div><h1>可视化图调试</h1><p>对一个问题逐节点暂停，查看真实输入、输出和共享状态。</p></div><span class="debug-status">{{ statusLabel }}</span></div>
+  <div class="page-heading"><div><h1>可视化图调试</h1><p>逐步运行一次提问，查看每个节点的输入、输出和状态变化。</p></div><span class="debug-status">{{ statusLabel }}</span></div>
   <div v-if="error || loadError" class="error">{{ error || loadError }}</div><div v-if="notice" class="success">{{ notice }}</div>
   <section class="card debug-form">
     <div class="debug-fields"><label>智能体<select v-model="agentId" :disabled="!!run || busy"><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }} · {{ agent.provider }} / {{ agent.model }}</option></select></label><label>实体 ID / userId<input v-model="userId" :disabled="!!run || busy" placeholder="输入稳定的用户 ID"></label></div>
     <label>本次问题<textarea v-model="question" :disabled="!!run || busy" rows="2" placeholder="例如：猫和狗有什么区别？"></textarea></label>
     <details class="extra"><summary>自定义记忆实体字段（可选）</summary><input v-model="entitiesText" :disabled="!!run || busy" placeholder='例如 {"customerId":"客户001"}'></details>
-    <div class="controls"><button class="primary" :disabled="!!run || !!pendingRun || busy || !agentId || !question.trim() || !userId.trim()" @click="start">开始调试</button><button class="subtle" :disabled="!run || busy || stopping || continuing || run.status !== 'PAUSED'" @click="step">执行下一步</button><button class="subtle" :disabled="!run || busy || stopping || continuing || run.status !== 'PAUSED'" @click="continueRun">继续运行</button><button class="subtle" :disabled="!continuing" @click="pause">暂停</button><button class="subtle" :disabled="!run || stopping" @click="stop">停止并清理</button><button v-if="pendingRun || run" class="subtle" :disabled="busy || continuing || stopping" @click="restore">刷新检查点</button><button v-if="pendingRun" class="subtle" @click="forgetLocal" :disabled="busy">忽略本地指针</button><button v-if="pendingRun" class="subtle" :disabled="busy" @click="discardPending">清理未恢复记录</button></div>
+    <div class="controls">
+      <button class="primary" :disabled="!!run || !!pendingRun || busy || !agentId || !question.trim() || !userId.trim()" @click="start"><PlayCircleOutlined aria-hidden="true" />开始调试</button>
+      <button class="subtle" :disabled="!run || busy || stopping || continuing || run.status !== 'PAUSED'" @click="step"><StepForwardOutlined aria-hidden="true" />执行下一步</button>
+      <button class="subtle" :disabled="!run || busy || stopping || continuing || run.status !== 'PAUSED'" @click="continueRun"><CaretRightOutlined aria-hidden="true" />继续运行</button>
+      <button class="subtle" :disabled="!continuing" @click="pause"><PauseOutlined aria-hidden="true" />暂停</button>
+      <button class="subtle" :disabled="!run || stopping" @click="stop"><StopOutlined aria-hidden="true" />停止并清理</button>
+      <button v-if="pendingRun || run" class="subtle" :disabled="busy || continuing || stopping" @click="restore"><ReloadOutlined aria-hidden="true" />刷新检查点</button>
+      <button v-if="pendingRun" class="subtle" @click="forgetLocal" :disabled="busy">忽略本地指针</button>
+      <button v-if="pendingRun" class="subtle" :disabled="busy" @click="discardPending">清理未恢复记录</button></div>
     <p class="hint">调试使用独立检查点，可能产生模型和检索费用。不会写入正常会话、创建记忆抽取任务或真实执行外部工具和脚本。暂停在节点边界生效，正在执行的模型请求会先结束。</p>
   </section>
 
@@ -272,5 +283,21 @@ export default {
 .step-panel,.timeline-panel{min-width:0}
 .step-content,.answer,.readable{overflow-wrap:anywhere}.step-panel .pill{white-space:nowrap;margin-left:8px}
 
-.debug-status{padding:8px 12px;border-radius:7px;background:#eaf2ff;color:#2858ad;font-size:12px}.debug-form{padding:20px 22px;margin-bottom:20px}.debug-form label{display:block;color:#506782;font-size:12px}.debug-form textarea,.debug-form select,.debug-form input{margin:5px 0 12px}.debug-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}.extra summary{cursor:pointer;color:#58789e}.extra input{margin-top:8px}.controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.hint{color:#7a8da5;font-size:12px;line-height:1.7;margin:8px 0}.flow-section{margin-bottom:20px}.map-area{padding:0 22px 16px}.step-meta p{overflow-wrap:anywhere}.timeline-row.picked{border-color:#89acf4;background:#edf4ff}.debug-workspace{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(300px,.6fr);gap:20px}.step-content{padding:0 22px 22px}.step-meta{color:#7890ac;font-size:12px;margin-bottom:12px}.step-content details{margin:12px 0}.step-content summary,.basics summary{cursor:pointer;font-weight:600;color:#315885}.step-content pre{padding:12px;background:#f5f8fc;border:1px solid #e8eef7;border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:280px;overflow:auto;color:#405d7b;font-size:12px;line-height:1.6}.readable{padding:12px 14px;margin:10px 0;background:#f1f6ff;border-radius:7px;color:#49617d;font-size:12px;line-height:1.7}.readable h3{color:#254a83;font-size:14px;margin:0 0 8px}.readable p{white-space:pre-wrap;margin:5px 0}.context-details h3{margin:20px 0 8px;color:#253d5e;font-size:14px}.context-details p,.runtime-info p{font-size:12px;color:#667d98;line-height:1.7}.hit,.memory-detail{padding:10px 12px;margin:8px 0;background:#f7f9fc;border:1px solid #e7eef7;border-radius:6px}.hit b,.hit span{display:block;font-size:12px}.hit span{color:#7990ab}.hit p{margin:5px 0;white-space:pre-wrap}.timeline{padding:0 22px}.timeline-note{width:100%;padding-left:33px;overflow-wrap:anywhere;line-height:1.5;font-size:12px;color:#516887}.timeline-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;padding:10px;text-align:left;background:#f8faff;border:1px solid #edf2fa;border-radius:6px;margin-bottom:8px;color:#48627f}.timeline-row span{display:grid;place-items:center;width:23px;height:23px;border-radius:50%;background:#e8f0ff;color:#275ed4}.timeline-row small{margin-left:auto;color:#8a9cb1}.runtime-info,.answer{margin:16px 22px;padding:12px;background:#f5f8fd;border-radius:6px;overflow-wrap:anywhere}.answer p{white-space:pre-wrap;font-size:13px;line-height:1.7}.basics{margin-top:20px;padding:20px 22px}@media(max-width:1100px){.debug-workspace{grid-template-columns:1fr}}@media(max-width:700px){.debug-fields{grid-template-columns:1fr}}
+.debug-status { padding: 7px 12px; border-radius: 7px; background: var(--aic-primary-soft); color: var(--aic-primary); font-size: 13px; }
+.debug-form { padding: 24px; margin-bottom: 20px; }
+.debug-form label { display: block; min-width: 0; color: #3f5673; font-size: 14px; line-height: 1.65; }
+.debug-form textarea, .debug-form select, .debug-form input { display: block; margin: 7px 0 16px; }
+.debug-form textarea { min-height: 84px; }
+.debug-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.extra summary { cursor: pointer; color: #42638a; font-size: 13px; }
+.extra input { margin-top: 10px; }
+.controls { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 14px; }
+.hint { color: var(--aic-text-muted); font-size: 13px; line-height: 1.7; margin: 8px 0; }
+.debug-form .hint { background: #f6f9fd; padding: 12px 14px; border-radius: 8px; margin-bottom: 0; }
+@media(max-width: 760px) {
+  .debug-form { padding: 16px; }
+  .debug-fields { gap: 0; }
+  .controls button { padding-inline: 10px; flex: 1 1 122px; }
+}
+.flow-section{margin-bottom:20px}.map-area{padding:0 22px 16px}.step-meta p{overflow-wrap:anywhere}.timeline-row.picked{border-color:#89acf4;background:#edf4ff}.debug-workspace{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(300px,.6fr);gap:20px}.step-content{padding:0 22px 22px}.step-meta{color:#7890ac;font-size:12px;margin-bottom:12px}.step-content details{margin:12px 0}.step-content summary,.basics summary{cursor:pointer;font-weight:600;color:#315885}.step-content pre{padding:12px;background:#f5f8fc;border:1px solid #e8eef7;border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:280px;overflow:auto;color:#405d7b;font-size:12px;line-height:1.6}.readable{padding:12px 14px;margin:10px 0;background:#f1f6ff;border-radius:7px;color:#49617d;font-size:12px;line-height:1.7}.readable h3{color:#254a83;font-size:14px;margin:0 0 8px}.readable p{white-space:pre-wrap;margin:5px 0}.context-details h3{margin:20px 0 8px;color:#253d5e;font-size:14px}.context-details p,.runtime-info p{font-size:12px;color:#667d98;line-height:1.7}.hit,.memory-detail{padding:10px 12px;margin:8px 0;background:#f7f9fc;border:1px solid #e7eef7;border-radius:6px}.hit b,.hit span{display:block;font-size:12px}.hit span{color:#7990ab}.hit p{margin:5px 0;white-space:pre-wrap}.timeline{padding:0 22px}.timeline-note{width:100%;padding-left:33px;overflow-wrap:anywhere;line-height:1.5;font-size:12px;color:#516887}.timeline-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;padding:10px;text-align:left;background:#f8faff;border:1px solid #edf2fa;border-radius:6px;margin-bottom:8px;color:#48627f}.timeline-row span{display:grid;place-items:center;width:23px;height:23px;border-radius:50%;background:#e8f0ff;color:#275ed4}.timeline-row small{margin-left:auto;color:#8a9cb1}.runtime-info,.answer{margin:16px 22px;padding:12px;background:#f5f8fd;border-radius:6px;overflow-wrap:anywhere}.answer p{white-space:pre-wrap;font-size:13px;line-height:1.7}.basics{margin-top:20px;padding:20px 22px}@media(max-width:1100px){.debug-workspace{grid-template-columns:1fr}}@media(max-width:700px){.debug-fields{grid-template-columns:1fr}}
 </style>
