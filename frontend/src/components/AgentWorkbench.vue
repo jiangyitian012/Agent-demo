@@ -1,5 +1,10 @@
 <script>
 import { request, jsonRequest } from '../api'
+import {
+  ApiOutlined, ArrowLeftOutlined, AudioOutlined, BookOutlined, ControlOutlined, DatabaseOutlined,
+  HistoryOutlined, MessageOutlined, PlusOutlined, SaveOutlined, SendOutlined, SoundOutlined, ThunderboltOutlined
+} from '@ant-design/icons-vue'
+import AgentConversation from './AgentConversation.vue'
 import AgentPlugins from './AgentPlugins.vue'
 import AgentSkillMounts from './AgentSkillMounts.vue'
 import ToolApproval from './graph/ToolApproval.vue'
@@ -10,12 +15,16 @@ import { hasPermission } from '../permissions'
 
 /** 将模型、提示词、知识与记忆集中到智能体配置和调试工作区。 */
 export default {
-  components: { AgentPlugins, AgentSkillMounts, ToolApproval, RetrievalTrace, VoiceDebug },
+  components: {
+    AgentConversation, AgentPlugins, AgentSkillMounts, ToolApproval, RetrievalTrace, VoiceDebug,
+    ApiOutlined, ArrowLeftOutlined, AudioOutlined, BookOutlined, ControlOutlined, DatabaseOutlined,
+    HistoryOutlined, MessageOutlined, PlusOutlined, SaveOutlined, SendOutlined, SoundOutlined, ThunderboltOutlined
+  },
   props: { agent: { type: Object, required: true }, readOnly: { type: Boolean, default: false } },
   emits: ['back'],
   data() {
     return {
-      form: { ...this.agent }, saved: pendingScopes(), models: [], prompts: [], knowledge: [], error: '', notice: '', saving: false,
+      form: { promptId: null, knowledgeId: null, ...this.agent }, saved: pendingScopes(), models: [], prompts: [], knowledge: [], error: '', notice: '', saving: false,
       userId: 'demo-user', sessionId: crypto.randomUUID(), message: '', messages: [], result: null, sending: false, scope: null, voiceLocked: false, owner: sessionStorage.getItem('aic4j:graph-owner'),
       entitiesText: '{}', toolModels: [], tab: 'text', executionNotice: '', memoryTaskNotice: '', memoryTaskTimer: null, memoryTaskVersion: 0, fullSource: null,
       settings: { reviewMode: 'EVIDENCE', historyTurns: 6, historyArchiveEnabled: false, voiceMode: 'TEXT', asrConfigId: null, ttsConfigId: null, voiceId: 'stella' }, savedSettings: null
@@ -164,59 +173,270 @@ export default {
 </script>
 
 <template>
-  <div class="page-heading"><div><button class="subtle" @click="$emit('back')">← 返回智能体</button><h1>{{ form.name }} · 配置</h1><p>集中配置模型、知识和记忆，并用实体 ID 进行对话调试。</p></div><button v-if="canEditSettings" class="primary" :disabled="saving || locked" @click="save">{{ saving ? '保存中…' : '保存配置' }}</button></div>
-  <div v-if="error" class="error">{{ error }}</div><div v-if="notice" class="success">{{ notice }}</div>
-  <div class="agent-workbench">
-    <section class="card setup"><p v-if="!readOnly && !canEditSettings" class="hint">编辑配置需要查看模型、提示词、知识库和记忆库。</p><fieldset :disabled="!canEditSettings || locked" class="settings-fields">
-      <h2>模型与提示词</h2>
-      <div class="form-field"><label>选择已配置的模型</label><select @change="selectModel"><option value="">{{ form.provider }} / {{ form.model }}</option><option v-for="item in models" :key="item.id" :value="item.id">{{ item.name }} · {{ item.provider }} / {{ item.model }} · {{ item.engine === 'SPRING_AI' ? 'Spring AI' : '直连' }}</option></select><p>当前：{{ form.provider }} / {{ form.model }}</p></div>
-      <div class="form-field"><label>提示词模板</label><select v-model="form.promptId"><option :value="null">使用默认提示词</option><option v-for="item in prompts" :key="item.id" :value="item.id">{{ item.name }}</option></select><pre v-if="prompt">{{ prompt.content }}</pre><p>在“提示词模板”中维护模板内容。</p></div>
-      <div class="form-field"><label for="review-mode">回答校对策略</label>
-        <select id="review-mode" v-model="settings.reviewMode">
-          <option value="EVIDENCE">有知识证据时校对（默认）</option>
-          <option value="ALWAYS">始终校对</option>
-          <option value="OFF">关闭模型校对</option>
-        </select>
-        <p>校对时会额外调用模型检查草稿。选择关闭仍保留输出格式和权限校验，引用内容请对照原文。</p>
-      </div>
-      <h2>短期记忆</h2><div class="form-field"><label>携带历史对话轮数</label><input v-model.number="settings.historyTurns" type="number" min="0" max="30" step="1"><p>每轮包含用户消息和智能体回答；0 表示只使用当前输入。长期记忆不受此设置影响。</p></div>
-      <div class="form-field"><label class="archive-toggle"><input v-model="settings.historyArchiveEnabled" type="checkbox" :disabled="settings.historyTurns === 0"> 保留较早对话摘录</label><p>开启后，同一会话中超出轮数的消息会保留有限原文摘录，可能不完整；摘录随会话检查点保存。关闭或轮数设为 0 后，后续请求不再使用摘录。</p></div>
-      <h2>语音管线</h2><div class="form-field"><label>交互方式</label><select v-model="settings.voiceMode"><option value="TEXT">纯文本（仅对话模型）</option><option value="CASCADE">三段式（识别 → 对话 → 合成）</option></select></div>
-      <template v-if="settings.voiceMode === 'CASCADE'"><div class="form-field"><label>识别 ASR</label><select v-model="settings.asrConfigId"><option :value="null">选择语音识别模型</option><option v-for="item in asrModels" :key="item.id" :value="item.id">{{ item.name }}</option></select></div><div class="form-field"><label>对话 LLM</label><input :value="form.provider + ' / ' + form.model" disabled></div><div class="form-field"><label>合成 TTS</label><select v-model="settings.ttsConfigId"><option :value="null">选择语音合成模型</option><option v-for="item in ttsModels" :key="item.id" :value="item.id">{{ item.name }}</option></select></div><div class="form-field"><label>音色</label><select v-model="settings.voiceId"><option value="stella">海星 · 女声</option><option value="tide">暗潮 · 男声</option></select><p>模型在“模型配置”中维护；配置保存后可使用语音调试。</p></div></template>
-      <h2>知识库</h2><div class="form-field"><label>绑定知识库</label><select v-model="form.knowledgeId"><option :value="null">不使用知识库</option><option v-for="item in knowledge" :key="item.id" :value="item.id">{{ item.name }}</option></select><p>已配置向量和重排序模型时，默认召回 20 条并保留最相关的 5 条。</p></div>
-      <h2>长期记忆</h2><p class="hint">挂载记忆库并指定实体 ID 来源。相同实体在不同会话中可使用同一份长期记忆。</p><AgentMemoryMounts v-if="canReadMemory" :agent-id="form.id" :editable="canEditSettings && canWriteMemory" />
-      <h2>MCP 与工具</h2><AgentPlugins v-if="canReadTools" :agent-id="form.id" :editable="canBindTools" />
-      <p v-else class="hint">当前账号没有工具查看权限。</p>
-      <h2>技能库</h2><AgentSkillMounts v-if="canReadSkills" :agent-id="Number(form.id)" :editable="canEditSettings" /><p v-else class="hint">当前账号没有技能查看权限。</p></fieldset>
-    </section>
+  <button class="page-back" type="button" @click="$emit('back')">
+    <ArrowLeftOutlined aria-hidden="true" />返回智能体
+  </button>
+  <div class="page-heading agent-heading">
+    <div>
+      <div class="agent-title"><h1>{{ form.name }}</h1><span>智能体配置</span></div>
+      <p>配置模型、知识和记忆，保存后即可在对话中验证效果。</p>
+    </div>
+    <button v-if="canEditSettings" class="primary" :disabled="saving || locked" @click="save">
+      <SaveOutlined aria-hidden="true" /> {{ saving ? '保存中…' : '保存配置' }}
+    </button>
+  </div>
+  <div v-if="error" class="error" role="alert">{{ error }}</div>
+  <div v-if="notice" class="success" role="status">{{ notice }}</div>
+  <div class="agent-workbench" :class="{ 'setup-only': !canDebug }">
+    <div class="setup">
+      <p v-if="!readOnly && !canEditSettings" class="hint">编辑配置需要查看模型、提示词、知识库和记忆库。</p>
+      <fieldset :disabled="!canEditSettings || locked" class="settings-fields">
+        <section class="card settings-block">
+          <h2><ControlOutlined aria-hidden="true" />模型与提示词</h2>
+          <div class="form-field">
+            <label for="agent-model">对话模型</label>
+            <select id="agent-model" @change="selectModel">
+              <option value="">{{ form.provider }} / {{ form.model }}</option>
+              <option v-for="item in models" :key="item.id" :value="item.id">{{ item.name }} · {{ item.provider }} / {{ item.model }} · {{ item.engine === 'SPRING_AI' ? 'Spring AI' : '直连' }}</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="agent-prompt">提示词模板</label>
+            <select id="agent-prompt" v-model="form.promptId">
+              <option :value="null">使用默认提示词</option>
+              <option v-for="item in prompts" :key="item.id" :value="item.id">{{ item.name }}</option>
+            </select>
+            <div v-if="prompt" class="prompt-preview">
+              <div class="preview-label">模板预览 <span>可在“提示词模板”中编辑</span></div>
+              <pre>{{ prompt.content }}</pre>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="review-mode">回答校对策略</label>
+            <select id="review-mode" v-model="settings.reviewMode">
+              <option value="EVIDENCE">有知识证据时校对（默认）</option>
+              <option value="ALWAYS">始终校对</option>
+              <option value="OFF">关闭模型校对</option>
+            </select>
+            <p>校对会额外调用模型检查草稿。关闭后仍保留格式和权限校验，请对照原文检查引用。</p>
+          </div>
+        </section>
+
+        <section class="card settings-block">
+          <h2><HistoryOutlined aria-hidden="true" />短期记忆</h2>
+          <div class="form-field">
+            <div class="turns">
+              <label for="history-turns">携带历史对话轮数</label>
+              <div><input id="history-turns" v-model.number="settings.historyTurns" type="number" min="0" max="30" step="1">轮</div>
+            </div>
+            <p>一问一答为一轮，最多保留 30 轮。设为 0 时只使用本次输入，长期记忆不受影响。</p>
+          </div>
+          <div class="form-field">
+            <label class="archive-toggle">保留较早对话摘录
+              <input v-model="settings.historyArchiveEnabled" type="checkbox" role="switch" :disabled="settings.historyTurns === 0">
+            </label>
+            <p>从本次会话更早的消息中保留部分原文，随检查点保存。关闭或轮数设为 0 后，后续请求不再使用摘录。</p>
+          </div>
+        </section>
+
+        <section class="card settings-block">
+          <h2><SoundOutlined aria-hidden="true" />语音管线</h2>
+          <div class="form-field">
+            <label for="agent-voice">交互方式</label>
+            <select id="agent-voice" v-model="settings.voiceMode">
+              <option value="TEXT">纯文本（仅对话模型）</option>
+              <option value="CASCADE">三段式（识别 → 对话 → 合成）</option>
+            </select>
+          </div>
+          <template v-if="settings.voiceMode === 'CASCADE'">
+            <div class="voice-fields">
+              <div class="form-field"><label for="agent-asr">识别 ASR</label>
+                <select id="agent-asr" v-model="settings.asrConfigId"><option :value="null">选择语音识别模型</option><option v-for="item in asrModels" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+              </div>
+              <div class="form-field"><label for="agent-llm">对话 LLM</label><input id="agent-llm" :value="form.provider + ' / ' + form.model" disabled></div>
+              <div class="form-field"><label for="agent-tts">合成 TTS</label>
+                <select id="agent-tts" v-model="settings.ttsConfigId"><option :value="null">选择语音合成模型</option><option v-for="item in ttsModels" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+              </div>
+              <div class="form-field"><label for="agent-voice-id">音色</label>
+                <select id="agent-voice-id" v-model="settings.voiceId"><option value="stella">海星 · 女声</option><option value="tide">暗潮 · 男声</option></select>
+              </div>
+            </div>
+            <p class="hint">模型在“模型配置”中维护。保存配置后可使用语音调试。</p>
+          </template>
+        </section>
+
+        <section class="card settings-block">
+          <h2><BookOutlined aria-hidden="true" />知识库</h2>
+          <div class="form-field">
+            <label for="agent-knowledge">绑定知识库</label>
+            <select id="agent-knowledge" v-model="form.knowledgeId"><option :value="null">不使用知识库</option><option v-for="item in knowledge" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+            <p>配置向量和重排序模型后，默认召回 20 条，保留最相关的 5 条。</p>
+          </div>
+          <h2><DatabaseOutlined aria-hidden="true" />长期记忆</h2>
+          <p class="hint">挂载记忆库并指定实体 ID 来源。同一实体可跨会话使用长期记忆。</p>
+          <AgentMemoryMounts v-if="canReadMemory" :agent-id="form.id" :editable="canEditSettings && canWriteMemory" />
+        </section>
+
+        <section class="card settings-block">
+          <h2><ApiOutlined aria-hidden="true" />MCP 与工具</h2>
+          <AgentPlugins v-if="canReadTools" :agent-id="form.id" :editable="canBindTools" />
+          <p v-else class="hint">当前账号没有工具查看权限。</p>
+          <h2><ThunderboltOutlined aria-hidden="true" />技能库</h2>
+          <AgentSkillMounts v-if="canReadSkills" :agent-id="Number(form.id)" :editable="canEditSettings" />
+          <p v-else class="hint">当前账号没有技能查看权限。</p>
+        </section>
+      </fieldset>
+    </div>
+
     <section v-if="canDebug" class="card debug">
-      <div class="card-head"><div><h2>对话调试</h2><p>调试使用已保存的智能体配置。</p></div><button class="subtle" :disabled="locked" @click="newSession">新建会话</button></div>
-      <div class="form-field"><label>实体 ID / userId</label><input v-model="userId" :disabled="locked" @change="newSession" placeholder="输入接入方的稳定用户 ID"><p>更换会话保留同一实体的长期记忆；实体 ID 区分大小写和首尾空格。</p></div>
-      <details><summary>自定义记忆实体字段（可选）</summary><input v-model="entitiesText" :disabled="locked" @change="newSession" placeholder='例如 {"customerId":"客户001"}'><p class="hint">切换实体字段后会自动创建新会话，避免混用历史。</p></details>
-      <div class="debug-tabs"><button :class="{ active: tab === 'text' }" :disabled="locked" @click="tab = 'text'">文本调试</button><button :class="{ active: tab === 'voice' }" :disabled="locked" @click="tab = 'voice'">语音调试</button></div>
-      <template v-if="tab === 'text'">
-      <div v-if="!pending && recoverable.length" class="resume-tools">
-        <p class="hint">切换至原会话，重新核对未完成的工具操作</p>
-        <button v-for="entry in recoverable" :key="entry.sessionId" class="subtle" :disabled="locked" @click="restoreTool(entry)">
-          {{ entry.userId }} · {{ entry.sessionId.slice(0, 8) }}
-        </button>
+      <div class="debug-heading">
+        <h2><MessageOutlined aria-hidden="true" />对话调试</h2>
+        <button class="subtle" :disabled="locked" @click="newSession"><PlusOutlined aria-hidden="true" /> 新建会话</button>
       </div>
-      <div class="chat"><div v-if="!messages.length" class="hint">保存配置后发送消息，查看回答和当前图运行结果。</div><div v-for="(item, index) in messages" :key="index" class="chat-message"><strong>{{ item.role }}</strong><p>{{ item.text }}</p></div></div>
-      <ToolApproval v-if="pending" :scope="scope" :action="result.confirmation" @resolved="acceptResult" @working="sending = $event" />
-      <form v-else @submit.prevent="send"><textarea v-model="message" rows="3" placeholder="输入消息" @keydown.ctrl.enter.prevent="send"></textarea><div class="send-row"><span class="hint">会话 {{ sessionId.slice(0, 8) }}</span><button class="primary" :disabled="locked || !message.trim() || !userId.trim()">{{ sending ? '运行中…' : '发送' }}</button></div></form>
-      <p v-if="executionNotice" class="hint">{{ executionNotice }}</p><p v-if="memoryTaskNotice" class="hint" aria-live="polite">{{ memoryTaskNotice }}</p><div v-if="routeSummary" class="route-summary"><strong>本轮资源使用</strong><p>知识库：{{ routeSummary.knowledge }}　·　长期记忆：{{ routeSummary.memory }}</p><p>技能：{{ routeSummary.skill }}　·　规划状态：{{ routeSummary.planning }}</p></div><details v-if="result && result.evidence && result.evidence.length"><summary>查看知识来源（{{ result.evidence.length }} 条）</summary><div v-for="hit in result.evidence" :key="hit.chunkId"><p><strong>{{ sourceLabel(hit) }}</strong><br>{{ hit.quoteText }}</p><p v-if="hit.unitStatus === 'PARTIAL_TO_MODEL'" class="hint">完整条目超出上下文预算，本次仅将命中片段发送给模型。</p><button v-if="hit.unitId && hit.unitStatus === 'PARTIAL_TO_MODEL' && canDebug" @click="viewFullSource(hit.unitId)">查看完整条目</button><pre v-if="fullSource && fullSource.unitId === hit.unitId">{{ fullSource.content }}</pre></div></details>
-      <RetrievalTrace v-if="result" :retrieval="result.retrieval" :observation="result.observation" />
-      <details v-if="result"><summary>查看图执行结果</summary><pre>{{ pretty(result) }}</pre></details></template>
+      <p class="hint">调试使用已保存的智能体配置。</p>
+      <div class="form-field">
+        <label for="debug-user">实体 ID / userId</label>
+        <input id="debug-user" v-model="userId" :disabled="locked" @change="newSession" placeholder="输入接入方的稳定用户 ID">
+        <p>新会话保留同一实体的长期记忆。ID 区分大小写和首尾空格。</p>
+      </div>
+      <details class="entities"><summary>自定义记忆实体字段（可选）</summary>
+        <input v-model="entitiesText" :disabled="locked" @change="newSession" aria-label="自定义记忆实体字段" placeholder='例如 {"customerId":"客户001"}'>
+        <p class="hint">更换实体字段会自动创建会话，避免混用历史。</p>
+      </details>
+      <div class="debug-tabs" role="group" aria-label="调试方式">
+        <button :class="{ active: tab === 'text' }" :aria-pressed="tab === 'text'" :disabled="locked" @click="tab = 'text'"><MessageOutlined aria-hidden="true" />文本调试</button>
+        <button :class="{ active: tab === 'voice' }" :aria-pressed="tab === 'voice'" :disabled="locked" @click="tab = 'voice'"><AudioOutlined aria-hidden="true" />语音调试</button>
+      </div>
+      <template v-if="tab === 'text'">
+        <div v-if="!pending && recoverable.length" class="resume-tools">
+          <p class="hint">切换至原会话，重新核对未完成的工具操作</p>
+          <button v-for="entry in recoverable" :key="entry.sessionId" class="subtle" :disabled="locked" @click="restoreTool(entry)">
+            {{ entry.userId }} · {{ entry.sessionId.slice(0, 8) }}
+          </button>
+        </div>
+        <AgentConversation class="chat" :messages="messages" />
+        <ToolApproval v-if="pending" :scope="scope" :action="result.confirmation" @resolved="acceptResult" @working="sending = $event" />
+        <form v-else class="message-box" @submit.prevent="send">
+          <textarea v-model="message" rows="2" placeholder="输入消息" aria-label="输入消息" @keydown.ctrl.enter.prevent="send"></textarea>
+          <div class="send-row">
+            <span class="hint">会话 {{ sessionId.slice(0, 8) }}</span>
+            <small>Ctrl + Enter</small>
+            <button class="primary" :disabled="locked || !message.trim() || !userId.trim()">
+              <SendOutlined aria-hidden="true" /> {{ sending ? '运行中…' : '发送' }}
+            </button>
+          </div>
+        </form>
+        <p v-if="executionNotice" class="hint">{{ executionNotice }}</p>
+        <p v-if="memoryTaskNotice" class="hint" aria-live="polite">{{ memoryTaskNotice }}</p>
+        <div v-if="routeSummary" class="route-summary">
+          <strong>本轮资源使用</strong>
+          <p>知识库：{{ routeSummary.knowledge }}　·　长期记忆：{{ routeSummary.memory }}</p>
+          <p>技能：{{ routeSummary.skill }}　·　规划状态：{{ routeSummary.planning }}</p>
+        </div>
+        <details v-if="result && result.evidence && result.evidence.length">
+          <summary>查看知识来源（{{ result.evidence.length }} 条）</summary>
+          <div v-for="hit in result.evidence" :key="hit.chunkId">
+            <p><strong>{{ sourceLabel(hit) }}</strong><br>{{ hit.quoteText }}</p>
+            <p v-if="hit.unitStatus === 'PARTIAL_TO_MODEL'" class="hint">完整条目超出上下文预算，本次仅将命中片段发送给模型。</p>
+            <button v-if="hit.unitId && hit.unitStatus === 'PARTIAL_TO_MODEL' && canDebug" class="subtle" @click="viewFullSource(hit.unitId)">查看完整条目</button>
+            <pre v-if="fullSource && fullSource.unitId === hit.unitId">{{ fullSource.content }}</pre>
+          </div>
+        </details>
+        <RetrievalTrace v-if="result" :retrieval="result.retrieval" :observation="result.observation" />
+        <details v-if="result"><summary>查看图执行结果</summary><pre>{{ pretty(result) }}</pre></details>
+      </template>
       <VoiceDebug v-else-if="savedSettings" :key="sessionId" :agent-id="form.id" :user-id="userId" :session-id="sessionId" :settings="savedSettings" :entities-text="entitiesText" @locked="voiceLocked = $event" />
     </section>
   </div>
 </template>
 
 <style scoped>
-.settings-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
-.form-field label.archive-toggle { display: flex; align-items: center; gap: 7px; }
-.archive-toggle input { width: auto; padding: 0; margin: 0; }
-.route-summary { margin-top: 12px; padding: 10px 12px; background: #f5f8fc; border-radius: 6px; color: #526982; font-size: 12px; }
-.route-summary p { margin: 5px 0 0; }
-.agent-workbench{display:grid;grid-template-columns:minmax(360px,1fr) minmax(360px,1fr);gap:20px}.setup,.debug{padding:24px}.setup h2{margin:20px 0 10px}.setup h2:first-child{margin-top:0}.form-field p,.hint{font-size:12px;color:#71839a;line-height:1.6}.setup pre,.debug pre{white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;padding:12px;background:#f5f8fc;border-radius:6px}.chat{min-height:180px;max-height:420px;overflow:auto;margin:20px 0;padding:16px;background:#f7f9fc;border-radius:8px}.chat-message{margin-bottom:16px}.chat-message p{white-space:pre-wrap;margin:6px 0}.send-row{display:flex;justify-content:space-between;align-items:center;margin:10px 0}.debug details{margin:12px 0}.debug summary{cursor:pointer;color:#41628a}.debug-tabs{display:flex;gap:10px;border-bottom:1px solid #dce7f5;margin-top:18px}.debug-tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:10px;cursor:pointer}.debug-tabs button.active{border-color:#2558e5;color:#2558e5}@media(max-width:1050px){.agent-workbench{grid-template-columns:1fr}}
+.agent-heading { align-items: center; gap: 16px; }
+.agent-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.agent-heading .agent-title h1 { margin: 0; overflow-wrap: anywhere; }
+.agent-title span {
+  color: #2d5fc3; background: #e5efff; border-radius: 6px; padding: 4px 9px;
+  font-size: 12px; font-weight: 500; line-height: 1.4;
+}
+.agent-heading .primary, .debug .send-row button, .debug-heading button {
+  display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0;
+}
+.agent-workbench { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+.agent-workbench.setup-only { grid-template-columns: minmax(0, 1fr); }
+.settings-fields { border: none; margin: 0; padding: 0; min-width: 0; }
+.setup, .debug, .settings-block, .form-field { min-width: 0; overflow-wrap: anywhere; }
+.settings-block, .debug { padding: clamp(20px, 1.75vw, 28px); }
+.settings-block + .settings-block { margin-top: 18px; }
+.settings-block > h2, .debug-heading h2 {
+  display: flex; align-items: center; gap: 10px; color: var(--aic-text);
+  font-size: 17px; font-weight: 600; line-height: 1.45; margin: 0;
+}
+.settings-block > h2 { margin-bottom: 16px; }
+.settings-block > h2:not(:first-child) { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--aic-border-soft); }
+.settings-block > h2 .anticon, .debug-heading h2 .anticon {
+  display: grid; place-items: center; font-size: 17px; width: 30px; height: 30px;
+  color: #2563eb; background: #edf4ff; border-radius: 8px;
+}
+.agent-workbench .form-field { margin: 18px 0 0; }
+.agent-workbench .form-field label { color: var(--aic-text-secondary); font-size: 14px; font-weight: 500; margin: 0 0 8px; }
+.form-field p, .agent-workbench .hint, .route-summary p { font-size: 13px; color: var(--aic-text-muted); line-height: 1.7; margin: 7px 0 0; }
+.prompt-preview { background: var(--aic-surface-muted); padding: 12px 14px; border-radius: 9px; margin-top: 10px; }
+.preview-label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; color: var(--aic-text-muted); font-size: 12px; }
+.prompt-preview pre, .debug pre { overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; line-height: 1.7; }
+.prompt-preview pre { font-family: inherit; font-size: 14px; max-height: 96px; color: var(--aic-text-secondary); }
+.debug pre { max-height: 240px; padding: 12px; border-radius: 8px; background: var(--aic-surface-muted); }
+.turns, .agent-workbench label.archive-toggle, .debug-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.agent-workbench .turns label { margin: 0; }
+.turns div { display: flex; gap: 10px; align-items: center; color: var(--aic-text-secondary); }
+.turns input { width: 86px; }
+.archive-toggle { cursor: pointer; }
+.archive-toggle input {
+  appearance: none; cursor: pointer; padding: 3px; margin: 0; border: none; border-radius: 12px;
+  width: 38px; height: 22px; min-height: 0; background: #bac8db;
+}
+.archive-toggle input::before { content: ''; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; }
+.archive-toggle input:checked { background: var(--aic-primary); }
+.archive-toggle input:checked::before { transform: translateX(16px); }
+.archive-toggle input:disabled { cursor: not-allowed; opacity: .55; }
+.archive-toggle input:focus-visible, .debug-tabs button:focus-visible { outline: 2px solid var(--aic-primary); outline-offset: 3px; }
+.voice-fields { display: grid; grid-template-columns: 1fr 1fr; column-gap: 14px; }
+.settings-block :deep(.mounts) { padding: 6px 0 0; border: none; }
+.debug-heading { flex-wrap: wrap; }
+.debug-heading button { padding: 7px 12px; }
+.debug details { margin-top: 12px; }
+.debug details > input { margin-top: 8px; }
+.debug summary { cursor: pointer; color: #3c62a1; font-size: 13px; }
+.debug-tabs {
+  display: flex; gap: 4px; margin-top: 20px; padding: 4px;
+  background: var(--aic-surface-muted); border-radius: 10px;
+}
+.debug-tabs button {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 7px;
+  border: 0; border-radius: 7px; padding: 9px 4px; color: var(--aic-text-muted); background: transparent;
+}
+.debug-tabs button:hover { color: var(--aic-primary); }
+.debug-tabs button.active { color: var(--aic-primary); font-weight: 600; background: var(--aic-surface); box-shadow: 0 1px 5px #214a8521; }
+.resume-tools button { margin: 6px 6px 0 0; white-space: normal; overflow-wrap: anywhere; }
+.message-box { border: 1px solid var(--aic-border); padding: 12px; border-radius: 12px; }
+.message-box:focus-within { border-color: #78a5ff; box-shadow: 0 0 0 3px #3b82f611; }
+.message-box textarea, .message-box textarea:focus { display: block; resize: vertical; padding: 0; border: none; min-height: 60px; box-shadow: none; }
+.send-row { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.send-row .hint { margin: 0 auto 0 0; font-size: 12px; }
+.send-row small { color: var(--aic-text-muted); }
+.route-summary { margin-top: 16px; padding: 14px; background: var(--aic-surface-muted); border-radius: 9px; }
+/* 内容较短时让调试区跟随配置滚动，展开运行结果时恢复页面自然滚动。 */
+@media(min-width: 1081px) and (min-height: 820px) {
+  .debug:not(:has(.route-summary, details[open], .resume-tools, .voice-debug)) { position: sticky; top: 16px; }
+}
+@media(max-width: 1080px) {
+  .agent-workbench { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+}
+@media(max-width: 640px) {
+  .agent-heading { flex-wrap: wrap; }
+  .agent-workbench .settings-block, .agent-workbench .debug { padding: 16px; }
+  .voice-fields { grid-template-columns: minmax(0, 1fr); }
+  .send-row small { display: none; }
+}
 </style>

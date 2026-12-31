@@ -1,10 +1,12 @@
 <script>
+import PageIntro from '../shell/PageIntro.vue'
 import { request, jsonRequest } from '../api'
+import { FileTextOutlined, PlusOutlined, ReloadOutlined, RobotOutlined } from '@ant-design/icons-vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import { hasPermission } from '../permissions'
 
 const definitions = {
-  agents: { title: '智能体', description: '选择模型、提示词以及要使用的知识库和记忆库。', fields: ['name', 'description', 'provider', 'model', 'promptId', 'knowledgeId', 'memoryLibraryId'] },
+  agents: { title: '智能体', description: '配置模型、提示词、知识与记忆，进入智能体后可进行对话调试。', fields: ['name', 'description', 'provider', 'model', 'promptId', 'knowledgeId', 'memoryLibraryId'] },
   prompts: { title: '提示词模板', description: '提示词将作为智能体生成回答时的系统指令。', fields: ['name', 'description', 'content'] },
   knowledge: { title: '知识库', description: '创建知识库后添加文本，图运行时按输入进行文本匹配。', fields: ['name', 'description'] },
   documents: { title: '知识文档', description: '文档用于智能体的本地文本检索。', fields: ['knowledgeId', 'name', 'content'] },
@@ -17,14 +19,17 @@ const labels = {
 }
 
 export default {
-  components: { AgentWorkbench },
+  components: { PageIntro, AgentWorkbench, FileTextOutlined, PlusOutlined, ReloadOutlined, RobotOutlined },
   props: { type: { type: String, required: true }, readOnly: { type: Boolean, default: false } },
   data() {
-    return { active: this.type, rows: [], prompts: [], knowledge: [], libraries: [], modelConfigs: [], editing: false, mounting: null, workbench: null, form: {}, error: '', busy: false }
+    return { active: this.type, rows: [], prompts: [], knowledge: [], libraries: [], modelConfigs: [], editing: false, mounting: null, workbench: null, listOffset: 0, form: {}, error: '', busy: false }
   },
   computed: {
     def() { return definitions[this.active] },
-    // 列表仍分别展示厂商和模型，表单只允许选择完整的租户配置，避免两个字段错配。
+    // 名称下展示描述，型号下展示厂商。列表分组不改变编辑表单或接口字段。
+    columns() {
+      return this.def.fields.filter(function (field) { return field !== 'description' && field !== 'provider' })
+    },
     editableFields() {
       return this.def.fields.filter(function (field) { return field !== 'model' && field !== 'provider' })
     },
@@ -39,7 +44,18 @@ export default {
   },
   async mounted() { await this.refresh() },
   methods: {
-    closeWorkbench() { this.workbench = null; this.refresh() },
+    // 进入配置从标题处开始，返回时尽量保留用户在长列表中的位置。
+    configure(row) {
+      this.listOffset = window.scrollY
+      this.workbench = row
+      window.scrollTo(0, 0)
+    },
+    async closeWorkbench() {
+      this.workbench = null
+      await this.$nextTick()
+      window.scrollTo(0, this.listOffset)
+      this.refresh()
+    },
     hasPermission,
     label(field) { return labels[field] || field },
     async refresh() {
@@ -112,21 +128,63 @@ export default {
 <template>
   <AgentWorkbench v-if="workbench" :agent="workbench" :read-only="readOnly" @back="closeWorkbench" />
   <template v-else>
-  <div class="page-heading"><div><div class="eyebrow">AI 资源管理</div><h1>{{ def.title }}</h1><p>{{ def.description }}</p></div><button v-if="!readOnly" class="primary" @click="open(null)">＋ 创建{{ def.title }}</button></div>
+  <div class="page-heading">
+    <PageIntro :page="active" :title="def.title">{{ def.description }}</PageIntro>
+    <button v-if="!readOnly" type="button" class="primary" @click="open(null)">
+      <PlusOutlined aria-hidden="true" />创建{{ def.title }}
+    </button>
+  </div>
   <div v-if="canDrill" class="tabs">
     <button :class="{ selected: active === type }" @click="change(type)">{{ type === 'knowledge' ? '知识库' : '记忆库' }}</button>
     <button :class="{ selected: active !== type }" @click="change(type === 'knowledge' ? 'documents' : 'memory-entries')">{{ type === 'knowledge' ? '文档' : '记忆条目' }}</button>
   </div>
   <div v-if="error" class="error">{{ error }}</div>
-  <section class="card">
-    <div class="card-head"><div><h2>{{ def.title }}列表</h2><p>共 {{ rows.length }} 条记录</p></div><button class="subtle" @click="refresh">刷新</button></div>
-    <div class="table-wrap"><table><thead><tr><th v-for="field in def.fields" :key="field">{{ label(field) }}</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="row in rows" :key="row.id"><td v-for="field in def.fields" :key="field" class="cell">{{ display(row, field) }}</td><td class="actions"><button v-if="active === 'agents'" @click="workbench = row">{{ readOnly ? '查看 / 调试' : '配置' }}</button><button v-if="active === 'agents' && !readOnly && hasPermission('tenant.memory.write')" @click="mounting = row">记忆挂载</button><button v-if="!readOnly" @click="open(row)">编辑</button><button v-if="!readOnly" class="danger-text" @click="remove(row)">删除</button></td></tr></tbody>
-    </table><div v-if="!rows.length" class="empty">{{ busy ? '加载中…' : '暂无数据，创建一条记录开始使用' }}</div></div>
+  <section class="card catalog" :aria-busy="busy">
+    <div class="card-head">
+      <h2>{{ def.title }}列表 <span class="badge">{{ rows.length }}</span></h2>
+      <button class="subtle" :disabled="busy" @click="refresh"><ReloadOutlined :spin="busy" aria-hidden="true" />刷新</button>
+    </div>
+    <div v-if="rows.length" class="table-wrap">
+      <table>
+        <thead><tr>
+          <th v-for="field in columns" :key="field">{{ label(field) }}</th>
+          <th v-if="active === 'agents' || !readOnly">操作</th>
+        </tr></thead>
+        <tbody>
+          <tr v-for="row in rows" :key="row.id">
+            <td v-for="field in columns" :key="field" :data-label="label(field)" :class="'field-' + field">
+              <div v-if="field === 'name'" class="catalog-name">
+                <span class="catalog-icon" aria-hidden="true"><RobotOutlined v-if="active === 'agents'" /><FileTextOutlined v-else /></span>
+                <div>
+                  <strong>{{ row.name }}</strong>
+                  <small v-if="row.description" :title="row.description">{{ row.description }}</small>
+                </div>
+              </div>
+              <template v-else-if="field === 'model'">
+                {{ display(row, field) }}<small>{{ row.provider }}</small>
+              </template>
+              <span v-else-if="field === 'content'" class="excerpt" :title="row.content">{{ display(row, field) }}</span>
+              <template v-else>{{ display(row, field) }}</template>
+            </td>
+            <td v-if="active === 'agents' || !readOnly" class="actions">
+              <button v-if="active === 'agents'" class="configure" @click="configure(row)">{{ readOnly ? '查看 / 调试' : '配置' }}</button>
+              <button v-if="active === 'agents' && !readOnly && hasPermission('tenant.memory.write')" @click="mounting = row">记忆挂载</button>
+              <button v-if="!readOnly" @click="open(row)">编辑</button>
+              <button v-if="!readOnly" class="danger-text" @click="remove(row)">删除</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <div v-else class="empty" role="status">
+      <template v-if="busy">正在加载…</template>
+      <template v-else-if="error">暂时无法显示{{ def.title }}，请刷新重试。</template>
+      <template v-else>暂无{{ def.title }}<p v-if="!readOnly">点击右上方的“创建{{ def.title }}”添加第一条记录。</p></template>
+    </div>
   </section>
   <div v-if="editing" class="overlay" @click.self="editing = false">
     <form class="modal" @submit.prevent="save">
-      <div class="modal-head"><div><h2>{{ form.id ? '编辑' : '创建' }}{{ def.title }}</h2><p>配置会保存在新项目的独立数据库中</p></div><button type="button" class="close" @click="editing = false">×</button></div>
+      <div class="modal-head"><div><h2>{{ form.id ? '编辑' : '创建' }}{{ def.title }}</h2><p>{{ def.description }}</p></div><button type="button" class="close" aria-label="关闭" @click="editing = false">×</button></div>
       <div v-if="active === 'agents'" class="form-field">
         <label for="agent-model">选择已配置模型</label>
         <select id="agent-model" :value="selectedModel" @change="selectConfiguredModel" :disabled="!hasPermission('tenant.models.read')">
@@ -137,17 +195,39 @@ export default {
         <p v-if="selectedModel === 'legacy'">当前配置暂不可选。可以保留原有绑定，或选择已启用且凭据完整的模型。</p>
         <p v-else-if="selectedModel === 'demo'">仅用于检查对话流程。需要真实生成和工具规划时，请先在模型配置中完善凭据。</p>
       </div>
-      <div v-for="field in editableFields" :key="field" class="form-field"><label>{{ label(field) }}</label>
-        <select v-if="field === 'promptId'" :disabled="!hasPermission('tenant.prompts.read')" v-model="form[field]"><option :value="null">不使用</option><option v-for="option in prompts" :key="option.id" :value="option.id">{{ option.name }}</option></select>
-        <select v-else-if="field === 'knowledgeId'" :disabled="!hasPermission('tenant.knowledge.read')" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in knowledge" :key="option.id" :value="option.id">{{ option.name }}</option></select>
-        <select v-else-if="field === 'memoryLibraryId' || field === 'libraryId'" :disabled="!hasPermission('tenant.memory.read')" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in libraries" :key="option.id" :value="option.id">{{ option.name }}</option></select>
-        <template v-else-if="field === 'content' || field === 'description'"><textarea v-model="form[field]" :rows="field === 'content' ? 7 : 2" :placeholder="'请输入' + label(field)"></textarea><input v-if="field === 'content' && active === 'documents'" type="file" accept=".txt,.md,text/plain,text/markdown" @change="loadTextFile"><p v-if="field === 'content' && active === 'documents'">支持 TXT、Markdown 文件，最大 2 MB。</p></template>
-        <input v-else v-model="form[field]" :placeholder="'请输入' + label(field)">
+      <div v-for="field in editableFields" :key="field" class="form-field"><label :for="'catalog-' + field">{{ label(field) }}</label>
+        <select v-if="field === 'promptId'" :disabled="!hasPermission('tenant.prompts.read')" :id="'catalog-' + field" v-model="form[field]"><option :value="null">不使用</option><option v-for="option in prompts" :key="option.id" :value="option.id">{{ option.name }}</option></select>
+        <select v-else-if="field === 'knowledgeId'" :disabled="!hasPermission('tenant.knowledge.read')" :id="'catalog-' + field" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in knowledge" :key="option.id" :value="option.id">{{ option.name }}</option></select>
+        <select v-else-if="field === 'memoryLibraryId' || field === 'libraryId'" :disabled="!hasPermission('tenant.memory.read')" :id="'catalog-' + field" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in libraries" :key="option.id" :value="option.id">{{ option.name }}</option></select>
+        <template v-else-if="field === 'content' || field === 'description'"><textarea :id="'catalog-' + field" v-model="form[field]" :rows="field === 'content' ? 7 : 2" :placeholder="'请输入' + label(field)"></textarea><input v-if="field === 'content' && active === 'documents'" type="file" accept=".txt,.md,text/plain,text/markdown" @change="loadTextFile"><p v-if="field === 'content' && active === 'documents'">支持 TXT、Markdown 文件，最大 2 MB。</p></template>
+        <input v-else :id="'catalog-' + field" v-model="form[field]" :placeholder="'请输入' + label(field)">
       </div>
       <div v-if="error" class="error">{{ error }}</div>
       <div class="modal-actions"><button type="button" class="subtle" @click="editing = false">取消</button><button type="submit" class="primary">保存</button></div>
     </form>
   </div>
-  <div v-if="mounting" class="overlay" @click.self="mounting = null"><div class="modal"><div class="modal-head"><h2>{{ mounting.name }} · 记忆配置</h2><button type="button" class="close" @click="mounting = null">×</button></div><AgentMemoryMounts :agent-id="mounting.id" :editable="true" /></div></div>
+  <div v-if="mounting" class="overlay" @click.self="mounting = null"><div class="modal"><div class="modal-head"><h2>{{ mounting.name }} · 记忆配置</h2><button type="button" class="close" aria-label="关闭" @click="mounting = null">×</button></div><AgentMemoryMounts :agent-id="mounting.id" :editable="true" /></div></div>
   </template>
 </template>
+
+<style scoped>
+.catalog h2 { display: flex; align-items: center; }
+.catalog td { max-width: 240px; overflow-wrap: anywhere; }
+.catalog small { display: block; margin-top: 3px; color: var(--aic-text-muted); font-size: 12px; }
+.catalog-name { display: flex; gap: 12px; min-width: 130px; align-items: center; }
+.catalog-name strong { font-weight: 600; color: var(--aic-text); }
+.catalog-icon { display: grid; place-items: center; width: 38px; height: 38px; flex: none; border-radius: 10px; background: var(--aic-primary-soft); color: var(--aic-primary); font-size: 19px; }
+.catalog .actions { max-width: none; }
+.catalog .actions .configure { background: var(--aic-primary-soft); padding: 4px 12px; margin-right: 6px; }
+.catalog .actions .configure:hover { background: #dbe8ff; }
+.catalog .field-content { width: 55%; }
+.catalog .catalog-name small, .catalog .excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 1230px) {
+  .catalog table, .catalog tbody { display: block; }
+  .catalog thead { display: none; }
+  .catalog tr { display: grid; gap: 12px; padding: 18px 0; grid-template-columns: repeat(2,minmax(0,1fr)); border-top: 1px solid var(--aic-border-soft); }
+  .catalog td { display: block; width: auto; max-width: none; padding: 0; border: none; }
+  .catalog td[data-label]:not(.field-name)::before { content: attr(data-label); display: block; color: var(--aic-text-muted); font-size: 12px; margin-bottom: 5px; }
+  .catalog .field-name, .catalog .field-content, .catalog .actions { grid-column: 1 / -1; width: 100%; white-space: normal; }
+}
+</style>

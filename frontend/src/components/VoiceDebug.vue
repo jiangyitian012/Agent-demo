@@ -1,10 +1,12 @@
 <script>
 import { secureOptions } from '../api'
+import AgentConversation from './AgentConversation.vue'
+import { AudioOutlined } from '@ant-design/icons-vue'
 import ToolApproval from './graph/ToolApproval.vue'
 import { entities, needsConfirmation, submitTurn, rememberScope } from './graph/flow'
 /** 浏览器录制单声道 PCM WAV，通过识别、对话、合成完成语音调试。 */
 export default {
-  components: { ToolApproval },
+  components: { ToolApproval, AgentConversation },
   emits: ['locked'],
   computed: { locked() { return Boolean(this.pending) || this.state !== 'idle' } },
   watch: { locked(value) { this.$emit('locked', value) } },
@@ -135,13 +137,18 @@ export default {
 
 <template>
   <div class="voice-debug">
-    <p class="hint">点击开始后浏览器会请求麦克风权限；结束录音后依次识别、对话并朗读。录音最长 60 秒。</p>
+    <p class="hint">开始录音时需要麦克风权限，单次最长 60 秒。结束后会识别语音、生成并朗读回答。</p>
     <div v-if="error" class="error">{{ error }}</div><p v-if="message" class="hint">{{ message }}</p><p v-if="notice" class="hint">{{ notice }}</p>
-    <div class="voice-messages"><div v-if="!items.length" class="hint">开始说话后显示识别文字和智能体回答。</div><div v-for="(item, index) in items" :key="index"><strong>{{ item.role }}</strong><p>{{ item.text }}</p></div></div>
+    <AgentConversation class="voice-messages" :messages="items" voice />
     <audio v-if="audioUrl" :src="audioUrl" controls></audio>
     <ToolApproval v-if="pending" :action="pending" :scope="scope" @resolved="resumeTool" />
-    <div v-else class="voice-actions"><button v-if="state === 'idle'" class="primary" type="button" @click="start">🎙 开始录音</button><button v-else-if="state === 'recording'" class="primary" type="button" @click="finish">结束录音并发送</button><span v-else>正在处理…</span><button class="subtle" type="button" @click="stopEverything">打断</button><button class="subtle" type="button" @click="clear">清空</button></div>
+    <div v-else class="voice-actions"><button v-if="state === 'idle'" class="primary" type="button" @click="start"><AudioOutlined aria-hidden="true" /> 开始录音</button><button v-else-if="state === 'recording'" class="primary" type="button" @click="finish">结束录音并发送</button><span v-else>正在处理…</span><button class="subtle" type="button" @click="stopEverything">打断</button><button class="subtle" type="button" @click="clear">清空</button></div>
   </div>
 </template>
 
-<style scoped>.voice-debug{margin-top:14px}.hint{font-size:12px;color:#71839a;line-height:1.6}.voice-messages{min-height:180px;max-height:360px;overflow:auto;background:#f7f9fc;border-radius:8px;padding:16px;margin:12px 0}.voice-messages p{white-space:pre-wrap;margin:6px 0 14px}.voice-actions{display:flex;gap:10px;align-items:center;margin-top:12px}audio{max-width:100%}</style>
+<style scoped>
+.voice-debug { margin-top: 16px; }
+.hint { font-size: 13px; color: var(--aic-text-muted); line-height: 1.65; }
+.voice-actions { display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; margin-top: 16px; }
+audio { display: block; width: 100%; }
+</style>
