@@ -5,6 +5,7 @@ import com.alibaba.dashscope.embeddings.TextEmbedding;
 import com.alibaba.dashscope.embeddings.TextEmbeddingParam;
 import com.alibaba.dashscope.embeddings.TextEmbeddingResult;
 import com.alibaba.dashscope.embeddings.TextEmbeddingResultItem;
+import com.alibaba.dashscope.exception.ApiException;
 import com.alibaba.dashscope.rerank.TextReRank;
 import com.alibaba.dashscope.rerank.TextReRankOutput;
 import com.alibaba.dashscope.rerank.TextReRankParam;
@@ -68,7 +69,7 @@ public class BailianRetrievalAdapter implements RetrievalAdapter {
         } catch (IllegalStateException error) {
             throw error;
         } catch (Exception error) {
-            throw new IllegalStateException("百炼向量模型调用失败，请检查服务地址、密钥、模型和权限", error);
+            throw unavailable("向量", error);
         }
     }
 
@@ -110,7 +111,28 @@ public class BailianRetrievalAdapter implements RetrievalAdapter {
         } catch (IllegalStateException error) {
             throw error;
         } catch (Exception error) {
-            throw new IllegalStateException("百炼重排序模型调用失败，请检查服务地址、密钥、模型和权限", error);
+            throw unavailable("重排序", error);
         }
+    }
+
+    /**
+     * 将 SDK 异常转成可供管理员处理的固定提示。供应商原始报文中可能带有请求标识或输入片段，
+     * 不将原始消息拼到接口响应中。账户暂停时换密钥或立即重试同一任务都不能消除原因。
+     *
+     * @param capability 平台内部固定的能力名称，向量或重排序
+     * @param error 当前调用抛出的 SDK 异常
+     * @return 保留原始异常链的服务异常，响应只暴露明确识别的中文原因
+     */
+    static IllegalStateException unavailable(String capability, Exception error) {
+        Throwable cause = error;
+        // SDK 可能再次包装上游异常。限制遍历深度，避免异常链成环导致请求无法结束。
+        for (int depth = 0; depth < 5 && cause != null; depth++) {
+            if (cause instanceof ApiException api && api.getStatus() != null
+                    && "Arrearage".equals(api.getStatus().getCode())) {
+                return new IllegalStateException("百炼账户欠费，" + capability + "服务已暂停。请恢复账户后再测试。", error);
+            }
+            cause = cause.getCause();
+        }
+        return new IllegalStateException("百炼" + capability + "模型调用失败，请检查服务地址、密钥、模型和权限", error);
     }
 }
