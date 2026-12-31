@@ -21,6 +21,9 @@ public interface PermissionService {
      * @return 有效权限编码集合
      */
     Set<String> effective(ConsoleIdentity identity);
+
+    /** 第三方没有控制台成员身份，执行工具仍受当前租户的权限上限和平台开关约束。 */
+    boolean tenantAllows(String code);
     /**
      * 为尚未初始化的租户建立默认权限上限、默认成员角色与历史成员分配。
      *

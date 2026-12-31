@@ -76,7 +76,7 @@ class SemanticRoutePlannerTest {
         when(knowledgeMapper.selectById(8L)).thenReturn(item);
         when(memory.mounts(7L)).thenReturn(List.of(Map.of("name", "用户记忆", "usageHint", "用户长期偏好")));
         when(skills.planningDirectory(anyLong(), anyLong())).thenReturn(List.of());
-        when(plugins.list(anyLong())).thenReturn(List.of());
+        when(plugins.forAccess(anyLong(), anyLong())).thenReturn(List.of());
     }
 
     /**
@@ -220,7 +220,7 @@ class SemanticRoutePlannerTest {
      * 验证格式无效或未授权的规划动作不会执行。
      */
     @Test void invalidOrUnauthorizedActionsNeverExecute() {
-        when(plugins.list(7L)).thenReturn(List.of(Map.of("toolId", "allowed", "name", "已授权工具", "description", "查询", "enabled", true)));
+        when(plugins.forAccess(eq(7L), anyLong())).thenReturn(List.of(Map.of("toolId", "allowed", "name", "已授权工具", "description", "查询", "enabled", true)));
         when(models.toolPlan(anyString(), anyString(), anyList(), anyList())).thenReturn(Map.of("tool_calls", List.of(
                 call("submit_route_plan", "{\"useKnowledge\":false,\"useMemory\":false,\"toolIds\":[\"not-allowed\"]}"))));
         when(models.chat(anyString(), anyString(), anyString(), anyString())).thenReturn(
@@ -233,11 +233,52 @@ class SemanticRoutePlannerTest {
     }
 
     /**
+     * 仅允许显式调用的技能不在自动目录中。模型重复用户的选择不应吞掉两项检索和工具候选。
+     * 技能节点才有权核验显式请求，此处不把它升级为自动授权。
+     */
+    @Test void explicitEchoKeepsEvidenceAndToolPlan() {
+        Map<String, Object> state = input("查茶园海拔和我的偏好");
+        state.put("requestedSkillCode", "assembly-note");
+        when(plugins.forAccess(eq(7L), anyLong())).thenReturn(List.of(
+                Map.of("toolId", "lookup", "name", "核对目录", "description", "查询", "enabled", true)));
+        String planJson = """
+                {"useKnowledge":true,"knowledgeQuery":"茶园海拔","useMemory":true,"memoryQuery":"喜欢喝的茶",
+                 "includeHistory":false,"skillCode":"assembly-note","toolIds":["lookup"]}
+                """;
+        when(models.toolPlan(anyString(), anyString(), anyList(), anyList())).thenReturn(Map.of("tool_calls", List.of(
+                call("submit_route_plan", planJson))));
+        Map<String, Object> plan = planner.plan(new AgentState(state));
+        assertEquals("MODEL_TOOL", plan.get("planningStatus"));
+        assertEquals("", plan.get("skillCode"));
+        assertEquals("茶园海拔", plan.get("query"));
+        assertEquals("喜欢喝的茶", plan.get("memoryQuery"));
+        assertEquals(List.of("lookup"), plan.get("toolIds"));
+        verify(models, never()).chat(anyString(), anyString(), anyString(), anyString());
+    }
+
+    /** 另一项自动技能即使已经授权，也不能替换本轮用户明确选择的技能。 */
+    @Test void conflictingAutomaticSkillCannotReplaceExplicitSkill() {
+        Map<String, Object> state = input("仅按指定技能执行");
+        state.put("requestedSkillCode", "assembly-note");
+        when(skills.planningDirectory(7L, 0L)).thenReturn(List.of(Map.of("code", "other", "name", "其他", "description", "其他技能")));
+        String response = """
+                {"useKnowledge":false,"useMemory":false,"skillCode":"other","toolIds":[]}
+                """;
+        when(models.toolPlan(anyString(), anyString(), anyList(), anyList())).thenReturn(Map.of("tool_calls", List.of(
+                call("submit_route_plan", response))));
+        when(models.chat(anyString(), anyString(), anyString(), anyString())).thenReturn(response);
+        Map<String, Object> plan = planner.plan(new AgentState(state));
+        assertEquals("FAILED", plan.get("planningStatus"));
+        assertEquals("", plan.get("skillCode"));
+        assertEquals(List.of(), plan.get("toolIds"));
+    }
+
+    /**
      * 验证结构化规划只能选择资源目录内的技能和外部工具。
      */
     @Test void structuredPlanSelectsOnlyCataloguedSkillAndTool() {
         when(skills.planningDirectory(7L, 0L)).thenReturn(List.of(Map.of("code", "summary", "name", "整理", "description", "整理资料")));
-        when(plugins.list(7L)).thenReturn(List.of(Map.of("toolId", "allowed", "name", "可用工具", "description", "查询", "enabled", true)));
+        when(plugins.forAccess(eq(7L), anyLong())).thenReturn(List.of(Map.of("toolId", "allowed", "name", "可用工具", "description", "查询", "enabled", true)));
         when(models.toolPlan(anyString(), anyString(), anyList(), anyList())).thenReturn(Map.of("tool_calls", List.of(
                 call("submit_route_plan", "{\"useKnowledge\":false,\"useMemory\":false,\"skillCode\":\"summary\",\"toolIds\":[\"allowed\"]}"))));
         Map<?, ?> plan = (Map<?, ?>) new DplNode(planner).apply(new AgentState(input("整理资料"))).get("dpl");

@@ -42,7 +42,7 @@ import org.springframework.mock.web.MockMultipartFile;
 @EnabledIfEnvironmentVariable(named="AIC4J_IT_DB", matches="jdbc:mysql://127\\.0\\.0\\.1:3307/aic4j_it_[a-f0-9]{16}.*")
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.NONE,
         properties={"spring.datasource.url=${AIC4J_IT_DB}", "app.security.master-key-file=${AIC4J_IT_KEY}"})
-class SkillIsolationIntegrationTest {
+class SkillIsolationIntegrationTest extends GraphFixtureCleanup {
     @Autowired private SkillService skills;
     @Autowired private SkillRuntimeService runtime;
     @Autowired private SkillEvaluationService evaluation;
@@ -154,11 +154,13 @@ class SkillIsolationIntegrationTest {
         assertEquals("测试资料", runtime.readResource(runId, agentId, "references/guide.md"));
         Map<String, Object> result = graph.chatExternal(agentId, "subject-a", UUID.randomUUID().toString(), "总结", Map.of(), "user-a",
                 keyId, code, "1.0.0", Map.of(), false);
+        trackGraph(agentId, result);
         assertEquals(code, ((Map<?, ?>) result.get("skill")).get("code"));
         assertFalse(((Map<?, ?>) result.get("skill")).containsKey("markdown"));
         Map<String, Object> testCase = skills.saveCase(skillId, null, json.valueToTree(Map.of("name", "基础评估", "inputText", "总结", "expectedText", "演示模式")));
         ConsoleContext.set(new ConsoleIdentity(1L, 1L, 1L, "test", "TENANT_ADMIN", false, "test", "test"));
         Map<String, Object> evaluated = evaluation.run(skillId, ((Number) testCase.get("id")).longValue(), json.valueToTree(Map.of("agentId", agentId, "userId", "user-a")));
+        if (evaluated.get("result") instanceof Map<?, ?> detail) trackGraph(agentId, detail);
         assertEquals("PASS", evaluated.get("status"));
         skills.setAccessSkills(keyId, json.valueToTree(Map.of("skillIds", List.of())));
         assertThrows(SecurityException.class, new Executable()

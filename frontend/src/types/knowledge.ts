@@ -246,6 +246,8 @@ export interface KnowledgeRecallAudit {
 }
 
 export interface KnowledgeQaPayload {
+  modelConfigId: number
+  target: string
   knowledgeId: number
   question: string
   topK?: number

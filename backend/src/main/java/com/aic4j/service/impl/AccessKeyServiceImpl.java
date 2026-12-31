@@ -28,6 +28,7 @@ public class AccessKeyServiceImpl implements AccessKeyService {
     private final AgentMapper agents;
     private final AccessKeyScopeMapper scopes;
     private final TenantMapper tenants;
+    private final AccessRateLimiter rateLimiter;
     private final SecureRandom random = new SecureRandom();
 
     /**
@@ -35,13 +36,15 @@ public class AccessKeyServiceImpl implements AccessKeyService {
      * @param keys 第三方接入凭据表，仅保存令牌哈希和展示前缀对应的数据访问接口。
      * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
      * @param scopes 接入凭据与接入方命名空间映射表对应的数据访问接口。
+     * @param rateLimiter 第三方凭据和租户共用的请求频率校验器
      * @param tenants 租户主数据，停用时保留原有数据对应的数据访问接口。
      */
-    public AccessKeyServiceImpl(AccessKeyMapper keys, AgentMapper agents, AccessKeyScopeMapper scopes, TenantMapper tenants) {
+    public AccessKeyServiceImpl(AccessKeyMapper keys, AgentMapper agents, AccessKeyScopeMapper scopes, TenantMapper tenants, AccessRateLimiter rateLimiter) {
         this.keys = keys;
         this.agents = agents;
         this.scopes = scopes;
         this.tenants = tenants;
+        this.rateLimiter = rateLimiter;
     }
 
     /**
@@ -149,13 +152,14 @@ public class AccessKeyServiceImpl implements AccessKeyService {
         AccessKey item = keys.selectForAuthentication(hash(token));
         if (item == null || !Objects.equals(item.agentId, agentId))
             throw new SecurityException("接入凭据无效或无权调用此智能体");
-        if (item.tenantId == null || item.tenantId < 0) throw new SecurityException("接入凭据归属无效");
-        if (item.tenantId != 0) {
-            Tenant tenant = tenants.selectById(item.tenantId);
-            if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw new SecurityException("接入租户不可用");
-        }
+        // 第三方只能绑定业务租户，平台账号不持有业务资源。
+        if (item.tenantId == null || item.tenantId <= 0) throw new SecurityException("接入凭据归属无效");
+        Tenant tenant = tenants.selectById(item.tenantId);
+        if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw new SecurityException("接入租户不可用");
         TenantContext.set(item.tenantId);
         if (agents.selectById(agentId) == null) throw new SecurityException("接入凭据无权调用此智能体");
+        // 用户令牌签发、兼容 API 等使用原始凭据的请求均在这里计数一次。
+        rateLimiter.acquire(item.id);
         return new Credential(item.id, item.tenantId, scopeOf(item.id), item.tokenHash);
     }
 

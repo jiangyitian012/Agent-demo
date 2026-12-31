@@ -1,18 +1,21 @@
 <script>
 import { request, jsonRequest } from '../api'
 import FlowMap from './graph/FlowMap.vue'
-import PathComparison from './graph/PathComparison.vue'
+import ArchitectureDiagram from './graph/ArchitectureDiagram.vue'
+import PathComparison, { pathCounts } from './graph/PathComparison.vue'
 import TechnicalGuide from './TechnicalGuide.vue'
+import IntegrationGuide from './IntegrationGuide.vue'
 import AccessRagGrants from './AccessRagGrants.vue'
+import AccessToolGrants from './AccessToolGrants.vue'
 import AccessSkillGrants from './AccessSkillGrants.vue'
 import SkillGuide from './SkillGuide.vue'
 import FeatureReference from './FeatureReference.vue'
 
 /** 平台说明与第三方接入凭据管理。 */
 export default {
-  components: { FlowMap, PathComparison, TechnicalGuide, AccessRagGrants, AccessSkillGrants, SkillGuide, FeatureReference },
+  components: { ArchitectureDiagram, FlowMap, PathComparison, TechnicalGuide, IntegrationGuide, AccessRagGrants, AccessToolGrants, AccessSkillGrants, SkillGuide, FeatureReference },
   props: { identity: { type: Object, required: true } },
-  data() { return { tab: 'guide', selectedNode: 'nlu', agents: [], keys: [], form: { name: '', agentId: '', scopeKeyId: '' }, issued: '', error: '', notice: '' } },
+  data() { return { pathCounts, tab: 'guide', selectedNode: 'nlu', agents: [], keys: [], form: { name: '', agentId: '', scopeKeyId: '' }, issued: '', error: '', notice: '' } },
   computed: {
     activeKeys() { return this.keys.filter(function (row) { return row.enabled }) },
     canManageAccess() { return this.identity.subjectTenantId > 0 && this.identity.permissions.includes('tenant.access.read') },
@@ -68,26 +71,32 @@ export default {
 <template>
   <div class="docs">
     <div class="page-heading"><div><div class="eyebrow">AI 能力服务</div><h1>使用文档</h1><p>了解平台架构、知识检索和第三方接入方式。文档随平台功能持续更新。</p></div></div>
-    <div class="tabs"><button :class="{ selected: tab === 'guide' }" @click="tab = 'guide'">平台架构</button><button :class="{ selected: tab === 'features' }" @click="tab = 'features'">功能详解</button><button :class="{ selected: tab === 'skills' }" @click="tab = 'skills'">技能库</button><button :class="{ selected: tab === 'access' }" @click="tab = 'access'">第三方接入</button></div>
+    <div class="tabs"><button :class="{ selected: tab === 'guide' }" @click="tab = 'guide'">平台架构</button><button :class="{ selected: tab === 'features' }" @click="tab = 'features'">功能详解</button><button :class="{ selected: tab === 'skills' }" @click="tab = 'skills'">技能库</button><button :class="{ selected: tab === 'integration' }" @click="tab = 'integration'">模型与工具</button><button :class="{ selected: tab === 'access' }" @click="tab = 'access'">第三方接入</button></div>
     <section v-if="tab === 'guide'" id="start" class="card docs-card">
-      <h2>整体架构 · 从问题到最终回复</h2>
-      <p class="lead">LangGraph4j 负责状态和分支调度。以下按节点职责分组，点击节点查看技术实现。直答可以跳过检索，需要资料时按依赖顺序查证，外部操作先确认再继续。</p>
       <nav class="links">
+        <a href="#node-groups" @click.prevent="jump('node-groups')">图节点分组</a>
         <a href="#path-comparison" @click.prevent="jump('path-comparison')">七种场景对比</a>
+        <a href="#integration-comparison" @click.prevent="jump('integration-comparison')">模型与工具优化对照</a>
         <a href="#guide-graph" @click.prevent="jump('guide-graph')">条件路由与节点实现</a>
         <a href="#guide-checkpoint" @click.prevent="jump('guide-checkpoint')">断点恢复</a>
         <a href="#guide-knowledge" @click.prevent="jump('guide-knowledge')">知识检索</a>
         <a href="#entity" @click.prevent="jump('entity')">长期记忆</a>
       </nav>
+      <ArchitectureDiagram />
+      <h2 id="node-groups">整体架构 · 从问题到最终回复</h2>
+      <p class="lead">LangGraph4j 负责状态和分支调度。以下按节点职责分组，点击节点查看技术实现。直答可以跳过检索，需要资料时按依赖顺序查证，外部操作先确认再继续。</p>
       <FlowMap guide :selected="selectedNode" @select="selectedNode = $event" />
       <h2>为什么保留四个核心职责</h2>
       <p class="body-copy">NLU 描述用户想做什么，DST 维护已经发生的对话，DPL 决定本轮获准做什么，NLG 组织回复。理解与候选规划可以共用一次模型请求，服务端仍然独立核验资源权限。一次补查或工具确认无需再把相同问题写入历史。检查点用于恢复进度，外部操作还须核验执行记录。</p>
       <PathComparison />
+      <p class="body-copy">上方保留原有的 {{ pathCounts.original }} 种对话场景。下方新增 {{ pathCounts.integrations }} 种接入与检索场景，可按“优化场景”切换查看前后路径及验证结果。完整验收范围见“模型与工具”。</p>
+      <PathComparison compare-integrations />
       <h2>知识与记忆如何参与</h2><p class="body-copy">自动导入先解析和分片，生成并核对向量索引，发布后才允许检索。明确的全表统计以授权快照为准，不能用检索到的部分片段推断总数。默认结合 Milvus 向量召回与 BM25 文本召回，融合最多 20 条候选；重排序后按关联条目去重并回取同版本内容，最多 5 条证据进入生成预算。向量不可用时可选择文本召回。检索效果还依赖分片长度、重叠、文档质量和问题表达。</p><p class="body-copy">记忆库通过事实、画像和技能规则管理长期信息；智能体可配置只读或读写挂载。有写入权限的读写挂载可在对话后创建模型抽取任务，只保存有用户原文依据的内容。语义检索先限定记忆库和用户，再使用向量召回与重排序筛选相关记忆；可在记忆库的“语义检索”中选择重排序模型。模型不可用时降级为向量或文本排序，图调试会展示实际状态。记忆内容会发送至所选模型，可能产生费用。</p><p class="body-copy">默认引用知识的回答会增加一次模型校对，对照原文检查术语、数字、否定和页码；校对增加模型费用与响应时间，也不能保证完全准确。普通回答校对失败时仅返回提示，未通过校对的草稿不会发送给用户。结构化技能校对失败会报错。</p>
       <h2>登录与权限隔离</h2><p class="body-copy">平台管理、租户管理员和租户成员分别登录。平台账号只管理租户、管理员、权限目录及历史迁移，不能进入模型、智能体、知识库、记忆库或图调试；租户管理员负责本租户的业务资源和普通成员。</p><p class="body-copy">平台在租户管理中设置菜单和接口权限上限，租户管理员建立自定义角色并将角色分配给成员。菜单权限控制入口，接口权限由服务端逐次校验；角色授权不能超过本人及租户的权限，撤销后已有会话的下一次请求立即生效。图流程和检查点可能包含知识及长期记忆，因此调试需要智能体、知识库与记忆库的查看权限；如果账号没有记忆写入权限，对话不会创建长期记忆抽取任务。新成员创建后需显式分配角色。</p><p class="body-copy">租户数据按租户隔离；同租户内拥有知识或记忆查看权限的成员可查看对应租户资源，并非逐条或按终端用户隔离。第三方接入仍按凭据、智能体及实体标识验证范围。</p>
       <TechnicalGuide />
     </section>
     <section v-else-if="tab === 'features'" class="card docs-card"><FeatureReference /></section>
+    <section v-else-if="tab === 'integration'" class="card docs-card"><IntegrationGuide /></section>
     <section v-else-if="tab === 'skills'" class="card docs-card"><SkillGuide /></section>
     <section v-else class="card docs-card">
       <h2>第三方接入</h2><p class="body-copy">每个凭据绑定一个智能体，默认创建独立的接入方命名空间；管理员也可在创建时选择共享已有接入方，使同一接入方跨智能体复用已挂载的记忆库。不同接入方即使传入相同 ID 也会隔离。凭据只显示一次，服务端保存哈希；使用“轮换”可保留原接入方身份。</p><p class="body-copy">历史未分命名空间的记忆仍保留在本地管理端，不会自动归属于某个接入方，也不会被新命名空间自动读取。接入方必须验证最终用户与实体 ID 的归属；平台凭据本身只认证接入方。</p>
@@ -97,6 +106,8 @@ export default {
       <div class="table-wrap"><table><thead><tr><th>名称</th><th>智能体 ID</th><th>接入方空间</th><th>凭据前缀</th><th>状态</th><th>操作</th></tr></thead><tbody><tr v-for="row in keys" :key="row.id"><td>{{ row.name }}</td><td>{{ row.agentId }}</td><td>{{ row.scopeId }}</td><td>{{ row.prefix }}…</td><td>{{ row.enabled ? '启用' : '已停用' }}</td><td class="actions"><button v-if="row.enabled && canWriteAccess" @click="rotate(row)">轮换</button><button v-if="row.enabled && canWriteAccess" class="danger-text" @click="revoke(row)">停用</button></td></tr></tbody></table></div></template>
       <AccessRagGrants v-if="canManageAccess && identity.permissions.includes('tenant.knowledge.read')" :keys="keys"
         :editable="canWriteAccess && identity.permissions.includes('tenant.knowledge.write') && identity.permissions.includes('tenant.knowledge.recall')" />
+      <AccessToolGrants v-if="canManageAccess && identity.permissions.includes('tenant.tools.read')" :keys="keys"
+        :editable="canWriteAccess && identity.permissions.includes('tenant.tools.grant')" />
       <AccessSkillGrants v-if="canManageAccess && identity.permissions.includes('tenant.skills.read')" :keys="keys" :editable="canWriteAccess" />
       <h2>百炼 Agent 2.0 兼容调用</h2>
       <p class="body-copy">第三方可信服务端可使用上面创建的本平台 API Key 调用 <code>POST /api/v1/apps/{APP_ID}/completion</code>；<code>APP_ID</code> 填凭据绑定的智能体 ID。这是本平台凭据，不是百炼模型密钥。请求格式参考 <a href="https://help.aliyun.com/zh/model-studio/new-agent-application-api-reference" target="_blank" rel="noopener noreferrer">百炼新版智能体应用 API</a>。</p>
@@ -126,7 +137,7 @@ Content-Type: application/json
       <pre v-pre>event:progress
 data:{"request_id":"本次请求标识","stage":"retrieving"}</pre>
       <p class="body-copy">每个 <code>memory_store_id</code> 必须是当前智能体已挂载的记忆库，<code>entity_id</code> 为该接入方下 4～64 个字符的稳定实体标识。可在挂载中设置默认实体；既没有传入实体也没有默认值时，该库不读取或写入长期记忆。不同用户应传入不同 ID；若设置了共用默认实体，省略 ID 的请求会共享该实体。每一轮请保持相同的库和实体参数。</p>
-      <p class="body-copy">支持的 DeepSeek 和百炼模型可通过 <code>enable_thinking</code> 指定思考开关，设置 <code>has_thoughts=true</code> 可在 <code>output.thoughts</code> 接收真实思考内容；能否输出取决于模型。API Key 只认证可信接入方服务端，不证明请求中的实体属于当前用户。接入方必须先验证终端用户并在服务端确定实体 ID，不能把 API Key 交给浏览器或 App。用户令牌模式可将令牌绑定到单个用户，见下方。</p>
+      <p class="body-copy">可省略 <code>parameters.model_id</code>，传入时必须与绑定模型一致。支持的 DeepSeek 和百炼模型可通过 <code>enable_thinking</code> 指定思考开关，设置 <code>has_thoughts=true</code> 可在 <code>output.thoughts</code> 接收真实思考内容；能否输出取决于模型。API Key 只认证可信接入方服务端，不证明请求中的实体属于当前用户。接入方必须先验证终端用户并在服务端确定实体 ID，不能把 API Key 交给浏览器或 App。用户令牌模式可将令牌绑定到单个用户，见下方。</p>
       <h2>文件与图片</h2><p class="body-copy">在 <code>input.file_list</code> 中传入文件 URL，在 <code>input.image_list</code> 中传入图片 URL 或 <code>data:image/png;base64,...</code>。图片会交给所选视觉模型处理；文件内容先解析，长文件按问题选取摘录。附件随授权会话加密暂存，连续一小时无请求后过期；下一轮传回同一 session_id 时可继续提问。</p>
       <pre v-pre>{ "input": {
   "prompt": "请结合文件和图片回答",
@@ -146,8 +157,8 @@ data:{"request_id":"本次请求标识","stage":"retrieving"}</pre>
     "article_search": { "article_index": 2 }
   } }
 } }</pre>
-      <p class="body-copy">先在智能体配置的“自定义工具”中挂载 HTTP JSON 或 MCP Streamable HTTP 工具，配置工具 ID、说明、地址和输入 JSON Schema。模型提出候选操作，请求中的参数与模型参数合并后须通过 Schema 校验。工具凭据加密保存，不会在确认卡中显示。外部动作必须先确认。</p>
-      <p class="body-copy">为保护服务器，附件与工具默认不能访问本机、私网及保留地址，下载时逐次校验重定向和 DNS。确需访问内网时，由平台管理员分别通过 <code>APP_ATTACHMENTS_TRUSTED_PRIVATE_HOSTS</code> 和 <code>APP_PLUGINS_TRUSTED_PRIVATE_HOSTS</code> 配置精确的主机及端口。当前不支持音视频文件预解析、非标签的知识过滤条件和旧式 MCP SSE 传输；不支持的参数会明确报错。</p>
+      <p class="body-copy">在“MCP 与工具”登记服务、发现并审阅工具，然后从智能体配置挂载。也可使用已有独立工具。请在上面的“第三方工具授权”中按凭据单独授权，未勾选的工具对第三方默认关闭。模型提出候选操作，请求中的参数与模型参数合并后须通过 Schema 校验。工具凭据加密保存，不会在确认卡中显示。外部动作必须先确认。</p>
+      <p class="body-copy">为保护服务器，附件与工具默认不能访问本机、私网及保留地址，下载时逐次校验重定向和 DNS。确需访问内网时，由平台管理员分别通过 <code>APP_ATTACHMENTS_TRUSTED_PRIVATE_HOSTS</code> 和 <code>AIC4J_TOOL_PRIVATE_HOSTS</code> 配置精确的主机及端口。平台支持 MCP Streamable HTTP、传统 SSE 和 WebSocket 扩展，详见“模型与工具”。当前不支持音视频文件预解析和非标签的知识过滤条件。</p>
       <h2>签发用户令牌</h2><p class="body-copy">第三方服务端先验证本系统登录用户，再使用接入凭据调用 <code>POST /api/open/v1/user-tokens</code>。请求头为 <code>Authorization: Bearer &lt;接入凭据&gt;</code>，令牌默认有效 900 秒，可指定 60～3600 秒。接入凭据只保存在可信服务端，不得交给浏览器或 App。</p>
       <pre>{ "agentId": 1, "userId": "external-user-001", "expiresInSeconds": 900 }</pre>
       <p class="body-copy">响应的 <code>accessToken</code> 是绑定用户与智能体的短期用户令牌；对话、记忆及语音接口使用此令牌。停用或轮换接入凭据会使已签发的用户令牌失效，也可调用 <code>DELETE /api/open/v1/agents/{agentId}/user-token</code> 撤销当前用户令牌。</p>
@@ -165,6 +176,7 @@ data:{"request_id":"本次请求标识","stage":"retrieving"}</pre>
       <h2>工具确认与取消</h2>
       <p class="body-copy">收到 <code>NEEDS_CONFIRMATION</code> 时暂停发送新问题。将 <code>confirmation</code> 中的工具名称、目标、参数及有效期展示给本人，不要把确认令牌写入日志。用户决定后使用原身份、原会话与实体绑定操作。遇到下一项待办时逐项核对。撤权、参数改变或过期时，不能沿用已有确认。</p>
       <p class="body-copy">刷新或网络超时时，先用相同用户令牌及原 <code>agentId</code>、<code>sessionId</code> 调用 <code>POST /api/open/v1/pending</code>。若返回 <code>NONE</code>，表示当前没有待办，无法据此判断先前操作是否成功。过期的操作可能直接返回结束提示。</p>
+      <p class="body-copy">若 <code>confirmation.approvalAllowed</code> 为 <code>false</code>，权限或配置已变化。清空页面缓存的旧目标、参数和工具名称，只展示取消按钮。仍用当前检查点及令牌提交 <code>approved=false</code>。需要继续时请在新会话重新发起。</p>
       <p class="body-copy">用户令牌入口调用 <code>POST /api/open/v1/confirm</code>，使用原用户的 Authorization 请求头。批准传 true，取消传 false。只提交本次操作的检查点和确认令牌，不重发问题，也不使用布尔预授权。</p>
       <pre v-pre>{
   "agentId": 1,
@@ -189,5 +201,5 @@ data:{"request_id":"本次请求标识","stage":"retrieving"}</pre>
 </template>
 
 <style scoped>
-.docs-card { padding: 28px; }.docs-card h2 { margin: 20px 0 10px; font-size: 16px; }.docs-card h2:first-child { margin-top: 0; }.lead,.body-copy { font-size: 14px; line-height: 1.8; color: #536980; }.links{display:flex;flex-wrap:wrap;gap:9px 18px;margin:18px 0}.links a{color:#2258b8;font-size:13px}.access-form { display: flex; gap: 10px; margin: 20px 0; }.access-form input,.access-form select { max-width: 260px; }.issued { padding: 14px; margin: 12px 0; background: #eff8ff; border: 1px solid #add4fa; border-radius: 7px; }.issued strong,.issued code { display: block; margin-bottom: 8px; overflow-wrap: anywhere; }.docs pre { padding: 16px; background: #f4f7fb; border-radius: 7px; overflow: auto; line-height: 1.6; }@media(max-width: 900px) { .arch-nodes,.arch-resources,.access-form { flex-wrap: wrap; }.arch-nodes div,.arch-resources div { min-width: 35%; }.explain-grid { grid-template-columns: 1fr; } }
+.docs-card { padding: 28px; }.docs-card h2 { margin: 20px 0 10px; font-size: 16px; }.docs-card h2:first-child { margin-top: 0; }.lead,.body-copy { font-size: 14px; line-height: 1.8; color: #536980; }.links{display:flex;flex-wrap:wrap;gap:9px 18px;margin:0 0 20px}.links a{color:#2258b8;font-size:13px}.access-form { display: flex; gap: 10px; margin: 20px 0; }.access-form input,.access-form select { max-width: 260px; }.issued { padding: 14px; margin: 12px 0; background: #eff8ff; border: 1px solid #add4fa; border-radius: 7px; }.issued strong,.issued code { display: block; margin-bottom: 8px; overflow-wrap: anywhere; }.docs pre { padding: 16px; background: #f4f7fb; border-radius: 7px; overflow: auto; line-height: 1.6; }@media(max-width: 900px) { .arch-nodes,.arch-resources,.access-form { flex-wrap: wrap; }.arch-nodes div,.arch-resources div { min-width: 35%; }.explain-grid { grid-template-columns: 1fr; } }
 </style>

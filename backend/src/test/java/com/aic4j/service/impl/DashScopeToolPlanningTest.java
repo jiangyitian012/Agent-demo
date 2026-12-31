@@ -54,7 +54,7 @@ class DashScopeToolPlanningTest {
         RLock lock = mock(RLock.class); when(redis.getLock(anyString())).thenReturn(lock);
         when(lock.tryLock(eq(30L), eq(TimeUnit.SECONDS))).thenReturn(true);
         AgentPluginService plugins = mock(AgentPluginService.class);
-        when(plugins.validateParameters(eq(7L), any())).thenReturn(Map.of());
+        when(plugins.validateParameters(eq(7L), anyLong(), any())).thenReturn(Map.of());
         AttachmentService attachments = mock(AttachmentService.class);
         AttachmentService.Bundle empty = new AttachmentService.Bundle(List.of(), List.of());
         when(attachments.resolve(anyList(), anyList())).thenReturn(empty);

@@ -1,6 +1,5 @@
 <script>
 import { request, jsonRequest } from '../api'
-import AgentMemoryMounts from '../views/config/AgentMemoryMounts.vue'
 import AgentWorkbench from './AgentWorkbench.vue'
 import { hasPermission } from '../permissions'
 
@@ -18,13 +17,24 @@ const labels = {
 }
 
 export default {
-  components: { AgentMemoryMounts, AgentWorkbench },
+  components: { AgentWorkbench },
   props: { type: { type: String, required: true }, readOnly: { type: Boolean, default: false } },
   data() {
-    return { active: this.type, rows: [], prompts: [], knowledge: [], libraries: [], providers: [], modelConfigs: [], editing: false, mounting: null, workbench: null, form: {}, error: '', busy: false }
+    return { active: this.type, rows: [], prompts: [], knowledge: [], libraries: [], modelConfigs: [], editing: false, mounting: null, workbench: null, form: {}, error: '', busy: false }
   },
   computed: {
     def() { return definitions[this.active] },
+    // 列表仍分别展示厂商和模型，表单只允许选择完整的租户配置，避免两个字段错配。
+    editableFields() {
+      return this.def.fields.filter(function (field) { return field !== 'model' && field !== 'provider' })
+    },
+    selectedModel() {
+      if (this.form.provider === 'DEMO') return 'demo'
+      for (const item of this.modelConfigs) {
+        if (item.provider === this.form.provider && item.model === this.form.model) return String(item.id)
+      }
+      return 'legacy'
+    },
     canDrill() { return this.type === 'knowledge' || this.type === 'memory-libraries' }
   },
   async mounted() { await this.refresh() },
@@ -38,13 +48,18 @@ export default {
       try {
         const values = await Promise.all([
           request('/catalog/' + this.active), hasPermission('tenant.prompts.read') ? request('/catalog/prompts') : Promise.resolve([]), hasPermission('tenant.knowledge.read') ? request('/catalog/knowledge') : Promise.resolve([]),
-          hasPermission('tenant.memory.read') ? request('/catalog/memory-libraries') : Promise.resolve([]), hasPermission('tenant.models.read') ? request('/models/providers') : Promise.resolve([]), hasPermission('tenant.models.read') ? request('/model-configs') : Promise.resolve([])
+          hasPermission('tenant.memory.read') ? request('/catalog/memory-libraries') : Promise.resolve([]), hasPermission('tenant.models.read') ? request('/model-configs') : Promise.resolve([])
         ])
-        this.rows = values[0]; this.prompts = values[1]; this.knowledge = values[2]; this.libraries = values[3]; this.providers = values[4]; this.modelConfigs = values[5]
+        this.rows = values[0]; this.prompts = values[1]; this.knowledge = values[2]; this.libraries = values[3]; this.modelConfigs = values[4].filter(function (item) { return item.ready !== false })
       } catch (error) { this.error = error.message } finally { this.busy = false }
     },
     open(row) {
       this.form = row ? { ...row } : { provider: 'DEEPSEEK', model: 'deepseek-flash', userKey: 'demo-user' }
+      if (!row && this.active === 'agents') {
+        const first = this.modelConfigs.find(function (item) { return item.provider === 'DEEPSEEK' }) || this.modelConfigs[0]
+        this.form.provider = first ? first.provider : 'DEMO'
+        this.form.model = first ? first.model : 'local-demo'
+      }
       this.editing = true
     },
     async save() {
@@ -67,11 +82,12 @@ export default {
       catch (error) { this.error = error.message }
     },
     change(section) { this.active = section; this.editing = false; this.refresh() },
-    providerChanged() {
-      const models = { DEMO: 'local-demo', DEEPSEEK: 'deepseek-flash', GLM: 'glm-4-flash', BAILIAN: 'qwen-plus' }
-      this.form.model = models[this.form.provider] || ''
-    },
     selectConfiguredModel(event) {
+      if (event.target.value === 'demo') {
+        this.form.provider = 'DEMO'
+        this.form.model = 'local-demo'
+        return
+      }
       const selected = this.modelConfigs.find(function (item) { return String(item.id) === event.target.value })
       if (selected) { this.form.provider = selected.provider; this.form.model = selected.model }
     },
@@ -111,12 +127,20 @@ export default {
   <div v-if="editing" class="overlay" @click.self="editing = false">
     <form class="modal" @submit.prevent="save">
       <div class="modal-head"><div><h2>{{ form.id ? '编辑' : '创建' }}{{ def.title }}</h2><p>配置会保存在新项目的独立数据库中</p></div><button type="button" class="close" @click="editing = false">×</button></div>
-      <div v-if="active === 'agents'" class="form-field"><label>选择已配置模型</label><select @change="selectConfiguredModel"><option value="">选择模型配置，或手动填写</option><option v-for="item in modelConfigs" :key="item.id" :value="item.id">{{ item.name }} · {{ item.model }}</option></select></div>
-      <div v-for="field in def.fields" :key="field" class="form-field"><label>{{ label(field) }}</label>
-        <select v-if="field === 'provider'" v-model="form[field]" @change="providerChanged"><option v-for="provider in providers" :key="provider.code" :value="provider.code">{{ provider.code }}{{ provider.configured ? '' : '（未配置密钥）' }}</option></select>
-        <select v-else-if="field === 'promptId'" v-model="form[field]"><option :value="null">不使用</option><option v-for="option in prompts" :key="option.id" :value="option.id">{{ option.name }}</option></select>
-        <select v-else-if="field === 'knowledgeId'" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in knowledge" :key="option.id" :value="option.id">{{ option.name }}</option></select>
-        <select v-else-if="field === 'memoryLibraryId' || field === 'libraryId'" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in libraries" :key="option.id" :value="option.id">{{ option.name }}</option></select>
+      <div v-if="active === 'agents'" class="form-field">
+        <label for="agent-model">选择已配置模型</label>
+        <select id="agent-model" :value="selectedModel" @change="selectConfiguredModel" :disabled="!hasPermission('tenant.models.read')">
+          <option v-if="selectedModel === 'legacy'" disabled value="legacy">{{ form.provider }} / {{ form.model }} · 原有绑定</option>
+          <option v-for="item in modelConfigs" :key="item.id" :value="String(item.id)">{{ item.name }} · {{ item.provider }} / {{ item.model }} · {{ item.engine === 'SPRING_AI' ? 'Spring AI' : '直连' }}</option>
+          <option value="demo">本地演示 · 不调用外部模型</option>
+        </select>
+        <p v-if="selectedModel === 'legacy'">当前配置暂不可选。可以保留原有绑定，或选择已启用且凭据完整的模型。</p>
+        <p v-else-if="selectedModel === 'demo'">仅用于检查对话流程。需要真实生成和工具规划时，请先在模型配置中完善凭据。</p>
+      </div>
+      <div v-for="field in editableFields" :key="field" class="form-field"><label>{{ label(field) }}</label>
+        <select v-if="field === 'promptId'" :disabled="!hasPermission('tenant.prompts.read')" v-model="form[field]"><option :value="null">不使用</option><option v-for="option in prompts" :key="option.id" :value="option.id">{{ option.name }}</option></select>
+        <select v-else-if="field === 'knowledgeId'" :disabled="!hasPermission('tenant.knowledge.read')" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in knowledge" :key="option.id" :value="option.id">{{ option.name }}</option></select>
+        <select v-else-if="field === 'memoryLibraryId' || field === 'libraryId'" :disabled="!hasPermission('tenant.memory.read')" v-model="form[field]"><option :value="null">请选择</option><option v-for="option in libraries" :key="option.id" :value="option.id">{{ option.name }}</option></select>
         <template v-else-if="field === 'content' || field === 'description'"><textarea v-model="form[field]" :rows="field === 'content' ? 7 : 2" :placeholder="'请输入' + label(field)"></textarea><input v-if="field === 'content' && active === 'documents'" type="file" accept=".txt,.md,text/plain,text/markdown" @change="loadTextFile"><p v-if="field === 'content' && active === 'documents'">支持 TXT、Markdown 文件，最大 2 MB。</p></template>
         <input v-else v-model="form[field]" :placeholder="'请输入' + label(field)">
       </div>

@@ -6,6 +6,7 @@
 const { chromium } = require('playwright')
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const checkArchitecture = require('./architecture-diagram.cjs')
 const base = path.resolve(__dirname, '../dist')
 const permissions = [
   'menu.tenant.graph', 'menu.tenant.docs', 'menu.tenant.agents', 'tenant.graph.run',
@@ -108,9 +109,12 @@ async function runSuite() {
   const page = await context.newPage()
   page.setDefaultTimeout(15000)
   page.on('pageerror', function (error) { errors.push(error.message) })
+  const scripts = new Set()
   await context.route('**/*', async function (route) {
     const resource = new URL(route.request().url()).pathname
     try {
+      if (resource === '/api/auth/session' && !login)
+        return await route.fulfill({ status: 401, json: { message: '需要登录' } })
       if (resource.startsWith('/api/')) {
         if (resource === '/api/voice/asr') {
           assert.ok(route.request().postDataBuffer().includes(Buffer.from('RIFF')))
@@ -133,6 +137,7 @@ async function runSuite() {
       }
       if (resource !== '/' && !resource.startsWith('/assets/')) return await route.fulfill({ status: 404 })
       const asset = resource === '/' ? 'index.html' : resource.slice(1)
+      if (asset.endsWith('.js')) scripts.add(asset)
       return await route.fulfill({ path: path.join(base, asset) })
     } catch (error) {
       errors.push(resource + ' ' + error.message)
@@ -165,6 +170,18 @@ async function runSuite() {
     assert.equal(await page.evaluate(function () { return JSON.stringify(sessionStorage).includes('local-confirmation-secret') }), false)
   }
   try {
+    // 以生产产物打开未登录页面，按实际收到的资源请求求和，避免把延迟下载误算成首屏。
+    login = null
+    await page.goto('http://127.0.0.1:18791/')
+    await page.locator('.login-submit').waitFor()
+    let bytes = 0
+    for (const name of scripts) {
+      assert.doesNotMatch(name, /libraryControls|libraryTables|KnowledgeBaseView|MemoryLibraryView|DocsPanel|ToolServerPanel/)
+      bytes += require('node:fs').statSync(path.join(base, name)).size
+    }
+    assert.ok(bytes > 0 && bytes < 500000, '登录页面脚本大小异常')
+    console.log('PASS 登录实际请求脚本', scripts.size, '个，共', bytes, '字节')
+    login = owner
     await page.goto('http://127.0.0.1:18791/')
     await page.waitForSelector('.debug-form option', { state: 'attached' })
     assert.equal(await page.locator('.debug-status').innerText(), '未开始')
@@ -236,6 +253,10 @@ async function runSuite() {
     console.log('PASS 请求编号重试、跨租户隐藏待办、凭据隐藏、刷新恢复、批准与取消不重复发问')
     await button('使用文档').click()
     await page.waitForSelector('#path-comparison .question')
+    await checkArchitecture(page)
+    await page.locator('.docs .links a[href="#node-groups"]').click()
+    await page.locator('.docs .flow-map .station button').first().click()
+    assert.equal(await page.locator('.docs .flow-map .station').count(), 14)
     assert.equal(await page.locator('#guide-graph .node-row').count(), 14)
     assert.match(await page.locator('#path-comparison .question').innerText(), /第三章/)
     assert.equal(await page.locator('#path-comparison option').count(), 7)
@@ -246,12 +267,52 @@ async function runSuite() {
       assert.ok(await page.locator('#path-comparison .now li').count() >= 2)
     }
     assert.equal(questions.size, 7)
+    // 新旧两组图分别有自己的数据和状态，防止在补充新流程时覆盖历史示例。
+    const originalQuestion = await page.locator('#path-comparison .question').innerText()
+    await page.getByText(/上方保留原有的 7 种对话场景。下方新增 13 种接入与检索场景/).waitFor()
+    const comparisons = page.locator('#integration-comparison')
+    assert.equal(await comparisons.locator('option').count(), 13)
+    for (let i = 0; i < 13; i++) {
+      await comparisons.locator('select').selectOption({ index: i })
+      questions.add(await comparisons.locator('.question').innerText())
+      assert.ok(await comparisons.locator('.old li').count() >= 2)
+      assert.ok(await comparisons.locator('.now li').count() >= 3)
+      assert.ok(await comparisons.locator('li .symbol svg').count() >= 5)
+      assert.ok((await comparisons.locator('footer strong').innerText()).length > 10)
+      assert.ok((await comparisons.getByLabel('本次验证').innerText()).length > 30)
+    }
+    assert.equal(questions.size, 20)
+    assert.equal(await page.locator('#path-comparison .question').innerText(), originalQuestion)
+    await button('模型与工具').click()
+    assert.equal(await comparisons.count(), 1)
+    assert.match(await page.locator('.checks').innerText(), /13 个场景均附验证结果/)
+    const report = page.locator('.release-checks')
+    await report.locator('summary').click()
+    assert.match(await report.locator('tbody').innerText(), /请求达到频率限制/)
+    assert.equal(await report.locator('.counters b').first().innerText(), '214 / 214')
+    assert.match(await comparisons.locator('.question').innerText(), /Spring AI/)
+    await comparisons.locator('select').selectOption('resume')
+    await comparisons.locator('.verified-case').getByText(/3 次返回 409，实际调用 1 次/).waitFor()
+    // 静态产物回归也可导出无租户内容的文档截图，供更新验收文档时核对。
+    if (process.env.AIC4J_TEST_PREVIEWS) {
+      await comparisons.screenshot({ path: path.join(process.env.AIC4J_TEST_PREVIEWS, 'docs-resume.png') })
+      await report.screenshot({ path: path.join(process.env.AIC4J_TEST_PREVIEWS, 'docs-summary.png') })
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await comparisons.getByText('恢复原请求', { exact: true }).waitFor()
+    assert.ok(await comparisons.evaluate(function (node) { return node.scrollWidth <= node.clientWidth + 1 }))
+    await page.setViewportSize({ width: 1440, height: 900 })
     await button('功能详解').click()
+    assert.equal(await page.locator('.feature-item').count(), 175)
+    await page.locator('#feature-reference-search').fill('待办恢复与撤权')
+    await page.locator('.feature-item').getByText(/approvalAllowed/).waitFor()
+    await page.locator('#feature-reference-search').fill('语义检索')
+    assert.ok(await page.locator('.feature-item').count() > 0)
     await button('技能库').click()
     await button('第三方接入').click()
     await page.locator('.docs pre').filter({ hasText: 'event:progress' }).waitFor()
     await page.locator('.docs code').filter({ hasText: '/api/open/v1/pending' }).waitFor()
-    console.log('PASS 14 个节点技术文档、7 场景及各文档页签')
+    console.log('PASS 14 个节点技术文档、原 7 种对话场景、新 13 种接入对照、窄屏及各文档页签')
     // 接入凭据尚未返回时，章节也应立即可读。随后返回的数据不能抢回滚动位置。
     login = { ...owner, permissions: [...permissions, 'tenant.access.read'] }
     let releaseKeys

@@ -1,6 +1,6 @@
 # MySQL 数据库脚本
 
-[初始化脚本](schema.sql) 包含本版的 71 张表和 575 个字段。[字段字典](field_dictionary.md) 按表名列出用途、字段含义、默认值和状态编码。修改字段或枚举时，请同步更新初始化脚本、相关增量脚本、注释补丁和字典。
+[初始化脚本](schema.sql) 包含本版的 76 张表和 610 个字段。[字段字典](field_dictionary.md) 按表名列出用途、字段含义、默认值和状态编码。修改字段或枚举时，请同步更新初始化脚本、相关增量脚本、注释补丁和字典。
 
 ## 初始化和升级
 
@@ -16,9 +16,16 @@
 | 结构化知识表格、列与单元格 | [upgrade_rag_tables.sql](upgrade_rag_tables.sql) |
 | 自动导入、版本目标、OCR 断点 | [upgrade_rag_import_job.sql](upgrade_rag_import_job.sql)、[upgrade_rag_import_target.sql](upgrade_rag_import_target.sql)、[upgrade_rag_ocr_checkpoint.sql](upgrade_rag_ocr_checkpoint.sql) |
 | 第三方知识授权、行列范围 | [upgrade_rag_grant.sql](upgrade_rag_grant.sql)、[upgrade_rag_window.sql](upgrade_rag_window.sql) |
+| 对话模型路由、工具服务、挂载、按凭据授权和初始化标记 | [upgrade_model_tools.sql](upgrade_model_tools.sql) |
 | 图编排校对策略、工具确认与执行记录 | [upgrade_graph_policy.sql](upgrade_graph_policy.sql)、[upgrade_tool_operation.sql](upgrade_tool_operation.sql) |
 
 启动时 `TenantMybatisConfig` 会核实历史租户，按需补建租户标识、重排序模型、默认实体和文档标签字段，并将对话模型与知识库编码的唯一索引调整为租户内唯一。旧业务表新增的 `tenant_id` 默认值 1 指历史租户 `aiLanggraph`。如果 ID 1 已被其他租户占用，启动会拒绝自动归属。
+
+### 本次模型与工具升级
+
+先核对连接目标并备份数据库与主密钥。在要升级的库使用 `upgrade_model_tools.sql` 补建五张表。该补丁只使用 `CREATE TABLE IF NOT EXISTS`，不覆盖原有的模型、密钥、挂载和历史记录。启用自动建表时，初始化脚本也包含这五张表。已有对话配置缺少路由时沿用原直连设置。
+
+首次启动按现有智能体、图执行和接入凭据权限补齐对应的租户工具权限上限，并写入初始化标记。不会自动修改普通成员角色或为现有第三方凭据授权工具。发布前请在角色和第三方接入页分别核对。回滚应用时保留新表和原记录，确认旧版不会绕过工具授权后才恢复外部入口。
 
 ## 更新已有表的中文注释
 
@@ -38,7 +45,7 @@ DDL 会隐式提交并取得元数据锁，建议在业务低峰执行。遇到�
 
 隔离库回归中的 `SchemaCommentsIntegrationTest` 会核对实际表和字段、两份注释补丁及本字典，还会检查开关的 0/1 说明和默认租户的含义。它仅在指定本地随机测试库时启用。
 
-在目标库运行下列查询。本版标准库应返回 71 张表、575 个字段，两项缺失计数均为 0。查询只检查是否含中文。核对具体含义时，可在字段字典中查找 `enabled` 的 1 和 0、`OFFLINE` 的下线含义或 `chunk_strategy` 的分片策略。
+在目标库运行下列查询。本版标准库应返回 76 张表、610 个字段，两项缺失计数均为 0。查询只检查是否含中文。核对具体含义时，可在字段字典中查找 `enabled` 的 1 和 0、`OFFLINE` 的下线含义或 `chunk_strategy` 的分片策略。
 
 ```sql
 SELECT COUNT(DISTINCT t.TABLE_NAME) AS table_count,

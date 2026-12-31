@@ -118,16 +118,38 @@ class ConsoleAuthenticationFilterTest {
         assertFalse(denied.called); assertEquals(401, response.getStatus());
     }
 
-    /**
-     * 验证插件配置接口需要相应智能体权限。
-     * @throws Exception 测试准备或被测方法执行失败时交由测试框架报告。
-     */
-    @Test void pluginConfigurationRequiresAgentPermissions() throws Exception {
+    /** 单独的智能体查看权限不能读取服务端点，挂载权限也不能用于修改连接凭据。 */
+    @Test void pluginConfigurationRequiresAgentAndToolPermissions() throws Exception {
         ConsoleIdentity member = new ConsoleIdentity(10, 23, 23, "member", "TENANT_MEMBER", false, "session", "csrf-value");
         when(auth.authenticate("session-token")).thenReturn(member);
         when(permissions.effective(member)).thenReturn(Set.of("tenant.agents.read"));
+        assertEquals(403, run("GET", "/api/agents/9/plugins", "session-token", null, new Capture()).getStatus());
+        when(permissions.effective(member)).thenReturn(Set.of("tenant.agents.read", "tenant.tools.read"));
         assertEquals(200, run("GET", "/api/agents/9/plugins", "session-token", null, new Capture()).getStatus());
+        assertEquals(200, run("GET", "/api/tool-servers", "session-token", null, new Capture()).getStatus());
+        assertEquals(403, run("POST", "/api/tool-servers/6/probe", "session-token", "csrf-value", new Capture()).getStatus());
+        assertEquals(403, run("POST", "/api/agents/9/tool-bindings", "session-token", "csrf-value", new Capture()).getStatus());
+        when(permissions.effective(member)).thenReturn(Set.of("tenant.agents.write", "tenant.tools.read", "tenant.tools.bind"));
+        assertEquals(200, run("POST", "/api/agents/9/tool-bindings", "session-token", "csrf-value", new Capture()).getStatus());
         assertEquals(403, run("POST", "/api/agents/9/plugins", "session-token", "csrf-value", new Capture()).getStatus());
+        when(permissions.effective(member)).thenReturn(Set.of("tenant.agents.write", "tenant.tools.read", "tenant.tools.bind", "tenant.tools.write"));
+        assertEquals(200, run("POST", "/api/agents/9/plugins", "session-token", "csrf-value", new Capture()).getStatus());
+        assertEquals(200, run("POST", "/api/tool-servers/6/probe", "session-token", "csrf-value", new Capture()).getStatus());
+    }
+
+    /** 仅有凭据管理权限不得擅自授权工具；平台账号即使异常携带租户权限也不能访问。 */
+    @Test void toolGrantsNeedBothCapabilitiesAndTenantWorkspace() throws Exception {
+        ConsoleIdentity member = new ConsoleIdentity(10, 23, 23, "member", "TENANT_MEMBER", false, "session", "csrf-value");
+        when(auth.authenticate("session-token")).thenReturn(member);
+        when(permissions.effective(member)).thenReturn(Set.of("tenant.access.read", "tenant.access.write", "tenant.tools.read"));
+        assertEquals(200, run("GET", "/api/access-keys/1/tools", "session-token", null, new Capture()).getStatus());
+        assertEquals(403, run("PUT", "/api/access-keys/1/tools", "session-token", "csrf-value", new Capture()).getStatus());
+        when(permissions.effective(member)).thenReturn(Set.of("tenant.access.read", "tenant.access.write", "tenant.tools.read", "tenant.tools.grant"));
+        assertEquals(200, run("PUT", "/api/access-keys/1/tools", "session-token", "csrf-value", new Capture()).getStatus());
+        ConsoleIdentity platform = new ConsoleIdentity(1, 0, 0, "admin", "PLATFORM_ADMIN", false, "session", "csrf-value");
+        when(auth.authenticate("session-token")).thenReturn(platform);
+        when(permissions.effective(platform)).thenReturn(Set.of("tenant.tools.read", "tenant.tools.write"));
+        assertEquals(403, run("GET", "/api/tool-servers", "session-token", null, new Capture()).getStatus());
     }
 
     /**

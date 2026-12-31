@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS ai_memory_entry (
 ) DEFAULT CHARSET=utf8mb4 COMMENT='长期记忆条目表，按记忆库和用户标识保存记忆内容。';
 CREATE TABLE IF NOT EXISTS ai_agent (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '智能体主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '智能体名称',
- description VARCHAR(500) COMMENT '说明和描述；NULL=未设置', provider VARCHAR(30) NOT NULL COMMENT '模型服务商编码：DEMO=本地演示，DEEPSEEK=深度求索，GLM=智谱，BAILIAN=阿里云百炼',
+ description VARCHAR(500) COMMENT '说明和描述；NULL=未设置', provider VARCHAR(30) NOT NULL COMMENT '多模态服务商：DEEPSEEK=深度求索，OPENAI=OpenAI，NEW_API=自建兼容网关，EXTERNAL_GATEWAY=外部能力网关，OLLAMA=本地模型，OPENROUTER=多模型路由，GOOGLE_GEMINI=谷歌双子座，POLLINATIONS=Pollinations 聚合平台，MOONSHOT=月之暗面，SILICONFLOW=硅基流动，VOLCENGINE_ARK=火山方舟，HUNYUAN=腾讯混元，QIANFAN=百度千帆，MINIMAX=稀宇科技，XINGHUO=讯飞星火，ANTHROPIC=Claude 系列，XAI=Grok 系列，GROQ=Groq 推理服务，MISTRAL=法国 Mistral 模型，TOGETHER=Together AI 平台，PERPLEXITY=联网问答平台，COHERE=Cohere 语言模型，FIREWORKS=Fireworks AI 平台',
  model VARCHAR(120) NOT NULL COMMENT '厂商提供的模型标识或名称', prompt_id BIGINT COMMENT '绑定的提示词模板 ID；NULL=未设置', knowledge_id BIGINT COMMENT '关联的知识库 ID；NULL=未设置', memory_library_id BIGINT COMMENT '智能体绑定的默认记忆库 ID；NULL=未设置',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
@@ -45,11 +45,11 @@ CREATE TABLE IF NOT EXISTS aic4j_agent_plugin (
  tool_id VARCHAR(64) NOT NULL COMMENT '第三方请求使用的工具 ID',
  name VARCHAR(120) NOT NULL COMMENT '工具名称',
  description VARCHAR(1000) NOT NULL COMMENT '供模型判断使用时机的工具说明',
- protocol VARCHAR(32) NOT NULL COMMENT '工具协议：HTTP_JSON=JSON 接口，MCP_HTTP=可流式 HTTP MCP',
- endpoint_url VARCHAR(2000) NOT NULL COMMENT '管理员配置的工具服务地址',
- remote_name VARCHAR(120) COMMENT 'MCP 服务中的工具名称；HTTP_JSON 时为空',
+ protocol VARCHAR(32) NOT NULL COMMENT '工具协议：HTTP_JSON=独立 JSON 接口，MCP_HTTP=独立可流式 HTTP MCP，CATALOG=工具中心审核挂载',
+ endpoint_url VARCHAR(2000) NOT NULL COMMENT '管理员配置的工具服务地址；目录挂载为空字符串，调用时从服务中心读取',
+ remote_name VARCHAR(120) COMMENT '服务中的原始工具名称；独立 HTTP_JSON 接口为空',
  schema_json MEDIUMTEXT NOT NULL COMMENT '工具输入 JSON Schema',
- auth_cipher MEDIUMTEXT COMMENT '工具 Bearer 凭据密文；NULL=无凭据',
+ auth_cipher MEDIUMTEXT COMMENT '独立工具 Bearer 凭据密文；NULL=无凭据或由工具中心提供',
  enabled TINYINT NOT NULL DEFAULT 1 COMMENT '是否启用：1=启用，0=停用；默认 1',
  created_at DATETIME NOT NULL COMMENT '创建时间', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  UNIQUE KEY uk_aic4j_agent_plugin (tenant_id,agent_id,tool_id), INDEX idx_aic4j_tenant (tenant_id)
@@ -66,16 +66,16 @@ CREATE TABLE IF NOT EXISTS aic4j_agent_context_options (
  INDEX idx_aic4j_tenant (tenant_id)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='智能体上下文选项表，保存较早对话摘录开关。';
 CREATE TABLE IF NOT EXISTS aic4j_tool_model (
- id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '工具模型配置主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '工具模型配置名称', provider VARCHAR(30) NOT NULL COMMENT '模型服务商编码：DEMO=本地演示，DEEPSEEK=深度求索，GLM=智谱，BAILIAN=阿里云百炼',
- capability VARCHAR(16) NOT NULL COMMENT '工具能力：OCR=文档识别，ASR=语音识别，TTS=语音合成', key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥',
+ id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '工具模型配置主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '工具模型配置名称', provider VARCHAR(30) NOT NULL COMMENT '模型服务商编码：DEEPSEEK=深度求索，GLM=智谱，BAILIAN=阿里云百炼，OPENAI=OpenAI，NEW_API=自建兼容网关，EXTERNAL_GATEWAY=外部能力网关，OLLAMA=本地模型，OPENROUTER=多模型路由，GOOGLE_GEMINI=谷歌双子座，POLLINATIONS=Pollinations 聚合平台，MOONSHOT=月之暗面，SILICONFLOW=硅基流动，VOLCENGINE_ARK=火山方舟，HUNYUAN=腾讯混元，QIANFAN=百度千帆，MINIMAX=稀宇科技，XINGHUO=讯飞星火，ANTHROPIC=Claude 系列，XAI=Grok 系列，GROQ=Groq 推理服务，MISTRAL=法国 Mistral 模型，TOGETHER=Together AI 平台，PERPLEXITY=联网问答平台，COHERE=Cohere 语言模型，FIREWORKS=Fireworks AI 平台',
+ capability VARCHAR(16) NOT NULL COMMENT '工具能力：OCR=文档识别，ASR=语音识别，TTS=语音合成', key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥；空字符串表示待补充或该模型无需密钥',
  INDEX idx_aic4j_tool_capability (capability),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='工具模型配置表，保存文档解析和语音模型密文配置。';
 CREATE TABLE IF NOT EXISTS ai_model_config (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '对话模型配置主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '对话模型配置名称',
- provider VARCHAR(30) NOT NULL COMMENT '模型服务商编码：DEMO=本地演示，DEEPSEEK=深度求索，GLM=智谱，BAILIAN=阿里云百炼', model VARCHAR(120) NOT NULL COMMENT '厂商提供的模型标识或名称',
- key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥',
+ provider VARCHAR(30) NOT NULL COMMENT '检索服务商：BAILIAN=百炼向量与重排序，OPENAI=OpenAI 向量，GLM=智谱向量，NEW_API=自建兼容接口，OLLAMA=本地向量，EXTERNAL_GATEWAY=外部能力网关，SILICONFLOW=硅基流动，MISTRAL=法国 Mistral 模型，TOGETHER=Together AI 平台，FIREWORKS=Fireworks AI 平台，GOOGLE_GEMINI=谷歌双子座，VOLCENGINE_ARK=火山方舟，QIANFAN=百度千帆，OPENROUTER=多模型路由，COHERE=Cohere 重排序', model VARCHAR(120) NOT NULL COMMENT '厂商提供的模型标识或名称',
+ key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥；空字符串表示待补充或该模型无需密钥',
  UNIQUE KEY uk_model_provider_name (provider, model),
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
@@ -263,7 +263,7 @@ CREATE TABLE IF NOT EXISTS aic4j_kb_resource (
 CREATE TABLE IF NOT EXISTS aic4j_retrieval_model (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '检索模型配置主键 ID；自动递增', name VARCHAR(120) NOT NULL COMMENT '检索模型配置名称', model_type VARCHAR(20) NOT NULL COMMENT '检索模型类型：EMBEDDING=向量化，RERANK=重排序',
  provider VARCHAR(30) NOT NULL COMMENT '模型服务商编码：DEMO=本地演示，DEEPSEEK=深度求索，GLM=智谱，BAILIAN=阿里云百炼', model VARCHAR(120) NOT NULL COMMENT '厂商提供的模型标识或名称', base_url VARCHAR(500) NOT NULL COMMENT '服务连接地址',
- dimension INT COMMENT '向量维度；NULL=未设置', key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥', created_at DATETIME NOT NULL COMMENT '创建时间', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
+ dimension INT COMMENT '向量维度；NULL=未设置', key_ciphertext TEXT NOT NULL COMMENT '加密保存的模型 API 密钥；空字符串表示待补充或该模型无需密钥', created_at DATETIME NOT NULL COMMENT '创建时间', updated_at DATETIME NOT NULL COMMENT '最后更新时间',
  tenant_id BIGINT NOT NULL DEFAULT 1 COMMENT '所属租户 ID；1=aiLanggraph 历史租户；默认 1',
  INDEX idx_aic4j_tenant (tenant_id)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='检索模型配置表，保存向量化与重排序模型连接配置。';
@@ -334,7 +334,7 @@ CREATE TABLE IF NOT EXISTS aic4j_memory_migration (
 ) DEFAULT CHARSET=utf8mb4 COMMENT='历史记忆迁移审计和幂等记录';
 CREATE TABLE IF NOT EXISTS aic4j_security_audit (
  id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '安全审计记录主键 ID；自动递增', operator_id BIGINT NOT NULL COMMENT '执行管理操作的账号 ID', subject_tenant_id BIGINT NOT NULL COMMENT '操作者所属租户 ID；0=平台',
- target_tenant_id BIGINT NOT NULL COMMENT '管理操作或历史迁移的目标租户 ID', action VARCHAR(40) NOT NULL COMMENT '管理操作：TENANT_CREATE=创建租户，TENANT_ENABLE=启用租户，TENANT_DISABLE=停用租户，TENANT_ADMIN_CREATE=创建租户管理员，TENANT_ADMIN_ENABLE=启用租户管理员，TENANT_ADMIN_DISABLE=停用租户管理员，TENANT_ADMIN_PASSWORD_RESET=重置租户管理员密码，USER_CREATE=创建成员，USER_ENABLE=启用成员，USER_DISABLE=停用成员，USER_PASSWORD_RESET=重置成员密码，ROLE_CREATE=创建角色，ROLE_UPDATE=修改角色，ROLE_DELETE=删除角色，ROLE_GRANTS=角色授权，USER_ROLES=分配角色，TENANT_GRANTS=租户授权，PERMISSION_UPDATE=修改权限目录', target_id BIGINT COMMENT '管理操作涉及的目标记录 ID；NULL=未设置',
+ target_tenant_id BIGINT NOT NULL COMMENT '管理操作或历史迁移的目标租户 ID', action VARCHAR(40) NOT NULL COMMENT '管理操作：TENANT_CREATE=创建租户，TENANT_ENABLE=启用租户，TENANT_DISABLE=停用租户，TENANT_ADMIN_CREATE=创建租户管理员，TENANT_ADMIN_ENABLE=启用租户管理员，TENANT_ADMIN_DISABLE=停用租户管理员，TENANT_ADMIN_PASSWORD_RESET=重置租户管理员密码，USER_CREATE=创建成员，USER_ENABLE=启用成员，USER_DISABLE=停用成员，USER_PASSWORD_RESET=重置成员密码，ROLE_CREATE=创建角色，ROLE_UPDATE=修改角色，ROLE_DELETE=删除角色，ROLE_GRANTS=角色授权，USER_ROLES=分配角色，TENANT_GRANTS=租户授权，PERMISSION_UPDATE=修改权限目录，TOOL_SERVER_CREATE=创建工具服务，TOOL_SERVER_UPDATE=修改工具服务，TOOL_SERVER_DELETE=删除工具服务，TOOL_PROBE_OK=发现成功，TOOL_PROBE_FAILED=发现失败，TOOL_SELECTION=审核工具开关，TOOL_BIND=挂载目录工具，TOOL_UNBIND=移除挂载，TOOL_CREATE=创建独立工具，TOOL_UPDATE=更新独立工具，TOOL_GRANT=调整凭据工具授权', target_id BIGINT COMMENT '管理操作涉及的目标记录 ID；NULL=未设置',
  created_at DATETIME NOT NULL COMMENT '创建时间', INDEX idx_aic4j_security_audit (target_tenant_id,id)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='租户与账号管理操作审计';
 
@@ -658,3 +658,59 @@ CREATE TABLE IF NOT EXISTS aic4j_rag_window (
   PRIMARY KEY (id),
   UNIQUE KEY uk_rag_window (tenant_id,key_id,version_id)
 ) DEFAULT CHARSET=utf8mb4 COMMENT='第三方表格授权范围，与整版全文和整版统计互斥，更新人及时间见版本授权表';
+
+-- 模型接入与工具中心。仅新建扩展表，既有模型与单独挂载的工具无需迁移。
+CREATE TABLE IF NOT EXISTS aic4j_model_route (
+ id BIGINT NOT NULL PRIMARY KEY COMMENT '对话模型配置 ID，与 ai_model_config.id 一一对应',
+ tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端授权上下文提供',
+ engine VARCHAR(20) NOT NULL COMMENT '调用引擎：DIRECT=直接调用厂商协议，SPRING_AI=通过 Spring AI 客户端调用',
+ base_url VARCHAR(500) NOT NULL COMMENT '模型服务根地址，包含版本路径，不包含凭据和查询参数',
+ enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '路由开关：1=启用，0=停用；默认 1，缺密钥时仍不可调用',
+ tools_enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '函数调用能力：1=允许模型规划工具，0=仅使用文本规划；默认 1',
+ timeout_seconds INT NOT NULL DEFAULT 90 COMMENT '单次模型请求时限，单位秒，默认 90 秒，范围 5 至 180',
+ updated_at DATETIME(3) NOT NULL COMMENT '最近一次修改时间，精确到毫秒',
+ INDEX idx_model_route_tenant (tenant_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对话模型接入策略表，保存调用引擎、地址与超时策略。';
+
+CREATE TABLE IF NOT EXISTS aic4j_tool_server (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '工具服务主键 ID；自动递增',
+ tenant_id BIGINT NOT NULL COMMENT '所属租户 ID，由服务端授权上下文提供',
+ name VARCHAR(120) NOT NULL COMMENT '租户内唯一的工具服务名称',
+ description VARCHAR(500) NOT NULL COMMENT '工具服务说明；空字符串表示未填写',
+ protocol VARCHAR(20) NOT NULL COMMENT '连接协议：MCP_HTTP=可流式 HTTP，MCP_SSE=传统服务器推送事件，MCP_WS=双向 WebSocket，HTTP_JSON=普通 JSON 接口，LOCAL=平台内置工具',
+ endpoint_url VARCHAR(2000) NOT NULL COMMENT '服务端固定的调用地址，不含密钥；内置工具使用空字符串',
+ auth_type VARCHAR(16) NOT NULL COMMENT '认证方式：NONE=无凭据，BEARER=持有者令牌，API_KEY=指定请求头携带密钥',
+ auth_header VARCHAR(64) NOT NULL COMMENT 'API_KEY 认证使用的请求头名称，其他方式为空字符串',
+ auth_cipher TEXT NULL COMMENT '加密保存的服务凭据，NULL=未配置',
+ tools_json MEDIUMTEXT NOT NULL COMMENT '工具目录，含远端名称、说明、输入参数约束和开关；空数组表示未发现工具',
+ enabled TINYINT(1) NOT NULL DEFAULT 1 COMMENT '服务开关：1=启用，0=停用；默认 1；实际调用还需通过校验并开启具体工具',
+ verify_status VARCHAR(16) NOT NULL COMMENT '校验状态：UNTESTED=尚未测试，PASSED=已验证，FAILED=验证失败，MANUAL=手工登记的接口',
+ verified_at DATETIME(3) NULL COMMENT '上一次连通性检测时间；NULL=从未测试',
+ revision BIGINT NOT NULL DEFAULT 1 COMMENT '并发修改版本号，默认 1 表示首次保存；更新时递增，拒绝过期写入',
+ created_at DATETIME(3) NOT NULL COMMENT '创建时间，精确到毫秒',
+ updated_at DATETIME(3) NOT NULL COMMENT '最后修改时间，精确到毫秒',
+ UNIQUE KEY uk_tool_server_name (tenant_id, name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='租户工具中心，集中管理 MCP 服务、HTTP 接口、内置工具和已审核的工具目录。';
+
+CREATE TABLE IF NOT EXISTS aic4j_tool_binding (
+ id BIGINT NOT NULL PRIMARY KEY COMMENT '对应智能体工具挂载 ID，即 aic4j_agent_plugin.id',
+ tenant_id BIGINT NOT NULL COMMENT '挂载所属租户 ID，由服务端授权上下文提供',
+ server_id BIGINT NOT NULL COMMENT '当前租户的工具服务 ID',
+ signature CHAR(64) NOT NULL COMMENT '挂载时的服务、协议、地址、认证配置、工具名称、说明和输入约束摘要，发生变化须重新挂载',
+ INDEX idx_tool_binding_server (tenant_id,server_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='智能体与工具中心的挂载关系，凭据只保存在服务端配置中。';
+
+CREATE TABLE IF NOT EXISTS aic4j_access_tool_scope (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT '第三方工具授权记录主键 ID；自动递增',
+ tenant_id BIGINT NOT NULL COMMENT '授权所属租户 ID，由服务端授权上下文提供',
+ access_key_id BIGINT NOT NULL COMMENT '具体的第三方接入凭据 ID，独立于实体共享范围',
+ plugin_id BIGINT NOT NULL COMMENT '获准使用的智能体工具挂载 ID，移除挂载后授权失效',
+ created_at DATETIME(3) NOT NULL COMMENT '第三方获得该工具授权的时间',
+ UNIQUE KEY uk_access_tool_scope (tenant_id,access_key_id,plugin_id),
+ INDEX idx_access_tool_plugin (tenant_id,plugin_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='第三方工具授权白名单，按租户、接入凭据和工具挂载逐项授权。';
+
+CREATE TABLE IF NOT EXISTS aic4j_tool_permission_init (
+ id BIGINT NOT NULL PRIMARY KEY COMMENT '已完成工具中心权限初始化的租户 ID',
+ completed_at DATETIME NOT NULL COMMENT '首次初始化工具中心权限上限的时间，后续重启不再自动追加权限'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工具中心权限迁移标记，确保租户主动撤销的授权不会在重启后恢复。';

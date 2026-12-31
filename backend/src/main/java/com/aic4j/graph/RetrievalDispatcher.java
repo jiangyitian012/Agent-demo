@@ -105,9 +105,11 @@ final class RetrievalDispatcher {
      * @param actor 管理端身份，第三方调用时为空
      * @param knowledgeId 当前智能体绑定的库
      * @param tags 兼容接口要求的标签交集，已复制内外两层列表
+     * @param agentId 已经校验过的智能体标识
+     * @param modelVersion 当前对话模型版本，用于阻止检索中途切换路由
      * @param deadline 以 System.nanoTime 计量的统一截止时间
      */
-    record Scope(long tenant, ConsoleIdentity actor, long knowledgeId, List<List<String>> tags, long deadline) {
+    record Scope(long tenant, ConsoleIdentity actor, long knowledgeId, List<List<String>> tags, long agentId, String modelVersion, long deadline) {
         /**
          * 冻结主线程的访问范围，防止同一线程池被多租户并发复用时发生范围串用。
          * @param knowledgeId 仅复制本轮实际相关知识库的标签
@@ -119,7 +121,7 @@ final class RetrievalDispatcher {
             List<List<String>> source = ModelCallContext.knowledgeTagGroups(knowledgeId);
             if (source != null) for (List<String> group : source) frozen.add(List.copyOf(group));
             return new Scope(TenantContext.require(), ConsoleContext.optional(), knowledgeId,
-                    List.copyOf(frozen), System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
+                    List.copyOf(frozen), ModelCallContext.agentId(), ModelCallContext.modelVersion(), System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
         }
     }
 
@@ -140,6 +142,8 @@ final class RetrievalDispatcher {
                     ConsoleContext.clear();
                     if (scope.actor() != null) ConsoleContext.set(scope.actor());
                     try (ModelCallContext calls = ModelCallContext.open(null, null, null, false)) {
+                        ModelCallContext.bindAgent(scope.agentId());
+                        ModelCallContext.bindModelVersion(scope.modelVersion());
                         if ("knowledge".equals(branch) && !scope.tags().isEmpty())
                             calls.setKnowledgeTagGroups(Map.of(scope.knowledgeId(), scope.tags()));
                         Result result = operation.call();

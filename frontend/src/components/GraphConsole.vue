@@ -141,7 +141,7 @@ export default {
   </section>
   <div class="workspace">
     <section class="card chat-panel">
-      <div class="card-head"><div><h2>对话调试</h2><p>{{ currentAgent ? currentAgent.provider + ' / ' + currentAgent.model : '请选择智能体' }}</p></div><span class="live-dot">● 本地</span></div>
+      <div class="card-head"><div><h2>对话调试</h2><p>{{ currentAgent ? currentAgent.provider + ' / ' + currentAgent.model : '请选择智能体' }}</p></div><span v-if="result?.modelEngine" class="pill">{{ result.modelEngine === 'DEMO' ? '本地演示' : result.modelEngine === 'SPRING_AI' ? 'Spring AI' : '厂商直连' }}{{ result.modelToolsEnabled === false ? ' · 文本规划' : '' }}</span></div>
       <div class="settings"><label>智能体<select v-model="agentId" :disabled="locked" @change="reset"><option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option></select></label><label>实体 ID / userId<input v-model="userKey" :disabled="locked" @change="reset"></label></div>
       <details class="memory-entities"><summary>记忆实体字段（可选）</summary><input v-model="entitiesText" :disabled="locked" @change="reset" placeholder='例如 {"userId":"用户001"}'><p>切换实体字段后会自动创建新会话。</p></details>
       <div class="conversation">

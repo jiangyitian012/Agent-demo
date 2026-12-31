@@ -148,6 +148,8 @@ public class DashScopeApplicationServiceImpl implements DashScopeApplicationServ
         List<String> imageSources = stringList(input.path("image_list"), 10, 12 * 1024 * 1024, "image_list");
         Agent agent = agents.selectById(agentId);
         if (agent == null) throw new SecurityException("应用不存在或无权访问");
+        if (modelId != null && !modelId.isBlank() && !modelId.equals(agent.model))
+            throw new SecurityException("该应用只允许使用已绑定的模型");
         Map<String, MemoryMount> available = new TreeMap<String, MemoryMount>();
         for (MemoryMount mount : mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId)))
             available.put(String.valueOf(mount.libraryId), mount);
@@ -167,7 +169,7 @@ public class DashScopeApplicationServiceImpl implements DashScopeApplicationServ
         JsonNode tools = business.path("user_defined_params");
         if (!tools.isMissingNode() && !tools.isNull() && !tools.isObject())
             throw new IllegalArgumentException("user_defined_params 必须是对象");
-        Map<String, JsonNode> pluginParameters = plugins.validateParameters(agentId, tools);
+        Map<String, JsonNode> pluginParameters = plugins.validateParameters(agentId, accessKeyId, tools);
         Map<Long, List<List<String>>> knowledgeTags = knowledgeFilters(tools.path(KNOWLEDGE_TOOL), agent);
         if (tools.hasNonNull(MEMORY_TOOL) && !tools.path(MEMORY_TOOL).isObject())
             throw new IllegalArgumentException("记忆库工具参数必须是对象");

@@ -6,6 +6,22 @@ import java.util.Map;
 /** 模型调用服务。 */
 public interface ModelService {
     /**
+     * 已由服务端核实的知识问答目标。version 仅在进程内固定本次调用的凭据与路由，不返回给浏览器。
+     * @param provider 服务商编码
+     * @param model 厂商模型标识
+     * @param version 本轮执行期间的内部版本
+     */
+    record QuestionModel(String provider, String model, String version) {}
+
+    /**
+     * 知识问答开头校验用户明确选中的租户模型。未选择、已停用、换地址或跨租户均拒绝。
+     * @param id 对话模型配置 ID，0 表示明确选择本地演示
+     * @param target 管理端选择时展示的目标摘要，不包含密钥
+     * @return 已校验的模型和本轮版本
+     */
+    QuestionModel questionModel(long id, String target);
+
+    /**
      * 处理一次对话请求并返回对话结果。
      * @param provider 模型服务商。
      * @param model 服务商模型名称或标识。
@@ -60,10 +76,9 @@ public interface ModelService {
      * 运行当前对象的验证逻辑并返回结果。
      * @param provider 模型服务商。
      * @param model 服务商模型名称或标识。
-     * @param apiKey 接口键文本值。
      * @return 返回处理后的测试文本或标识。
      */
-    String test(String provider, String model, String apiKey);
+    String test(String provider, String model);
 
     /**
      * 查询厂商列表。

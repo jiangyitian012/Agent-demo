@@ -39,6 +39,7 @@ public class UserTokenServiceImpl implements UserTokenService {
     private final ExternalSubjectMapper subjectMapper;
     private final AgentMapper agents;
     private final TenantMapper tenants;
+    private final AccessRateLimiter rateLimiter;
     private final SecureRandom random = new SecureRandom();
 
     /**
@@ -50,13 +51,15 @@ public class UserTokenServiceImpl implements UserTokenService {
      * @param subjects 第三方实体命名空间管理服务。
      * @param subjectMapper 第三方实体隔离映射表对应的数据访问接口。
      * @param agents 智能体配置表，保存模型、提示词、知识库和记忆库绑定对应的数据访问接口。
+     * @param rateLimiter 第三方凭据和租户共用的请求频率校验器
      * @param tenants 租户主数据，停用时保留原有数据对应的数据访问接口。
      */
     public UserTokenServiceImpl(UserTokenMapper tokens, AccessKeyService keys, AccessKeyMapper keyMapper,
             AccessKeyScopeMapper scopes, ExternalSubjectService subjects, ExternalSubjectMapper subjectMapper,
-            AgentMapper agents, TenantMapper tenants) {
+            AgentMapper agents, TenantMapper tenants, AccessRateLimiter rateLimiter) {
         this.tokens = tokens; this.keys = keys; this.keyMapper = keyMapper; this.scopes = scopes;
         this.subjects = subjects; this.subjectMapper = subjectMapper; this.agents = agents; this.tenants = tenants;
+        this.rateLimiter = rateLimiter;
     }
 
     /**
@@ -90,12 +93,22 @@ public class UserTokenServiceImpl implements UserTokenService {
     }
 
     /**
-     * 校验用户令牌服务Impl操作并确认是否满足约束。
-     * @param authorization 调用方身份凭证。
-     * @param agentId 智能体标识。
-     * @return 返回本次处理得到的用户令牌服务Impl操作对象或结果。
+     * 校验终端用户身份并消耗签发凭据的一次额度。
+     * @param authorization 原始用户令牌
+     * @param agentId 当前请求的智能体编号
+     * @return 绑定租户、终端用户、接入凭据和记忆命名空间的可信身份
      */
     public Identity authenticate(String authorization, long agentId) {
+        Identity identity = verify(authorization, agentId);
+        rateLimiter.acquire(identity.accessKeyId());
+        return identity;
+    }
+
+    /**
+     * 从令牌摘要查询签发记录，依次校验有效期、原始凭据、租户、智能体及用户映射。
+     * 撤销操作也要经过完整身份验证，但不受已用尽的普通业务额度阻挡。
+     */
+    private Identity verify(String authorization, long agentId) {
         if (authorization == null || !authorization.startsWith("Bearer ")) throw invalid();
         String secret = authorization.substring(7);
         if (!secret.startsWith("aic4ju_") || secret.length() != 50) throw invalid();
@@ -105,11 +118,9 @@ public class UserTokenServiceImpl implements UserTokenService {
         AccessKey key = keyMapper.selectForAuthentication(token.accessKeyHash);
         if (key == null || !Objects.equals(key.id, token.accessKeyId) || !Objects.equals(key.agentId, token.agentId)
                 || !Objects.equals(key.tenantId, token.tenantId)) throw invalid();
-        if (token.tenantId == null || token.tenantId < 0) throw invalid();
-        if (token.tenantId != 0) {
-            Tenant tenant = tenants.selectById(token.tenantId);
-            if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw invalid();
-        }
+        if (token.tenantId == null || token.tenantId <= 0) throw invalid();
+        Tenant tenant = tenants.selectById(token.tenantId);
+        if (tenant == null || !Boolean.TRUE.equals(tenant.enabled)) throw invalid();
         TenantContext.set(token.tenantId);
         if (agents.selectById(agentId) == null) throw invalid();
         AccessKeyScope scope = scopes.selectById(key.id);
@@ -121,13 +132,13 @@ public class UserTokenServiceImpl implements UserTokenService {
     }
 
     /**
-     * 删除或清理用户令牌服务Impl操作。
+     * 立即撤销当前用户令牌，不影响同一用户的其他令牌。
      * @param authorization 调用方身份凭证。
      * @param agentId 智能体标识。
      */
     @Transactional
     public void revoke(String authorization, long agentId) {
-        Identity identity = authenticate(authorization, agentId);
+        Identity identity = verify(authorization, agentId);
         UserToken token = tokens.selectById(identity.tokenId());
         if (token == null) throw invalid();
         token.revoked = true;

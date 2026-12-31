@@ -1,5 +1,6 @@
 package com.aic4j.service;
 
+import com.aic4j.entity.Document;
 import com.aic4j.model.KnowledgePreparedUpload;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
@@ -65,6 +66,14 @@ public interface KnowledgeManagementService {
      * @return 保存后的文档信息
      */
     Map<String, Object> saveDocument(Long id, JsonNode body);
+
+    /**
+     * 将通用目录提交的纯文本放入正常的知识版本流程，原有接口仍返回文档对象。
+     * @param id 新建时为 null，更新时为当前租户下的文档编号
+     * @param input 文档名称、知识库及原文
+     * @return 写入草稿后的文档
+     */
+    Document saveTextDraft(Long id, Document input);
 
     /**
      * 对已有文档按新配置重新分片并生成预览，不直接发布版本。

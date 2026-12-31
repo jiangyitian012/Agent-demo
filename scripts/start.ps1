@@ -27,7 +27,12 @@ if ($listeners.LocalPort -contains 18112) { throw '前端端口 18112 已被占�
 
 $javaExecutable = (Get-Command java.exe -ErrorAction Stop).Source
 $npmExecutable = (Get-Command npm.cmd -ErrorAction Stop).Source
-$backendOptions = @{FilePath=$javaExecutable; ArgumentList=@('-jar', $jarPath); WorkingDirectory=$backendPath; WindowStyle='Hidden'; PassThru=$true; RedirectStandardOutput=(Join-Path $runtimePath 'backend.out.log'); RedirectStandardError=(Join-Path $runtimePath 'backend.err.log')}
+# 本地开发时额外读取未提交的配置，发布包不内嵌个人数据库口令。工作目录固定为 backend。
+$backendArguments = @('-jar', $jarPath)
+if (-not $env:SPRING_CONFIG_ADDITIONAL_LOCATION -and (Test-Path -LiteralPath (Join-Path $backendPath 'src\main\resources\application.yml'))) {
+    $backendArguments += '--spring.config.additional-location=file:./src/main/resources/application.yml'
+}
+$backendOptions = @{FilePath=$javaExecutable; ArgumentList=$backendArguments; WorkingDirectory=$backendPath; WindowStyle='Hidden'; PassThru=$true; RedirectStandardOutput=(Join-Path $runtimePath 'backend.out.log'); RedirectStandardError=(Join-Path $runtimePath 'backend.err.log')}
 $frontendOptions = @{FilePath=$npmExecutable; ArgumentList=@('run', 'dev'); WorkingDirectory=$frontendPath; WindowStyle='Hidden'; PassThru=$true; RedirectStandardOutput=(Join-Path $runtimePath 'frontend.out.log'); RedirectStandardError=(Join-Path $runtimePath 'frontend.err.log')}
 $backend = Start-Process @backendOptions
 $frontend = Start-Process @frontendOptions

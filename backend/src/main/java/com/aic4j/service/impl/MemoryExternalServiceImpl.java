@@ -17,6 +17,7 @@ import java.util.*;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 /**
  * 第三方长期记忆服务：在已认证智能体的挂载和规则范围内处理实体记忆。
@@ -85,7 +86,7 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
      * @return 与当前实体及规则范围相符的请求事件视图
      * @throws IllegalArgumentException 幂等键、规则列表或输入字段不符合要求时抛出
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> add(
             long agentId, long libraryId, String key, JsonNode input, boolean async) {
         String entity = entity(input);
@@ -243,7 +244,7 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
      * @param entryId 待更新条目标识
      * @param input 当前实体标识和要修改的字段
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void update(long agentId, long libraryId, long entryId, JsonNode input) {
         authorizedEntry(agentId, libraryId, entryId, input);
         memory.updateEntry(libraryId, entryId, input);
@@ -257,7 +258,7 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
      * @param entryId 待删除条目标识
      * @param input 包含当前实体标识的请求数据
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(long agentId, long libraryId, long entryId, JsonNode input) {
         authorizedEntry(agentId, libraryId, entryId, input);
         memory.deleteEntry(libraryId, entryId);
@@ -272,7 +273,7 @@ public class MemoryExternalServiceImpl implements MemoryExternalService {
      * @param input 包含当前实体标识的请求数据
      * @return 受影响的记忆条目数
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public int forget(long agentId, long libraryId, JsonNode input) {
         String entity = entity(input);
         Set<Long> allowed = allowedRules(agentId, libraryId, true);

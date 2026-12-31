@@ -13,8 +13,6 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.networknt.schema.SchemaRegistry;
-import com.networknt.schema.SpecificationVersion;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -28,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 按租户和智能体管理工具；实际调用只允许模型选择已挂载工具。 */
 @Service
 public class AgentPluginServiceImpl implements AgentPluginService {
+    private final ToolDirectory directory;
     private final AgentPluginMapper plugins;
     private final AgentMapper agents;
     private final ModelService models;
@@ -36,7 +35,6 @@ public class AgentPluginServiceImpl implements AgentPluginService {
     private final ObjectMapper json;
     private final SkillRuntimeService skills;
     private final SkillSandboxService sandbox;
-    private final SchemaRegistry schemas = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
 
     /**
      * 注入智能体工具、模型、远程调用、技能和脚本沙箱依赖。
@@ -47,10 +45,13 @@ public class AgentPluginServiceImpl implements AgentPluginService {
      * @param remote 执行远程插件请求的安全客户端
      * @param json 处理 JSON 序列化和解析的工具。
      * @param skills 技能选择、执行授权和运行记录服务。
+     * @param directory 工具中心挂载与访问授权校验
      * @param sandbox 技能脚本沙箱执行服务。
      */
     public AgentPluginServiceImpl(AgentPluginMapper plugins, AgentMapper agents, ModelService models,
-            SecretCipher cipher, SafeRemoteClient remote, ObjectMapper json, SkillRuntimeService skills, SkillSandboxService sandbox) {
+            SecretCipher cipher, SafeRemoteClient remote, ObjectMapper json, SkillRuntimeService skills, SkillSandboxService sandbox,
+            ToolDirectory directory) {
+        this.directory = directory;
         this.plugins = plugins; this.agents = agents; this.models = models; this.cipher = cipher;
         this.transport = new PluginTransport(remote, cipher, json);
         this.json = json; this.skills = skills; this.sandbox = sandbox;
@@ -83,6 +84,9 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         if (body == null || !body.isObject()) throw new IllegalArgumentException("插件配置格式无效");
         AgentPlugin plugin = id == null ? new AgentPlugin() : requirePlugin(agentId, id);
         if (id == null && configured(agentId, false).size() >= 20) throw new IllegalArgumentException("一个智能体最多挂载 20 个工具");
+        if ("CATALOG".equals(plugin.protocol)) throw new IllegalArgumentException("目录挂载请在工具中心维护后重新挂载");
+        String previousUrl = plugin.endpointUrl;
+        String previousProtocol = plugin.protocol;
         plugin.agentId = agentId;
         plugin.toolId = required(body, "toolId", 64);
         if (!plugin.toolId.matches("[A-Za-z0-9_-]{1,64}") || plugin.toolId.startsWith("builtin_tools_"))
@@ -98,16 +102,10 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         plugin.remoteName = "MCP_HTTP".equals(plugin.protocol) ? required(body, "remoteName", 120) : null;
         if (plugin.remoteName != null && !plugin.remoteName.matches("[A-Za-z0-9_.-]{1,120}"))
             throw new IllegalArgumentException("MCP 工具名称格式无效");
-        JsonNode schema = body.path("schema");
-        if (!schema.isObject() || !"object".equals(schema.path("type").asText()) || !schema.path("properties").isObject())
-            throw new IllegalArgumentException("输入 Schema 须为包含 properties 的 object");
-        try {
-            if (json.writeValueAsString(schema).length() > 20000) throw new IllegalArgumentException("输入 Schema 超过 20000 字符");
-            checkReferences(schema, 0);
-            schemas.getSchema(schema).initializeValidators();
-            plugin.schemaJson = json.writeValueAsString(schema);
-        } catch (IllegalArgumentException error) { throw error; }
-        catch (Exception error) { throw new IllegalArgumentException("输入 Schema 无效"); }
+        plugin.schemaJson = ToolDefinitions.schema(body.path("schema")).toString();
+        if (plugin.authCipher != null && (!plugin.endpointUrl.equals(previousUrl) || !plugin.protocol.equals(previousProtocol))
+                && body.path("authToken").asText("").isBlank() && !body.path("clearAuth").asBoolean(false))
+            throw new IllegalArgumentException("变更工具地址或协议须重新输入凭据或明确清空");
         if (body.hasNonNull("authToken")) {
             String token = body.path("authToken").asText();
             if (token.length() > 2000 || token.contains("\r") || token.contains("\n")) throw new IllegalArgumentException("插件凭据格式无效");
@@ -117,7 +115,11 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         plugin.enabled = !body.has("enabled") || body.path("enabled").asBoolean(false);
         plugin.updatedAt = LocalDateTime.now();
         if (id == null) { plugin.createdAt = plugin.updatedAt; plugins.insert(plugin); }
-        else plugins.updateById(plugin);
+        else {
+            plugins.updateById(plugin);
+            directory.revoke(plugin.id);
+        }
+        directory.audit(id == null ? "TOOL_CREATE" : "TOOL_UPDATE", plugin.id);
         return view(plugin);
     }
 
@@ -128,21 +130,41 @@ public class AgentPluginServiceImpl implements AgentPluginService {
      * @param id 待检查的工具配置标识
      */
     @Transactional
-    public void delete(long agentId, long id) { plugins.deleteById(requirePlugin(agentId, id).id); }
+    public void delete(long agentId, long id) {
+        requirePlugin(agentId, id);
+        directory.detach(id);
+        plugins.deleteById(id);
+        directory.audit("TOOL_UNBIND", id);
+    }
+
+    /** 传入 NLU 的目录只保留允许使用的名称和描述，不暴露服务端点、凭据和无权访问的工具。 */
+    public List<Map<String, Object>> forAccess(long agentId, long keyId) {
+        requireAgent(agentId);
+        ToolDirectory.Scope scope = directory.scope(agentId, keyId);
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        for (AgentPlugin item : configured(agentId, true)) {
+            if (!scope.allows(item.id) || !directory.status(item).ready()) continue;
+            result.add(Map.of("toolId", item.toolId, "name", item.name, "description", item.description, "enabled", true));
+        }
+        return result;
+    }
 
     /**
      * 校验调用方提供的工具参数属于已启用的智能体工具，跳过内置知识和记忆工具参数。
      *
+     * @param keyId 由接入凭据或用户令牌认证得到的凭据编号
      * @param agentId 当前租户内的智能体标识
      * @param parameters 调用方提供的工具参数 JSON 对象
      * @return 工具标识到参数对象副本的映射
      */
-    public Map<String, JsonNode> validateParameters(long agentId, JsonNode parameters) {
+    public Map<String, JsonNode> validateParameters(long agentId, long keyId, JsonNode parameters) {
         Map<String, JsonNode> result = new LinkedHashMap<String, JsonNode>();
         if (parameters.isMissingNode() || parameters.isNull()) return result;
         if (!parameters.isObject() || parameters.size() > 32) throw new IllegalArgumentException("自定义工具参数格式无效");
         Map<String, AgentPlugin> available = new LinkedHashMap<String, AgentPlugin>();
-        for (AgentPlugin plugin : configured(agentId, true)) available.put(plugin.toolId, plugin);
+        ToolDirectory.Scope scope = directory.scope(agentId, keyId);
+        for (AgentPlugin plugin : configured(agentId, true))
+            if (scope.allows(plugin.id) && directory.status(plugin).ready()) available.put(plugin.toolId, plugin);
         Iterator<Map.Entry<String, JsonNode>> fields = parameters.fields();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
@@ -233,6 +255,8 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         List<String> allowed = skillRunId > 0 ? skills.allowedTools(skillRunId, agentId) : null;
         // 同时考虑智能体启用状态、本轮计划、用户确认以及技能声明的工具范围。
         for (AgentPlugin item : configured(agentId, true)) {
+            // 旧接口没有服务中心授权信息，严禁在这里执行目录挂载。
+            if ("CATALOG".equals(item.protocol)) continue;
             boolean planned = plannedToolIds == null || plannedToolIds.contains(item.toolId);
             boolean confirmed = plannedToolIds == null ? skillRunId == 0 || toolsConfirmed : toolsConfirmed;
             if (planned && confirmed && (allowed == null || allowed.contains(item.toolId))) enabled.add(item);
@@ -324,7 +348,7 @@ public class AgentPluginServiceImpl implements AgentPluginService {
                     ObjectNode merged = ((ObjectNode) arguments).deepCopy();
                     JsonNode supplied = parameters.get(plugin.toolId);
                     if (supplied != null) merged.setAll((ObjectNode) supplied);
-                    if (merged.toString().length() > 32000 || !schemas.getSchema(json.readTree(plugin.schemaJson)).validate(merged).isEmpty())
+                    if (merged.toString().length() > 32000 || !ToolDefinitions.accepts(json.readTree(plugin.schemaJson), merged))
                         throw new IllegalArgumentException("工具参数不符合已配置的输入 Schema");
                     String output = transport.invoke(plugin, merged, null);
                     if (skillRunId > 0) skills.recordStep(skillRunId, agentId, "TOOL", plugin.toolId, "SUCCESS");
@@ -337,28 +361,6 @@ public class AgentPluginServiceImpl implements AgentPluginService {
             return String.join("\n\n", outputs);
         } catch (IllegalArgumentException | IllegalStateException error) { throw error; }
         catch (Exception error) { throw new IllegalStateException("工具执行失败，请检查工具配置"); }
-    }
-
-    /**
-     * 递归检查输入 Schema 的嵌套深度，禁止外部引用和外部标识。
-     *
-     * @param node 待检查的输入 Schema 节点
-     * @param depth 当前递归深度
-     */
-    private void checkReferences(JsonNode node, int depth) {
-        if (depth > 16) throw new IllegalArgumentException("Schema 嵌套层级过深");
-        if (node.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
-            while (fields.hasNext()) {
-                Map.Entry<String, JsonNode> field = fields.next();
-                if (("$ref".equals(field.getKey()) || "$dynamicRef".equals(field.getKey()) || "$recursiveRef".equals(field.getKey()))
-                        && (!field.getValue().isTextual() || !field.getValue().asText().startsWith("#")))
-                    throw new IllegalArgumentException("Schema 不允许引用外部地址");
-                if ("$id".equals(field.getKey()) && (!field.getValue().isTextual() || !field.getValue().asText().startsWith("#")))
-                    throw new IllegalArgumentException("Schema 不允许声明外部标识");
-                checkReferences(field.getValue(), depth + 1);
-            }
-        } else if (node.isArray()) for (JsonNode item : node) checkReferences(item, depth + 1);
     }
 
     /**
@@ -432,7 +434,13 @@ public class AgentPluginServiceImpl implements AgentPluginService {
         try { result.put("schema", json.readTree(plugin.schemaJson)); }
         catch (Exception error) { throw new IllegalStateException("工具 Schema 读取失败"); }
         result.put("authConfigured", plugin.authCipher != null && !plugin.authCipher.isBlank());
-        result.put("enabled", plugin.enabled); result.put("updatedAt", plugin.updatedAt);
+        ToolDirectory.Status status = directory.status(plugin);
+        result.put("managed", "CATALOG".equals(plugin.protocol));
+        result.put("serverId", status.serverId());
+        result.put("serverName", status.serverName());
+        result.put("reason", status.reason());
+        result.put("enabled", status.ready());
+        result.put("updatedAt", plugin.updatedAt);
         return result;
     }
 }

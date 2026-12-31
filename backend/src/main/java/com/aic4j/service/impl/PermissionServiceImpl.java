@@ -39,6 +39,7 @@ public class PermissionServiceImpl implements PermissionService {
     private final TenantPermissionGrantMapper grants;
     private final RbacInitializationMapper initialized;
     private final SkillPermissionInitializationMapper skillInitialized;
+    private final ToolPermissionInitMapper toolInitialized;
     private final TenantMapper tenants;
     private final AdminUserMapper users;
     private final SecurityAuditMapper audits;
@@ -53,6 +54,7 @@ public class PermissionServiceImpl implements PermissionService {
      * @param userRoles 用户与角色关系访问接口
      * @param grants 平台授予租户的权限上限访问接口
      * @param initialized 租户权限初始化标记访问接口
+     * @param toolInitialized 工具权限一次性初始化标记，避免重启恢复已撤销的授权
      * @param skillInitialized 租户技能权限初始化标记访问接口
      * @param tenants 租户基本信息访问接口
      * @param users 管理端账号访问接口
@@ -61,10 +63,12 @@ public class PermissionServiceImpl implements PermissionService {
      */
     public PermissionServiceImpl(PermissionDefinitionMapper definitions, PermissionRoleMapper roles,
             RolePermissionMapper rolePermissions, UserRoleMapper userRoles, TenantPermissionGrantMapper grants,
-            RbacInitializationMapper initialized, SkillPermissionInitializationMapper skillInitialized, TenantMapper tenants, AdminUserMapper users,
+            RbacInitializationMapper initialized, SkillPermissionInitializationMapper skillInitialized,
+            ToolPermissionInitMapper toolInitialized, TenantMapper tenants, AdminUserMapper users,
             SecurityAuditMapper audits, TransactionTemplate transactions) {
         this.definitions = definitions; this.roles = roles; this.rolePermissions = rolePermissions;
         this.userRoles = userRoles; this.grants = grants; this.initialized = initialized; this.skillInitialized = skillInitialized;
+        this.toolInitialized = toolInitialized;
         this.tenants = tenants; this.users = users; this.audits = audits; this.transactions = transactions;
     }
 
@@ -81,7 +85,7 @@ public class PermissionServiceImpl implements PermissionService {
             row.plane = item.plane(); row.kind = item.kind(); row.groupName = item.group(); row.enabled = true; row.sortOrder = order++;
             try { definitions.insert(row); } catch (DuplicateKeyException concurrent) { /* 另一实例已注册。 */ }
         }
-        for (Tenant tenant : tenants.selectList(null)) { initializeTenant(tenant.id); initializeSkillPermissions(tenant.id); }
+        for (Tenant tenant : tenants.selectList(null)) { initializeTenant(tenant.id); initializeExtensionPermissions(tenant.id); }
     }
 
     /**
@@ -121,6 +125,7 @@ public class PermissionServiceImpl implements PermissionService {
                     marker.completedAt = LocalDateTime.now(); initialized.insert(marker);
                     SkillPermissionInitialization skillMarker = new SkillPermissionInitialization();
                     skillMarker.id = tenantId; skillMarker.completedAt = LocalDateTime.now(); skillInitialized.insert(skillMarker);
+                    markToolPermissions(tenantId);
                     return null;
                 }
             });
@@ -128,12 +133,12 @@ public class PermissionServiceImpl implements PermissionService {
     }
 
     /**
-     * 为旧租户一次性补充技能权限上限，依据已有智能体菜单、读写和图执行授权决定补充内容。
-     * 该初始化不修改成员角色；租户已存在技能权限初始化标记时跳过。
+     * 为旧租户一次性补充技能和工具权限上限，依据已有智能体菜单、读写和图执行授权决定补充内容。
+     * 该初始化不修改成员角色；两种权限分别记录初始化标记，跳过已有标记的部分。
      *
      * @param tenantId 要处理的租户标识
      */
-    private void initializeSkillPermissions(final long tenantId) {
+    private void initializeExtensionPermissions(final long tenantId) {
         final Long previous = TenantContext.optional();
         try {
             transactions.execute(new TransactionCallback<Void>()
@@ -146,19 +151,47 @@ public class PermissionServiceImpl implements PermissionService {
                  */
                 public Void doInTransaction(org.springframework.transaction.TransactionStatus status) {
                     Tenant locked = tenants.selectOne(new QueryWrapper<Tenant>().eq("id", tenantId).last("FOR UPDATE"));
-                    if (locked == null || skillInitialized.selectById(tenantId) != null) return null;
+                    if (locked == null) return null;
                     TenantContext.set(tenantId);
-                    if (hasTenantGrant("menu.tenant.agents")) addSkillGrant(tenantId, "menu.tenant.skills");
-                    if (hasTenantGrant("tenant.agents.read")) addSkillGrant(tenantId, "tenant.skills.read");
-                    if (hasTenantGrant("tenant.agents.write")) {
-                        addSkillGrant(tenantId, "tenant.skills.write"); addSkillGrant(tenantId, "tenant.skills.publish");
+                    if (toolInitialized.selectById(tenantId) == null) {
+                        if (hasTenantGrant("menu.tenant.agents")) addTenantGrant(tenantId, "menu.tenant.tools");
+                        if (hasTenantGrant("tenant.agents.read")) addTenantGrant(tenantId, "tenant.tools.read");
+                        if (hasTenantGrant("tenant.agents.write")) {
+                            addTenantGrant(tenantId, "tenant.tools.write");
+                            addTenantGrant(tenantId, "tenant.tools.bind");
+                        }
+                        if (hasTenantGrant("tenant.graph.run")) addTenantGrant(tenantId, "tenant.tools.use");
+                        if (hasTenantGrant("tenant.access.write") && hasTenantGrant("tenant.agents.read"))
+                            addTenantGrant(tenantId, "tenant.tools.grant");
+                        markToolPermissions(tenantId);
                     }
-                    if (hasTenantGrant("tenant.graph.run")) addSkillGrant(tenantId, "tenant.skills.run");
+                    if (skillInitialized.selectById(tenantId) != null) return null;
+                    if (hasTenantGrant("menu.tenant.agents")) addTenantGrant(tenantId, "menu.tenant.skills");
+                    if (hasTenantGrant("tenant.agents.read")) addTenantGrant(tenantId, "tenant.skills.read");
+                    if (hasTenantGrant("tenant.agents.write")) {
+                        addTenantGrant(tenantId, "tenant.skills.write"); addTenantGrant(tenantId, "tenant.skills.publish");
+                    }
+                    if (hasTenantGrant("tenant.graph.run")) addTenantGrant(tenantId, "tenant.skills.run");
                     SkillPermissionInitialization marker = new SkillPermissionInitialization();
                     marker.id = tenantId; marker.completedAt = LocalDateTime.now(); skillInitialized.insert(marker); return null;
                 }
             });
         } finally { restore(previous); }
+    }
+
+    /** 与租户授权变更处于同一事务。以后即使撤销权限，重启也不会补回。 */
+    private void markToolPermissions(long tenantId) {
+        ToolPermissionInit marker = new ToolPermissionInit();
+        marker.id = tenantId;
+        marker.completedAt = LocalDateTime.now();
+        toolInitialized.insert(marker);
+    }
+
+    /** 验证第三方调用是否仍在平台授予当前租户的能力范围内。 */
+    public boolean tenantAllows(String code) {
+        PermissionDefinition row = definitions.selectById(code);
+        return TenantContext.require() > 0 && row != null && "TENANT".equals(row.plane)
+                && Boolean.TRUE.equals(row.enabled) && hasTenantGrant(code);
     }
 
     /**
@@ -177,7 +210,7 @@ public class PermissionServiceImpl implements PermissionService {
      * @param tenantId 目标租户标识
      * @param code 要补充的技能权限编码
      */
-    private void addSkillGrant(long tenantId, String code) {
+    private void addTenantGrant(long tenantId, String code) {
         if (hasTenantGrant(code)) return;
         TenantPermissionGrant grant = new TenantPermissionGrant(); grant.tenantId = tenantId; grant.permissionCode = code; grants.insert(grant);
     }
@@ -534,6 +567,10 @@ public class PermissionServiceImpl implements PermissionService {
                 if (PermissionRegistry.find(read) != null && !codes.contains(read)) throw new IllegalArgumentException("维护权限需要同时授予对应查看权限：" + read);
             }
         }
+        if (codes.contains("tenant.tools.bind") && !codes.containsAll(List.of("tenant.agents.write", "tenant.tools.read")))
+            throw new IllegalArgumentException("挂载工具需要智能体维护和工具查看权限");
+        if (codes.contains("tenant.tools.grant") && !codes.containsAll(List.of("tenant.access.write", "tenant.tools.read")))
+            throw new IllegalArgumentException("第三方工具授权需要接入凭据管理和工具查看权限");
         if (codes.contains("tenant.knowledge.recall") && !codes.contains("tenant.knowledge.read"))
             throw new IllegalArgumentException("知识召回需要知识查看权限");
         if (codes.contains("tenant.graph.run") && (!codes.contains("tenant.agents.read")

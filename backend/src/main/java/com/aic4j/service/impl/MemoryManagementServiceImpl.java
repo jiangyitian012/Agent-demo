@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -51,7 +52,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     private final ModelService models;
     private final MemorySemanticService semantic;
     private final TransactionTemplate transactions;
-    private final Object[] locks = new Object[64];
+    private final MemoryWriteGuard writes;
 
     /**
      * 注入记忆库数据访问、加密载荷、模型、语义索引和事务处理组件。
@@ -74,6 +75,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param cipher 任务原话和临时上下文的加密组件
      * @param models 抽取记忆候选时使用的对话模型服务
      * @param semantic 记忆向量索引与排序服务
+     * @param writes 控制同租户、同库、同一实体的并发写入
      * @param transactionManager 用于构建显式事务模板的事务管理器
      */
     public MemoryManagementServiceImpl(
@@ -95,7 +97,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             SecretCipher cipher,
             ModelService models,
             MemorySemanticService semantic,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager, MemoryWriteGuard writes) {
         this.libraries = libraries;
         this.libraryMetadata = libraryMetadata;
         this.entries = entries;
@@ -115,7 +117,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         this.models = models;
         this.semantic = semantic;
         this.transactions = new TransactionTemplate(transactionManager);
-        for (int i = 0; i < locks.length; i++) locks[i] = new Object();
+        this.writes = writes;
     }
 
     /**
@@ -382,24 +384,24 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param entryId 条目标识数值。
      * @param body 当前请求 JSON 数据。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void updateEntry(long libraryId, long entryId, JsonNode body) {
         MemoryEntry item = entry(libraryId, entryId);
-        synchronized (lock(libraryId, item.userKey)) {
-            MemoryDetail detail = detail(item);
-            recordHistory(item, detail, "MANUAL_UPDATE");
-            item.content = required(body, "content", 1000);
-            entries.updateById(item);
-            semantic.remove(item.id);
-            detail.eventTime = optional(body, "eventTime", 80);
-            detail.eventState = body.path("eventState").asText("UNKNOWN");
-            if (!List.of("PLANNED", "DONE", "CANCELLED", "UNKNOWN").contains(detail.eventState))
-                throw new IllegalArgumentException("事件状态无效");
-            details.updateById(detail);
-            saveEventMeta(detail, LocalDateTime.now(), false);
-            audit(item, detail, "UPDATE", detail.status, detail.status, "MEMBER");
-            cancelTasks(libraryId, item.userKey);
-        }
+        writes.acquire(libraryId, item.userKey);
+        item = entry(libraryId, entryId);
+        MemoryDetail detail = detail(item);
+        recordHistory(item, detail, "MANUAL_UPDATE");
+        item.content = required(body, "content", 1000);
+        entries.updateById(item);
+        semantic.remove(item.id);
+        detail.eventTime = optional(body, "eventTime", 80);
+        detail.eventState = body.path("eventState").asText("UNKNOWN");
+        if (!List.of("PLANNED", "DONE", "CANCELLED", "UNKNOWN").contains(detail.eventState))
+            throw new IllegalArgumentException("事件状态无效");
+        details.updateById(detail);
+        saveEventMeta(detail, LocalDateTime.now(), false);
+        audit(item, detail, "UPDATE", detail.status, detail.status, "MEMBER");
+        cancelTasks(libraryId, item.userKey);
     }
 
     /**
@@ -442,39 +444,38 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param targetEntryId 人工选择的目标事件条目标识
      * @throws IllegalArgumentException 目标不符合实体、规则、时间或状态要求时抛出
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void resolveEvent(long libraryId, long entryId, long targetEntryId) {
         MemoryEntry initial = entry(libraryId, entryId);
         // 按记忆库与实体串行处理，并在锁内重新读取，避免并发修改导致关联到过期目标。
-        synchronized (lock(libraryId, initial.userKey)) {
-            MemoryEntry change = entry(libraryId, entryId);
-            MemoryDetail source = detail(change);
-            MemoryDeferredChange pending = deferredChanges.selectById(entryId);
-            requireResolvable(source, pending, change.content);
-            MemoryEntry target = entry(libraryId, targetEntryId);
-            MemoryDetail targetDetail = details.selectById(targetEntryId);
-            MemoryTask task = sourceTask(source);
-            if (!eligibleManualTarget(change, source, pending, task, target, targetDetail))
-                throw new IllegalArgumentException("目标事件不符合实体、规则或时间条件，请刷新后重试");
-            MemoryRule rule = rule(libraryId, source.ruleId);
-            if (!applyChange(
-                    task,
-                    rule,
-                    change.content,
-                    change.content,
-                    "EVENT",
-                    text(source.eventTime),
-                    pending.operation,
-                    text(pending.targetText),
-                    target.id,
-                    true)) throw new IllegalArgumentException("变更时间无效或事件已发生变化，请刷新后重试");
-            // 目标更新完成后，把待关联条目标为已替代，移除待处理上下文并留下操作审计。
-            source.status = "SUPERSEDED";
-            details.updateById(source);
-            deferredChanges.deleteById(source.id);
-            deferredContexts.deleteById(source.id);
-            audit(change, source, "MANUAL_RESOLVE", "DEFERRED", "SUPERSEDED", "MEMBER");
-        }
+        writes.acquire(libraryId, initial.userKey);
+        MemoryEntry change = entry(libraryId, entryId);
+        MemoryDetail source = detail(change);
+        MemoryDeferredChange pending = deferredChanges.selectById(entryId);
+        requireResolvable(source, pending, change.content);
+        MemoryEntry target = entry(libraryId, targetEntryId);
+        MemoryDetail targetDetail = details.selectById(targetEntryId);
+        MemoryTask task = sourceTask(source);
+        if (!eligibleManualTarget(change, source, pending, task, target, targetDetail))
+            throw new IllegalArgumentException("目标事件不符合实体、规则或时间条件，请刷新后重试");
+        MemoryRule rule = rule(libraryId, source.ruleId);
+        if (!applyChange(
+                task,
+                rule,
+                change.content,
+                change.content,
+                "EVENT",
+                text(source.eventTime),
+                pending.operation,
+                text(pending.targetText),
+                target.id,
+                true)) throw new IllegalArgumentException("变更时间无效或事件已发生变化，请刷新后重试");
+        // 目标更新完成后，把待关联条目标为已替代，移除待处理上下文并留下操作审计。
+        source.status = "SUPERSEDED";
+        details.updateById(source);
+        deferredChanges.deleteById(source.id);
+        deferredContexts.deleteById(source.id);
+        audit(change, source, "MANUAL_RESOLVE", "DEFERRED", "SUPERSEDED", "MEMBER");
     }
 
     /**
@@ -555,21 +556,21 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param libraryId 记忆库或知识库标识。
      * @param entryId 条目标识数值。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void confirmEntry(long libraryId, long entryId) {
         MemoryEntry item = entry(libraryId, entryId);
-        synchronized (lock(libraryId, item.userKey)) {
-            MemoryDetail detail = detail(item);
-            if (!"PENDING".equals(detail.status))
-                throw new IllegalArgumentException("只有待确认的条目可以确认");
-            if ("PROFILE".equals(detail.type) && singleField(detail)) replaceProfile(item, detail);
-            recordHistory(item, detail, "CONFIRM");
-            detail.status = "ACTIVE";
-            details.updateById(detail);
-            saveEventMeta(detail, LocalDateTime.now(), false);
-            audit(item, detail, "CONFIRM", "PENDING", "ACTIVE", "MEMBER");
-            cancelTasks(libraryId, item.userKey);
-        }
+        writes.acquire(libraryId, item.userKey);
+        item = entry(libraryId, entryId);
+        MemoryDetail detail = detail(item);
+        if (!"PENDING".equals(detail.status))
+            throw new IllegalArgumentException("只有待确认的条目可以确认");
+        if ("PROFILE".equals(detail.type) && singleField(detail)) replaceProfile(item, detail);
+        recordHistory(item, detail, "CONFIRM");
+        detail.status = "ACTIVE";
+        details.updateById(detail);
+        saveEventMeta(detail, LocalDateTime.now(), false);
+        audit(item, detail, "CONFIRM", "PENDING", "ACTIVE", "MEMBER");
+        cancelTasks(libraryId, item.userKey);
     }
 
     /**
@@ -577,10 +578,40 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param libraryId 记忆库或知识库标识。
      * @param entryId 条目标识数值。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteEntry(long libraryId, long entryId) {
         MemoryEntry item = entry(libraryId, entryId);
-        synchronized (lock(libraryId, item.userKey)) {
+        writes.acquire(libraryId, item.userKey);
+        item = entry(libraryId, entryId);
+        MemoryDetail detail = detail(item);
+        audit(item, detail, "DELETE", detail.status, "DELETED", "MEMBER");
+        entries.deleteById(item.id);
+        details.deleteById(item.id);
+        semantic.remove(item.id);
+        eventMetadata.deleteById(item.id);
+        deferredChanges.deleteById(item.id);
+        deferredContexts.deleteById(item.id);
+        deleteHistory(libraryId, item.id);
+        cancelTasks(libraryId, item.userKey);
+    }
+
+    /**
+     * 删除或清理主体。
+     * @param libraryId 记忆库或知识库标识。
+     * @param userKey 当前用户或记忆实体的标识。
+     * @return 返回转换或统计得到的数值。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public int forgetSubject(long libraryId, String userKey) {
+        library(libraryId);
+        MemoryEntityId.require(userKey);
+        writes.acquire(libraryId, userKey);
+        List<MemoryEntry> items =
+                entries.selectList(
+                        new QueryWrapper<MemoryEntry>()
+                                .eq("library_id", libraryId)
+                                .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", userKey));
+        for (MemoryEntry item : items) {
             MemoryDetail detail = detail(item);
             audit(item, detail, "DELETE", detail.status, "DELETED", "MEMBER");
             entries.deleteById(item.id);
@@ -590,40 +621,9 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             deferredChanges.deleteById(item.id);
             deferredContexts.deleteById(item.id);
             deleteHistory(libraryId, item.id);
-            cancelTasks(libraryId, item.userKey);
         }
-    }
-
-    /**
-     * 删除或清理主体。
-     * @param libraryId 记忆库或知识库标识。
-     * @param userKey 当前用户或记忆实体的标识。
-     * @return 返回转换或统计得到的数值。
-     */
-    @Transactional
-    public int forgetSubject(long libraryId, String userKey) {
-        library(libraryId);
-        MemoryEntityId.require(userKey);
-        synchronized (lock(libraryId, userKey)) {
-            List<MemoryEntry> items =
-                    entries.selectList(
-                            new QueryWrapper<MemoryEntry>()
-                                    .eq("library_id", libraryId)
-                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", userKey));
-            for (MemoryEntry item : items) {
-                MemoryDetail detail = detail(item);
-                audit(item, detail, "DELETE", detail.status, "DELETED", "MEMBER");
-                entries.deleteById(item.id);
-                details.deleteById(item.id);
-                semantic.remove(item.id);
-                eventMetadata.deleteById(item.id);
-                deferredChanges.deleteById(item.id);
-                deferredContexts.deleteById(item.id);
-                deleteHistory(libraryId, item.id);
-            }
-            cancelTasks(libraryId, userKey);
-            return items.size();
-        }
+        cancelTasks(libraryId, userKey);
+        return items.size();
     }
 
     /**
@@ -636,22 +636,21 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @return 成功删除的记忆条目数
      * @throws MemoryAccessDeniedException 授权范围未覆盖该实体全部记忆时抛出
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public int forgetExternal(long libraryId, String entityId, Set<Long> allowedRules) {
-        synchronized (lock(libraryId, entityId)) {
-            for (MemoryEntry item :
-                    entries.selectList(
-                            new QueryWrapper<MemoryEntry>()
-                                    .eq("library_id", libraryId)
-                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", entityId))) {
-                MemoryDetail detail = details.selectById(item.id);
-                if (detail == null
-                        || detail.ruleId == null
-                        || !allowedRules.contains(detail.ruleId))
-                    throw new MemoryAccessDeniedException("挂载规则未覆盖该实体的全部记忆，不能整体清除");
-            }
-            return forgetSubject(libraryId, entityId);
+        writes.acquire(libraryId, entityId);
+        for (MemoryEntry item :
+                entries.selectList(
+                        new QueryWrapper<MemoryEntry>()
+                                .eq("library_id", libraryId)
+                                .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", entityId))) {
+            MemoryDetail detail = details.selectById(item.id);
+            if (detail == null
+                    || detail.ruleId == null
+                    || !allowedRules.contains(detail.ruleId))
+                throw new MemoryAccessDeniedException("挂载规则未覆盖该实体的全部记忆，不能整体清除");
         }
+        return forgetSubject(libraryId, entityId);
     }
 
     /**
@@ -751,11 +750,13 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 || item.payloadCipher == null
                 || item.expiresAt.isBefore(LocalDateTime.now()))
             throw new IllegalArgumentException("任务不存在、尚未失败或输入已过期");
-        item.status = "PENDING";
-        item.errorCode = "";
-        item.attemptCount = 0;
-        item.updatedAt = LocalDateTime.now();
-        tasks.updateById(item);
+        // 两次重试并发时只允许一次从 FAILED 改回 PENDING，避免覆盖已领取或已取消的任务。
+        int changed = tasks.update(null, new UpdateWrapper<MemoryTask>()
+                .eq("id", taskId).eq("library_id", libraryId).eq("status", "FAILED")
+                .gt("expires_at", LocalDateTime.now()).isNotNull("payload_cipher")
+                .set("status", "PENDING").set("error_code", "").set("attempt_count", 0)
+                .set("updated_at", LocalDateTime.now()));
+        if (changed != 1) throw new com.aic4j.service.MemoryConflictException("任务状态已变化，请刷新后重试");
     }
 
     /**
@@ -940,8 +941,9 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         boolean includeHistory = includeHistorical == null ? asksForMemoryHistory(query) : includeHistorical.booleanValue();
         if (trace != null) trace.put("includeHistory", includeHistory);
         // 优先使用显式挂载；兼容旧配置时才为智能体原有记忆库构造隐式挂载。
+        // 多库挂载按库编号取得实体锁，避免两个智能体以相反顺序等待对方。
         List<MemoryMount> bindings =
-                mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId));
+                mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId).orderByAsc("library_id"));
         if (bindings.isEmpty() && agent.memoryLibraryId != null) {
             MemoryMount implicit = new MemoryMount();
             implicit.libraryId = agent.memoryLibraryId;
@@ -1118,7 +1120,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param previousUserMessages 近期用户原话；只有会话中实体唯一时才用于事件指代解析
      * @return 已创建任务的记忆库、任务、来源和状态信息
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Map<String, Object>> enqueue(
             long agentId,
             String userKey,
@@ -1135,14 +1137,15 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param sourceId 与会话、主体和请求绑定的唯一轮次标识，不能由前端任意指定
      * @return 本轮新建或已经存在的抽取任务
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Map<String, Object>> enqueueTurn(long agentId, String userKey, String sessionId,
             String message, Map<String, String> memoryEntities, List<String> previousUserMessages, String sourceId) {
         Agent agent = agents.selectById(agentId);
         List<Map<String, Object>> created = new ArrayList<Map<String, Object>>();
         if (agent == null) return created;
+        // 多库挂载按库编号取得实体锁，避免两个智能体以相反顺序等待对方。
         List<MemoryMount> bindings =
-                mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId));
+                mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId).orderByAsc("library_id"));
         if (bindings.isEmpty() && agent.memoryLibraryId != null) {
             MemoryMount implicit = new MemoryMount();
             implicit.libraryId = agent.memoryLibraryId;
@@ -1162,6 +1165,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             if (!"READ_WRITE".equals(binding.accessMode)) continue;
             String entityId = entityId(binding, userKey, memoryEntities);
             if (entityId == null) continue;
+            writes.acquire(binding.libraryId, entityId);
             JsonNode ids = parse(binding.ruleIdsJson);
             for (MemoryRule rule :
                     rules.selectList(
@@ -1169,55 +1173,53 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 boolean selected = ids.isEmpty();
                 for (JsonNode id : ids) if (id.asLong() == rule.id) selected = true;
                 if (!selected) continue;
-                synchronized (lock(binding.libraryId, entityId)) {
-                    // 只查询完全相同的主体与规则，避免把其他用户的任务状态泄露给本次调用。
-                    MemoryTask previousTask = tasks.selectOne(new QueryWrapper<MemoryTask>()
-                            .eq("agent_id", agentId).eq("library_id", binding.libraryId).eq("rule_id", rule.id)
-                            .eq("user_key", entityId).eq("source_id", sourceId).last("LIMIT 1"));
-                    if (previousTask != null) {
-                        created.add(Map.of("libraryId", binding.libraryId, "taskId", previousTask.id,
-                                "sourceId", sourceId, "status", previousTask.status));
-                        continue;
-                    }
-                    MemoryTask task = new MemoryTask();
-                    task.libraryId = binding.libraryId;
-                    task.agentId = agentId;
-                    task.ruleId = rule.id;
-                    task.userKey = entityId;
-                    task.sourceId = sourceId;
-                    task.status = "PENDING";
-                    task.attemptCount = 0;
-                    task.resultCount = 0;
-                    task.createdAt = LocalDateTime.now();
-                    task.updatedAt = task.createdAt;
-                    task.expiresAt = task.createdAt.plusHours(24);
-                    List<String> previous = new ArrayList<String>();
-                    // 仅有一个明确实体时，才让该实体使用当前会话原话解析事件指代。
-                    if (sessionEntities.size() == 1 && sessionEntities.contains(entityId) && previousUserMessages != null) {
-                        for (String text : previousUserMessages)
-                            if (text != null && !text.isBlank() && text.length() <= 4000)
-                                previous.add(text);
-                        while (previous.size() > 3) previous.remove(0);
-                    }
-                    // 原话、会话标识和近期上下文作为加密载荷保存，后台再解密处理。
-                    try {
-                        task.payloadCipher =
-                                cipher.encrypt(
-                                        json.writeValueAsString(
-                                                Map.of(
-                                                        "message",
-                                                        message,
-                                                        "sessionId",
-                                                        sessionId,
-                                                        "previousUserMessages",
-                                                        previous)));
-                    } catch (Exception error) {
-                        throw new IllegalStateException("无法保存记忆抽取任务", error);
-                    }
-                    tasks.insert(task);
-                    created.add(Map.of("libraryId", task.libraryId, "taskId", task.id,
-                            "sourceId", task.sourceId, "status", task.status));
+                // 只查询完全相同的主体与规则，避免把其他用户的任务状态泄露给本次调用。
+                MemoryTask previousTask = tasks.selectOne(new QueryWrapper<MemoryTask>()
+                        .eq("agent_id", agentId).eq("library_id", binding.libraryId).eq("rule_id", rule.id)
+                        .eq("user_key", entityId).eq("source_id", sourceId).last("LIMIT 1"));
+                if (previousTask != null) {
+                    created.add(Map.of("libraryId", binding.libraryId, "taskId", previousTask.id,
+                            "sourceId", sourceId, "status", previousTask.status));
+                    continue;
                 }
+                MemoryTask task = new MemoryTask();
+                task.libraryId = binding.libraryId;
+                task.agentId = agentId;
+                task.ruleId = rule.id;
+                task.userKey = entityId;
+                task.sourceId = sourceId;
+                task.status = "PENDING";
+                task.attemptCount = 0;
+                task.resultCount = 0;
+                task.createdAt = LocalDateTime.now();
+                task.updatedAt = task.createdAt;
+                task.expiresAt = task.createdAt.plusHours(24);
+                List<String> previous = new ArrayList<String>();
+                // 仅有一个明确实体时，才让该实体使用当前会话原话解析事件指代。
+                if (sessionEntities.size() == 1 && sessionEntities.contains(entityId) && previousUserMessages != null) {
+                    for (String text : previousUserMessages)
+                        if (text != null && !text.isBlank() && text.length() <= 4000)
+                            previous.add(text);
+                    while (previous.size() > 3) previous.remove(0);
+                }
+                // 原话、会话标识和近期上下文作为加密载荷保存，后台再解密处理。
+                try {
+                    task.payloadCipher =
+                            cipher.encrypt(
+                                    json.writeValueAsString(
+                                            Map.of(
+                                                    "message",
+                                                    message,
+                                                    "sessionId",
+                                                    sessionId,
+                                                    "previousUserMessages",
+                                                    previous)));
+                } catch (Exception error) {
+                    throw new IllegalStateException("无法保存记忆抽取任务", error);
+                }
+                tasks.insert(task);
+                created.add(Map.of("libraryId", task.libraryId, "taskId", task.id,
+                        "sourceId", task.sourceId, "status", task.status));
             }
         }
         return created;
@@ -1234,7 +1236,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param sourceId 调用方本次写入的来源标识
      * @param message 待抽取的原始文本
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void enqueueExternal(
             long agentId,
             long libraryId,
@@ -1244,37 +1246,36 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             String message) {
         if (message == null || message.isBlank() || message.length() > 32000)
             throw new IllegalArgumentException("抽取文本长度应为 1 至 32000 字符");
-        synchronized (lock(libraryId, entityId)) {
-            for (Long ruleId : ruleIds) {
-                rule(libraryId, ruleId);
-                MemoryTask task = new MemoryTask();
-                task.libraryId = libraryId;
-                task.agentId = agentId;
-                task.ruleId = ruleId;
-                task.userKey = entityId;
-                task.sourceId = sourceId;
-                task.status = "PENDING";
-                task.attemptCount = 0;
-                task.resultCount = 0;
-                task.createdAt = LocalDateTime.now();
-                task.updatedAt = task.createdAt;
-                task.expiresAt = task.createdAt.plusHours(24);
-                try {
-                    task.payloadCipher =
-                            cipher.encrypt(
-                                    json.writeValueAsString(
-                                            Map.of(
-                                                    "message",
-                                                    message,
-                                                    "sessionId",
-                                                    "external",
-                                                    "previousUserMessages",
-                                                    List.of())));
-                } catch (Exception error) {
-                    throw new IllegalStateException("无法保存记忆抽取任务", error);
-                }
-                tasks.insert(task);
+        writes.acquire(libraryId, entityId);
+        for (Long ruleId : ruleIds) {
+            rule(libraryId, ruleId);
+            MemoryTask task = new MemoryTask();
+            task.libraryId = libraryId;
+            task.agentId = agentId;
+            task.ruleId = ruleId;
+            task.userKey = entityId;
+            task.sourceId = sourceId;
+            task.status = "PENDING";
+            task.attemptCount = 0;
+            task.resultCount = 0;
+            task.createdAt = LocalDateTime.now();
+            task.updatedAt = task.createdAt;
+            task.expiresAt = task.createdAt.plusHours(24);
+            try {
+                task.payloadCipher =
+                        cipher.encrypt(
+                                json.writeValueAsString(
+                                        Map.of(
+                                                "message",
+                                                message,
+                                                "sessionId",
+                                                "external",
+                                                "previousUserMessages",
+                                                List.of())));
+            } catch (Exception error) {
+                throw new IllegalStateException("无法保存记忆抽取任务", error);
             }
+            tasks.insert(task);
         }
     }
 
@@ -1290,7 +1291,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param input 包含 content 及可选 eventTime、skillName 的 JSON 数据
      * @return 成功处理的记忆数量
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public int addExternal(
             long agentId,
             long libraryId,
@@ -1306,25 +1307,24 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         String evidence = time.isBlank() || content.contains(time) ? content : content + " " + time;
         String skillName = optional(input, "skillName", 64);
         if (!skillName.isBlank() && !evidence.contains(skillName)) evidence += " " + skillName;
-        synchronized (lock(libraryId, entityId)) {
-            MemoryTask task = new MemoryTask();
-            task.libraryId = libraryId;
-            task.agentId = agentId;
-            task.ruleId = ruleId;
-            task.userKey = entityId;
-            task.sourceId = sourceId;
-            task.status = "RUNNING";
-            task.attemptCount = 1;
-            task.resultCount = 0;
-            task.createdAt = LocalDateTime.now();
-            task.updatedAt = task.createdAt;
-            task.expiresAt = task.createdAt.plusHours(24);
-            task.payloadCipher = cipher.encrypt("{}");
-            tasks.insert(task);
-            ArrayNode candidates = json.createArrayNode();
-            candidates.add(input);
-            return saveExtracted(task, agent, rule, candidates, evidence, List.of(), true);
-        }
+        writes.acquire(libraryId, entityId);
+        MemoryTask task = new MemoryTask();
+        task.libraryId = libraryId;
+        task.agentId = agentId;
+        task.ruleId = ruleId;
+        task.userKey = entityId;
+        task.sourceId = sourceId;
+        task.status = "RUNNING";
+        task.attemptCount = 1;
+        task.resultCount = 0;
+        task.createdAt = LocalDateTime.now();
+        task.updatedAt = task.createdAt;
+        task.expiresAt = task.createdAt.plusHours(24);
+        task.payloadCipher = cipher.encrypt("{}");
+        tasks.insert(task);
+        ArrayNode candidates = json.createArrayNode();
+        candidates.add(input);
+        return saveExtracted(task, agent, rule, candidates, evidence, List.of(), true);
     }
 
     /**
@@ -1409,40 +1409,21 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
             String userMessage = input.path("message").asText("");
             List<String> previous = previousMessages(input.path("previousUserMessages"));
             JsonNode extracted = extractUserEvidence(agent, rule, userMessage);
-            synchronized (lock(task.libraryId, task.userKey)) {
-                MemoryTask current = tasks.selectById(task.id);
-                if (current == null || !"RUNNING".equals(current.status)) return;
-                transactions.execute(
-                        new TransactionCallback<Integer>()
-                        {
-                            /**
-                             * 在同一数据库事务中校验并保存整批模型抽取结果。
-                             *
-                             * @param status 当前数据库事务状态
-                             * @return 实际处理的记忆数量
-                             */
-                            public Integer doInTransaction(TransactionStatus status) {
-                                return saveExtracted(
-                                        current,
-                                        agent,
-                                        rule,
-                                        extracted,
-                                        userMessage,
-                                        previous,
-                                        false);
-                            }
-                        });
-            }
+            // 只在提交结果的事务中取得实体锁，不占用模型抽取前的等待时间。
+            final MemoryTask claimedTask = task;
+            transactions.execute(new TransactionCallback<Integer>() {
+                /** 核对最新任务行和领取批次后再保存抽取结果。 */
+                @Override public Integer doInTransaction(TransactionStatus status) {
+                    writes.acquire(claimedTask.libraryId, claimedTask.userKey);
+                    return saveExtracted(claimedTask, agent, rule, extracted, userMessage, previous, false);
+                }
+            });
         } catch (Exception error) {
-            // 最多尝试三次；若任务状态已被其他操作改变，则不覆盖新的状态。
-            synchronized (lock(task.libraryId, task.userKey)) {
-                MemoryTask current = tasks.selectById(task.id);
-                if (current == null || !"RUNNING".equals(current.status)) return;
-                current.status = current.attemptCount >= 3 ? "FAILED" : "RETRY";
-                current.errorCode = "EXTRACTION_FAILED";
-                current.updatedAt = LocalDateTime.now();
-                tasks.updateById(current);
-            }
+            // 旧任务超时后可能已被重新领取，只有相同批次才能把状态退回重试。
+            tasks.update(null, new UpdateWrapper<MemoryTask>().eq("id", task.id).eq("status", "RUNNING")
+                    .eq("attempt_count", task.attemptCount).eq("updated_at", task.updatedAt)
+                    .set("status", task.attemptCount >= 3 ? "FAILED" : "RETRY")
+                    .set("error_code", "EXTRACTION_FAILED").set("updated_at", LocalDateTime.now()));
         }
     }
 
@@ -1472,6 +1453,9 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                 tasks.selectOne(
                         new QueryWrapper<MemoryTask>().eq("id", task.id).last("FOR UPDATE"));
         if (locked == null || !"RUNNING".equals(locked.status)) return 0;
+        // 异步领取时读取的是数据库精度的时间和轮次。过期实例不能提交另一次领取的结果。
+        if (!direct && (!Objects.equals(locked.attemptCount, task.attemptCount)
+                || !Objects.equals(locked.updatedAt, task.updatedAt))) return 0;
         // 以数据库中的时间精度比较来源；DATETIME 可能将毫秒四舍五入，
         // 混用内存中的纳秒时间会把稍后的写入误判为旧任务。
         task.createdAt = locked.createdAt;
@@ -2146,8 +2130,9 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     private int factRuleCount(long agentId) {
         Agent agent = agents.selectById(agentId);
         if (agent == null) return 0;
+        // 多库挂载按库编号取得实体锁，避免两个智能体以相反顺序等待对方。
         List<MemoryMount> bindings =
-                mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId));
+                mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId).orderByAsc("library_id"));
         if (bindings.isEmpty() && agent.memoryLibraryId != null) {
             MemoryMount implicit = new MemoryMount();
             implicit.libraryId = agent.memoryLibraryId;
@@ -2403,26 +2388,6 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
                         .set("status", "CANCELLED")
                         .set("payload_cipher", null)
                         .set("updated_at", LocalDateTime.now()));
-    }
-
-    /**
-     * 为迁移和普通写入提供同一实体锁，避免单个服务实例内并发覆盖。
-     *
-     * @param libraryId 所属记忆库标识
-     * @param userKey 长期记忆实体标识
-     * @return 与该记忆库和实体对应的锁对象
-     */
-    public Object subjectLock(long libraryId, String userKey) { return lock(libraryId, userKey); }
-
-    /**
-     * 根据记忆库和实体标识选择固定数量锁中的一把；不同实体可能共用同一把锁。
-     *
-     * @param libraryId 所属记忆库标识
-     * @param userKey 长期记忆实体标识
-     * @return 用于本进程内同步的锁对象
-     */
-    private Object lock(long libraryId, String userKey) {
-        return locks[Math.floorMod(Objects.hash(libraryId, userKey), locks.length)];
     }
 
     /**

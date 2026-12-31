@@ -1,6 +1,5 @@
 <script>
 import { request, jsonRequest } from '../api'
-import AgentMemoryMounts from '../views/config/AgentMemoryMounts.vue'
 import AgentPlugins from './AgentPlugins.vue'
 import AgentSkillMounts from './AgentSkillMounts.vue'
 import ToolApproval from './graph/ToolApproval.vue'
@@ -11,7 +10,7 @@ import { hasPermission } from '../permissions'
 
 /** 将模型、提示词、知识与记忆集中到智能体配置和调试工作区。 */
 export default {
-  components: { AgentMemoryMounts, AgentPlugins, AgentSkillMounts, ToolApproval, RetrievalTrace, VoiceDebug },
+  components: { AgentPlugins, AgentSkillMounts, ToolApproval, RetrievalTrace, VoiceDebug },
   props: { agent: { type: Object, required: true }, readOnly: { type: Boolean, default: false } },
   emits: ['back'],
   data() {
@@ -25,12 +24,14 @@ export default {
   async mounted() {
     try {
       const result = await Promise.all([hasPermission('tenant.models.read') ? request('/model-configs') : Promise.resolve([]), hasPermission('tenant.prompts.read') ? request('/catalog/prompts') : Promise.resolve([]), hasPermission('tenant.knowledge.read') ? request('/catalog/knowledge') : Promise.resolve([]), hasPermission('tenant.models.read') ? request('/tool-models') : Promise.resolve([]), request('/agents/' + this.form.id + '/options')])
-      this.models = result[0]; this.prompts = result[1]; this.knowledge = result[2]; this.toolModels = result[3]; this.settings = { reviewMode: 'EVIDENCE', ...result[4] }; this.savedSettings = { ...this.settings }
+      this.models = result[0].filter(function (item) { return item.ready !== false }); this.prompts = result[1]; this.knowledge = result[2]; this.toolModels = result[3].filter(function (item) { return item.ready !== false }); this.settings = { reviewMode: 'EVIDENCE', ...result[4] }; this.savedSettings = { ...this.settings }
     } catch (error) { this.error = error.message }
   },
   beforeUnmount() { this.stopMemoryTaskWatch() },
   computed: {
     canEditSettings() { return !this.readOnly && hasPermission('tenant.models.read') && hasPermission('tenant.prompts.read') && hasPermission('tenant.knowledge.read') && hasPermission('tenant.memory.read') },
+    canReadTools() { return hasPermission('tenant.tools.read') },
+    canBindTools() { return this.canEditSettings && hasPermission('tenant.tools.bind') },
     canReadSkills() { return hasPermission('tenant.skills.read') },
     canDebug() { return hasPermission('tenant.graph.run') && hasPermission('tenant.knowledge.read') && hasPermission('tenant.memory.read') },
     canReadMemory() { return hasPermission('tenant.memory.read') },
@@ -168,7 +169,7 @@ export default {
   <div class="agent-workbench">
     <section class="card setup"><p v-if="!readOnly && !canEditSettings" class="hint">编辑配置需要查看模型、提示词、知识库和记忆库。</p><fieldset :disabled="!canEditSettings || locked" class="settings-fields">
       <h2>模型与提示词</h2>
-      <div class="form-field"><label>选择已配置的模型</label><select @change="selectModel"><option value="">{{ form.provider }} / {{ form.model }}</option><option v-for="item in models" :key="item.id" :value="item.id">{{ item.name }} · {{ item.provider }} / {{ item.model }}</option></select><p>当前：{{ form.provider }} / {{ form.model }}</p></div>
+      <div class="form-field"><label>选择已配置的模型</label><select @change="selectModel"><option value="">{{ form.provider }} / {{ form.model }}</option><option v-for="item in models" :key="item.id" :value="item.id">{{ item.name }} · {{ item.provider }} / {{ item.model }} · {{ item.engine === 'SPRING_AI' ? 'Spring AI' : '直连' }}</option></select><p>当前：{{ form.provider }} / {{ form.model }}</p></div>
       <div class="form-field"><label>提示词模板</label><select v-model="form.promptId"><option :value="null">使用默认提示词</option><option v-for="item in prompts" :key="item.id" :value="item.id">{{ item.name }}</option></select><pre v-if="prompt">{{ prompt.content }}</pre><p>在“提示词模板”中维护模板内容。</p></div>
       <div class="form-field"><label for="review-mode">回答校对策略</label>
         <select id="review-mode" v-model="settings.reviewMode">
@@ -184,7 +185,8 @@ export default {
       <template v-if="settings.voiceMode === 'CASCADE'"><div class="form-field"><label>识别 ASR</label><select v-model="settings.asrConfigId"><option :value="null">选择语音识别模型</option><option v-for="item in asrModels" :key="item.id" :value="item.id">{{ item.name }}</option></select></div><div class="form-field"><label>对话 LLM</label><input :value="form.provider + ' / ' + form.model" disabled></div><div class="form-field"><label>合成 TTS</label><select v-model="settings.ttsConfigId"><option :value="null">选择语音合成模型</option><option v-for="item in ttsModels" :key="item.id" :value="item.id">{{ item.name }}</option></select></div><div class="form-field"><label>音色</label><select v-model="settings.voiceId"><option value="stella">海星 · 女声</option><option value="tide">暗潮 · 男声</option></select><p>模型在“模型配置”中维护；配置保存后可使用语音调试。</p></div></template>
       <h2>知识库</h2><div class="form-field"><label>绑定知识库</label><select v-model="form.knowledgeId"><option :value="null">不使用知识库</option><option v-for="item in knowledge" :key="item.id" :value="item.id">{{ item.name }}</option></select><p>已配置向量和重排序模型时，默认召回 20 条并保留最相关的 5 条。</p></div>
       <h2>长期记忆</h2><p class="hint">挂载记忆库并指定实体 ID 来源。相同实体在不同会话中可使用同一份长期记忆。</p><AgentMemoryMounts v-if="canReadMemory" :agent-id="form.id" :editable="canEditSettings && canWriteMemory" />
-      <h2>自定义工具</h2><AgentPlugins :agent-id="form.id" :editable="canEditSettings" />
+      <h2>MCP 与工具</h2><AgentPlugins v-if="canReadTools" :agent-id="form.id" :editable="canBindTools" />
+      <p v-else class="hint">当前账号没有工具查看权限。</p>
       <h2>技能库</h2><AgentSkillMounts v-if="canReadSkills" :agent-id="Number(form.id)" :editable="canEditSettings" /><p v-else class="hint">当前账号没有技能查看权限。</p></fieldset>
     </section>
     <section v-if="canDebug" class="card debug">

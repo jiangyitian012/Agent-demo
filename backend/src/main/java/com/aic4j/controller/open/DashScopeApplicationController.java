@@ -1,5 +1,7 @@
 package com.aic4j.controller.open;
 
+import com.aic4j.service.AccessRateLimitException;
+
 import com.aic4j.model.ModelCallContext;
 import com.aic4j.service.DashScopeApplicationService;
 import com.aic4j.service.MemoryConflictException;
@@ -87,6 +89,9 @@ public class DashScopeApplicationController {
             }
             ErrorView view = errorView(error, requestId);
             response.resetBuffer(); response.setStatus(view.status());
+            // 限流发生在模型与 SSE 输出之前，普通请求和流式请求都返回可识别的等待秒数。
+            if (error instanceof AccessRateLimitException limited)
+                response.setHeader("Retry-After", String.valueOf(limited.retryAfter()));
             response.setCharacterEncoding("UTF-8"); response.setContentType("application/json");
             json.writeValue(response.getWriter(), view.body());
         }
@@ -158,7 +163,9 @@ public class DashScopeApplicationController {
         while ((cause instanceof java.util.concurrent.CompletionException
                 || cause instanceof java.util.concurrent.ExecutionException) && cause.getCause() != null) cause = cause.getCause();
         int status; String code; String message;
-        if (cause instanceof SecurityException) { status = 401; code = "InvalidApiKey"; message = "接入凭据无效或无权访问"; }
+        if (cause instanceof AccessRateLimitException) {
+            status = 429; code = "RateLimitExceeded"; message = cause.getMessage();
+        } else if (cause instanceof SecurityException) { status = 401; code = "InvalidApiKey"; message = "接入凭据无效或无权访问"; }
         else if (cause instanceof MemoryConflictException) { status = 409; code = "SessionConflict"; message = cause.getMessage(); }
         else if (cause instanceof IllegalArgumentException) { status = 400; code = "InvalidParameter"; message = cause.getMessage(); }
         else if (cause instanceof IllegalStateException) { status = 503; code = "ServiceUnavailable"; message = cause.getMessage(); }

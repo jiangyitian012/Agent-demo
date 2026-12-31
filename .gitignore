@@ -13,3 +13,5 @@
 *.p12
 *.jks
 **/.idea/
+__pycache__/
+*.py[cod]

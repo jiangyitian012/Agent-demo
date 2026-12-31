@@ -1,6 +1,8 @@
 package com.aic4j.controller.common;
 
+import com.aic4j.service.AccessRateLimitException;
 import com.aic4j.service.MemoryAccessDeniedException;
+import org.springframework.dao.DuplicateKeyException;
 import com.aic4j.service.MemoryConflictException;
 import com.aic4j.service.ConsoleAccessDeniedException;
 import java.util.Map;
@@ -13,6 +15,21 @@ import org.springframework.web.multipart.MaxUploadSizeExceededException;
 /** 将可预期错误转换为前端可读的消息。 */
 @RestControllerAdvice
 public class ApiErrorHandler {
+    /** 已核实的第三方请求超限时只返回等待时间，避免泄漏其他凭据的计数。 */
+    @ExceptionHandler(AccessRateLimitException.class)
+    public ResponseEntity<Map<String, String>> rateLimit(AccessRateLimitException error) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(error.retryAfter()))
+                .body(Map.of("code", "RateLimitExceeded", "message", error.getMessage()));
+    }
+
+    /** 唯一约束负责并发下的最终裁决，禁止将 SQL、参数或内部表名返回给调用者。 */
+    @ExceptionHandler(DuplicateKeyException.class)
+    public ResponseEntity<Map<String, String>> duplicate(DuplicateKeyException error) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(Map.of("message", "名称或标识已存在，请刷新后检查重复项"));
+    }
+
     /**
      * 在进入上传控制器前识别容器抛出的大小限制异常。
      * <p>超过限制需要用户缩小文件。如果直接交给底层状态异常处理，会误报服务不可用，

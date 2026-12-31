@@ -34,6 +34,10 @@ public class DplNode implements NodeAction<AgentState> {
             + "|\\b(?:book|document|paper)\\s+(?:that\\s+)?I\\s+(?:mentioned|read|discussed)\\b");
     private static final Pattern TITLE = Pattern.compile("《([^《》\\r\\n]{1,300})》");
     private static final Pattern CHAPTER = Pattern.compile("(?i)第[零〇一二三四五六七八九十百千万两0-9]{1,10}[章节篇]|\\bchapter\\s+\\d{1,6}\\b");
+    /** 偏好实体允许在独立检索词中移除，姓名等身份字段只允许整条拦截。 */
+    private static final Pattern PREFERENCE_FIELD = Pattern.compile(
+            "(?iu).*(?:偏好|喜好|口味|preference|taste).*");
+
     /** 拒绝将第一人称描述、身份、联系方式或凭证直接作为知识向量查询。 */
     private static final Pattern PRIVATE_TEXT = Pattern.compile(
             "(?iu)我|个人(?:信息|资料|画像)|姓名|年龄|身份证|住址|地址|手机|邮箱|电话|工号|账号|密码|密钥|任职|就职|公司|偏好"
@@ -207,7 +211,37 @@ public class DplNode implements NodeAction<AgentState> {
         }
         Matcher chapter = CHAPTER.matcher(message);
         if (chapter.find()) return chapter.group();
+        // 保留原文回退限制。只对规划器给出的独立主题做减法，禁止从用户的完整自述中拼出查询。
+        String topic = withoutPreferences(query, message, entities);
+        if (!topic.isBlank()) return topic;
         return allowOriginal && message.length() <= 2000 && !privateQuery(message, entities) ? message : "";
+    }
+
+    /**
+     * 从独立知识检索词中去掉本轮已识别的偏好值，保留可单独检索的公共主题。
+     * <p>
+     * 例如“轻松 教材目录”中“轻松”是个人偏好时，只查“教材目录”。若仍有第一人称、
+     * 身份字段、联系方式或无意义的剩余字符，则保持拦截并交给观察节点澄清。
+     *
+     * @param query 规划器建议的检索词
+     * @param message 用户本轮输入，不允许按此逻辑改写原话
+     * @param entities 本轮明示的实体
+     * @return 确认可以分离的主题，无法确认时返回空字符串
+     */
+    private static String withoutPreferences(String query, String message, Map<?, ?> entities) {
+        if (query.isBlank() || query.length() > 2000 || query.equals(message) || PRIVATE_TEXT.matcher(query).find())
+            return "";
+        String result = query;
+        for (Map.Entry<?, ?> entry : entities.entrySet()) {
+            if (!(entry.getValue() instanceof String value) || value.isBlank()
+                    || !PREFERENCE_FIELD.matcher(String.valueOf(entry.getKey())).matches()) continue;
+            result = result.replace(value, " ");
+        }
+        if (query.equals(result)) return "";
+        result = result.strip().replaceAll("\\s+", " ");
+        // 清理后再次执行原有完整检查，不通过时不能改用包含个人信息的查询。
+        if (privateQuery(result, entities) || !result.matches("(?s).*\\p{L}{2,}.*")) return "";
+        return result;
     }
 
     /**
@@ -222,7 +256,8 @@ public class DplNode implements NodeAction<AgentState> {
         for (Map.Entry<?, ?> entry : entities.entrySet()) {
             if (!(entry.getValue() instanceof String value) || value.isBlank()) continue;
             String key = String.valueOf(entry.getKey());
-            if ((PRIVATE_TEXT.matcher(key).find() || key.matches("(?i)name|company|employer|age|user_?name|姓名|名字|单位"))
+            if ((PRIVATE_TEXT.matcher(key).find() || PREFERENCE_FIELD.matcher(key).matches()
+                    || key.matches("(?i)name|company|employer|age|user_?name|姓名|名字|单位"))
                     && query.contains(value)) return true;
         }
         return false;

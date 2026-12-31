@@ -1,4 +1,5 @@
 <script>
+import { integrationPaths } from './integrationPaths.js'
 import {
   AuditOutlined, BookOutlined, BranchesOutlined, CheckCircleOutlined, CloudSyncOutlined,
   DatabaseOutlined, EditOutlined, FileSearchOutlined, FileTextOutlined, ForkOutlined,
@@ -107,11 +108,21 @@ const paths = {
   }
 }
 
+/** 平台架构、接入说明与离线文档共用同一份场景数量。 */
+export const pathCounts = Object.freeze({
+  original: Object.keys(paths).length,
+  integrations: Object.keys(integrationPaths).length
+})
+
 export default {
   components: { AuditOutlined, BookOutlined, BranchesOutlined, CheckCircleOutlined, CloudSyncOutlined,
     DatabaseOutlined, EditOutlined, FileSearchOutlined, FileTextOutlined, ForkOutlined, HistoryOutlined,
     NodeIndexOutlined, PauseCircleOutlined, SafetyCertificateOutlined, SolutionOutlined, ToolOutlined },
-  data() { return { paths, scenario: 'dependent' } },
+  props: { compareIntegrations: { type: Boolean, default: false } },
+  // 两份对照图独立保存选中项，切换新场景不影响原有七种对话示例。
+  data() {
+    return this.compareIntegrations ? { paths: integrationPaths, scenario: 'engines' } : { paths, scenario: 'dependent' }
+  },
   computed: {
     active() { return this.paths[this.scenario] }
   }
@@ -119,10 +130,12 @@ export default {
 </script>
 
 <template>
-  <section class="paths" id="path-comparison" aria-label="对话路径对照">
+  <section class="paths" :id="compareIntegrations ? 'integration-comparison' : 'path-comparison'"
+    :aria-label="compareIntegrations ? '模型与工具接入对照' : '对话路径对照'">
     <div class="paths-head">
-      <div><span>AI 中台 · 对话路径对照</span><h3>同一个问题，两种执行路径</h3></div>
-      <label>用户场景
+      <div v-if="compareIntegrations"><span>AI 中台 · 模型与工具接入对照</span><h3>接入与运行流程的变化</h3></div>
+      <div v-else><span>AI 中台 · 对话路径对照</span><h3>同一个问题，两种执行路径</h3></div>
+      <label>{{ compareIntegrations ? '优化场景' : '用户场景' }}
         <select v-model="scenario">
           <option v-for="(item, id) in paths" :key="id" :value="id">{{ item.name }}</option>
         </select>
@@ -130,7 +143,7 @@ export default {
     </div>
     <div aria-live="polite">
       <div class="question">“{{ active.question }}”</div>
-      <p class="entry">共同入口　身份与租户校验 → 加载智能体 → Redis 恢复会话</p>
+      <p class="entry">{{ active.entry || '共同入口　身份与租户校验 → 加载智能体 → Redis 恢复会话' }}</p>
       <div class="compare">
         <section v-for="(version, index) in ['old', 'now']" :key="version" :class="version">
           <header><strong>{{ index ? '优化后' : '优化前' }}</strong><span>{{ active.captions[index] }}</span></header>
@@ -144,6 +157,10 @@ export default {
       </div>
       <footer><strong>{{ active.note }}</strong>
         <p>{{ active.scope || '次数按规划成功且无重试的示例估算。涉及知识检索时假设资料命中并启用校对。仅含同步对话模型请求，向量化、重排序和后台抽取另计。' }} 本图为静态示例，不发送问题。</p>
+        <aside v-if="active.check" class="verified-case" aria-label="本次验证">
+          <span><CheckCircleOutlined aria-hidden="true" /> {{ active.check.kind }}</span>
+          <p>{{ active.check.result }}</p>
+        </aside>
       </footer>
     </div>
   </section>
@@ -166,5 +183,8 @@ export default {
 .compare li:not(:last-child):after{content:'↓';color:var(--line);position:absolute;bottom:-11px;left:0;width:42px;text-align:center}
 .compare p{margin:3px 0 0}
 .paths footer{padding-top:16px;border-top:1px solid #e1e9f2;line-height:1.7}
+.verified-case{margin-top:12px;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;padding:12px 14px;background:#f1f8fa;border-radius:8px}
+.verified-case span{display:inline-flex;align-items:center;gap:6px;color:#066a68;font-size:13px;font-weight:600}
+.verified-case p{margin:0;flex:1 1 300px;color:#294a60}
 @container(max-width:680px){.compare{grid-template-columns:1fr}.paths-head select{max-width:100%;min-width:0}.compare li{gap:10px}.compare ol{padding:0}}
 </style>

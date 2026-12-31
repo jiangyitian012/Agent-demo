@@ -106,6 +106,20 @@ public class ConsoleAuthenticationFilter extends OncePerRequestFilter {
         String required = PermissionRoutes.required(mappedMethod, path, identity.subjectTenantId() == 0);
         if (required == null) return false;
         java.util.Set<String> granted = permissions.effective(identity);
+        // 知识问答会额外把选定的片段送给对话模型，拥有检索权的用户仍须能查看模型目的地。
+        if ("/api/knowledge/qa".equals(path) && !granted.contains("tenant.models.read")) return false;
+        if (required.startsWith("tenant.tools.") && !granted.contains("tenant.tools.read")) return false;
+        if ("tenant.tools.bind".equals(required) && !granted.contains("tenant.agents.write")) return false;
+        if (path.matches("/api/agents/[0-9]+/plugins(/[0-9]+)?")) {
+            if (!granted.contains("tenant.tools.read")) return false;
+            if (!"GET".equals(mappedMethod) && !granted.contains("tenant.tools.bind")) return false;
+            if (("POST".equals(mappedMethod) || "PUT".equals(mappedMethod)) && !granted.contains("tenant.tools.write"))
+                return false;
+        }
+        if (path.matches("/api/access-keys/[0-9]+/tools")) {
+            if (!granted.contains("tenant.tools.read") || !granted.contains("tenant.access.read")) return false;
+            if ("PUT".equals(mappedMethod) && !granted.contains("tenant.access.write")) return false;
+        }
         if (("tenant.skills.write".equals(required) || "tenant.skills.publish".equals(required))
                 && !granted.contains("tenant.skills.read")) return false;
         if ("tenant.skills.run".equals(required) && (!granted.contains("tenant.skills.read")

@@ -54,6 +54,36 @@ public final class ModelCallContext implements AutoCloseable {
     private final boolean hasThoughts;
     private final Map<String, long[]> usage = new LinkedHashMap<String, long[]>();
     private final StringBuilder thoughts = new StringBuilder();
+    /** 由已通过租户校验的智能体写入，缺省 0 表示无智能体的连通性测试或后台任务。 */
+    private long agentId;
+    /** 按轮次冻结的模型设置摘要，防止配置变化后将既有上下文改发到新的上游。 */
+    private String modelVersion = "";
+
+    /** 在对话和断点恢复入口写入本轮读取的版本，不接受调用者提交的版本值。 */
+    public static void bindModelVersion(String version) {
+        ModelCallContext context = CURRENT.get();
+        if (context != null) context.modelVersion = version == null ? "" : version;
+    }
+
+    /** 仅返回版本摘要。并发检索分支可复制此值，无需复制连接信息或密钥。 */
+    public static String modelVersion() {
+        ModelCallContext context = CURRENT.get();
+        return context == null ? "" : context.modelVersion;
+    }
+
+
+    /** 绑定本轮可信身份，禁止从模型消息或工具参数中推导智能体。 */
+    public static void bindAgent(long id) {
+        ModelCallContext context = CURRENT.get();
+        if (context != null) context.agentId = id;
+    }
+
+    /** 外部网关按智能体归集调用量，线程退出时随模型上下文清理。 */
+    public static long agentId() {
+        ModelCallContext context = CURRENT.get();
+        return context == null ? 0 : context.agentId;
+    }
+
     private boolean answerPhase;
     private long emitted;
     private long answerChunks;

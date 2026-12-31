@@ -2,7 +2,12 @@ package com.aic4j.service.impl;
 
 import com.aic4j.entity.*;
 import com.aic4j.mapper.*;
+import com.aic4j.model.CompatibleRetrievalAdapter;
+import com.aic4j.model.ModelEndpoints;
+import com.aic4j.model.ProviderCatalog;
 import com.aic4j.model.RetrievalAdapter;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 import com.aic4j.security.SecretCipher;
 import com.aic4j.security.TenantContext;
 import com.aic4j.service.RetrievalModelService;
@@ -10,8 +15,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
-import java.net.http.*;
-import java.time.Duration;
+import com.aic4j.model.ModelHttp;
 import java.time.LocalDateTime;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,12 +34,12 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
     private final SecretCipher cipher;
     private final ObjectMapper json;
     private final List<RetrievalAdapter> adapters;
+    @Autowired private ModelEndpoints endpoints;
+    @Autowired private OutboundLimits limits;
     @Value("${app.security.allowed-retrieval-hosts:dashscope.aliyuncs.com:443,dashscope-intl.aliyuncs.com:443,dashscope-us.aliyuncs.com:443}")
     private String allowedRetrievalHosts = "dashscope.aliyuncs.com:443,dashscope-intl.aliyuncs.com:443,dashscope-us.aliyuncs.com:443";
     @Value("${app.security.allowed-vector-hosts:127.0.0.1:19530,localhost:19530}")
     private String allowedVectorHosts = "127.0.0.1:19530,localhost:19530";
-    private final HttpClient client =
-            HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     /**
      * 注入检索配置、资源引用、凭据保护、JSON 和服务商适配器依赖。
@@ -85,17 +89,20 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
      * @param body 名称、类型、服务商、模型、地址、维度及可选新密钥
      * @return 不包含密钥的检索模型配置视图
      */
+    @Transactional
     public Map<String, Object> save(Long id, JsonNode body) {
-        RetrievalModel old = id == null ? null : require(id, null);
+        // 锁定旧配置，防止并发修改地址时误复用另一次保存的密钥。
+        RetrievalModel old = id == null ? null : models.selectOne(
+                new QueryWrapper<RetrievalModel>().eq("id", id).last("FOR UPDATE"));
+        if (id != null && old == null) throw new IllegalArgumentException("检索模型不存在");
         RetrievalModel item = old == null ? new RetrievalModel() : old;
         item.name = required(body, "name", 120);
         String type = required(body, "modelType", 20);
         if (!List.of("EMBEDDING", "RERANK").contains(type))
             throw new IllegalArgumentException("模型类型无效");
-        String provider = required(body, "provider", 30);
-        adapter(provider);
+        String provider = ProviderCatalog.require(required(body, "provider", 30)).code();
         String model = required(body, "model", 120);
-        String url = allowedUrl(required(body, "baseUrl", 500), false);
+        String url = retrievalUrl(provider, type, required(body, "baseUrl", 500));
         int dimension = body.path("dimension").asInt(1024);
         if ("EMBEDDING".equals(type) && (dimension < 64 || dimension > 4096))
             throw new IllegalArgumentException("向量维度应在 64 至 4096 之间");
@@ -108,8 +115,13 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
                         || !old.baseUrl.equals(url)))
             throw new IllegalArgumentException("模型已被知识库或记忆库使用，请先解除引用后再修改模型或维度");
         String key = body.path("apiKey").asText("").trim();
-        if (key.length() > 4096 || (old == null && key.isEmpty()))
+        boolean clear = body.path("clearKey").asBoolean(false);
+        if (key.length() > 4096 || key.contains("\n") || key.contains("\r") || (clear && !key.isEmpty()))
             throw new IllegalArgumentException("请输入有效的 API Key");
+        if (old != null && hasKey(old) && (!old.provider.equals(provider) || !old.baseUrl.equals(url))
+                && key.isEmpty() && !clear)
+            throw new IllegalArgumentException("更换厂商或地址时请重新输入密钥或明确清空旧密钥");
+        if (clear || old == null) item.keyCiphertext = "";
         item.modelType = type;
         item.provider = provider;
         item.model = model;
@@ -162,6 +174,7 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         RetrievalModel item = models.selectById(id);
         if (item == null || (type != null && !type.equals(item.modelType)))
             throw new IllegalArgumentException("检索模型不存在或类型不匹配");
+        if (type != null && !ready(item)) throw new IllegalArgumentException("请先补充检索模型的 API Key");
         return item;
     }
 
@@ -175,8 +188,10 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
      */
     public List<List<Double>> embed(long id, List<String> texts, boolean query) {
         RetrievalModel item = require(id, "EMBEDDING");
-        allowedUrl(item.baseUrl, false);
-        return adapter(item.provider).embed(item, cipher.decrypt(item.keyCiphertext), texts, query);
+        item.baseUrl = retrievalUrl(item.provider, item.modelType, item.baseUrl);
+        try (OutboundLimits.Permit permit = limits.acquire()) {
+            return adapter(item.provider).embed(item, keyOf(item), texts, query);
+        }
     }
 
     /**
@@ -191,9 +206,10 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
     public List<Map<String, Object>> rerank(
             long id, String query, List<String> documents, int topN) {
         RetrievalModel item = require(id, "RERANK");
-        allowedUrl(item.baseUrl, false);
-        return adapter(item.provider)
-                .rerank(item, cipher.decrypt(item.keyCiphertext), query, documents, topN);
+        item.baseUrl = retrievalUrl(item.provider, item.modelType, item.baseUrl);
+        try (OutboundLimits.Permit permit = limits.acquire()) {
+            return adapter(item.provider).rerank(item, keyOf(item), query, documents, topN);
+        }
     }
 
     /**
@@ -226,8 +242,11 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
      * @param body 包含名称、baseUrl 和可选 token 的请求
      * @return 不包含凭据的向量数据库配置视图
      */
+    @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> saveVectorConfig(JsonNode body) {
-        VectorConfig item = vectors.selectById(vectorConfigId());
+        // 锁住当前租户的连接配置，避免两次并发编辑交错覆盖地址与凭据。
+        VectorConfig item = vectors.selectOne(new QueryWrapper<VectorConfig>()
+                .eq("id", vectorConfigId()).last("FOR UPDATE"));
         boolean create = item == null;
         if (create) {
             item = new VectorConfig();
@@ -235,8 +254,11 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
             item.createdAt = LocalDateTime.now();
         }
         item.name = required(body, "name", 120);
+        String prior = item.baseUrl;
         item.baseUrl = allowedUrl(required(body, "baseUrl", 500), true);
         String token = body.path("token").asText("").trim();
+        if (!create && !item.baseUrl.equals(prior) && token.isEmpty())
+            throw new IllegalArgumentException("更换 Milvus 地址需要重新填写凭据");
         if (token.length() > 4096 || (create && token.isEmpty()))
             throw new IllegalArgumentException("请输入 Milvus 用户名和密码");
         if (!token.isEmpty()) item.tokenCiphertext = cipher.encrypt(token);
@@ -268,34 +290,11 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         VectorConfig item = vectors.selectById(vectorConfigId());
         if (item == null) throw new IllegalStateException("请先在模型配置中配置向量数据库");
         String safeBaseUrl = allowedUrl(item.baseUrl, true);
-        if (!path.startsWith("/v2/vectordb/")) throw new IllegalArgumentException("向量数据库接口无效");
-        try {
-            HttpRequest request =
-                    HttpRequest.newBuilder(URI.create(safeBaseUrl + path))
-                            .timeout(Duration.ofSeconds(30))
-                            .header("Content-Type", "application/json")
-                            .header(
-                                    "Authorization",
-                                    "Bearer " + cipher.decrypt(item.tokenCiphertext))
-                            .POST(
-                                    HttpRequest.BodyPublishers.ofString(
-                                            json.writeValueAsString(body)))
-                            .build();
-            HttpResponse<String> response =
-                    client.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200)
-                throw new IllegalStateException("Milvus 连接失败，HTTP " + response.statusCode());
-            JsonNode result = json.readTree(response.body());
-            if (result.path("code").asInt(-1) != 0)
-                throw new IllegalStateException("Milvus 操作失败，错误码 " + result.path("code").asText());
-            return result.path("data");
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Milvus 调用已中断", error);
-        } catch (IllegalStateException error) {
-            throw error;
-        } catch (Exception error) {
-            throw new IllegalStateException("Milvus 调用失败，请检查连接配置", error);
+        if (path == null || !path.matches("/v2/vectordb/[a-zA-Z0-9/_-]+"))
+            throw new IllegalArgumentException("向量数据库接口无效");
+        // Milvus 与模型、工具共用实例和租户并发上限。超时或异常时同样归还配额。
+        try (OutboundLimits.Permit permit = limits.acquire()) {
+            return ModelHttp.vectorData(json, safeBaseUrl + path, cipher.decrypt(item.tokenCiphertext), body);
         }
     }
 
@@ -330,7 +329,30 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
      */
     private RetrievalAdapter adapter(String provider) {
         for (RetrievalAdapter item : adapters) if (item.provider().equals(provider)) return item;
-        throw new IllegalArgumentException("暂不支持该检索模型服务商");
+        return new CompatibleRetrievalAdapter(provider, json);
+    }
+
+    /** 保存、测试和真实检索都要校验能力及目标主机，百炼继续使用原有地域白名单。 */
+    private String retrievalUrl(String provider, String type, String raw) {
+        String base = ProviderCatalog.require(provider).retrievalBase(type);
+        if (base == null) throw new IllegalArgumentException("服务商未提供此类检索适配器");
+        if ("BAILIAN".equals(provider)) return allowedUrl(raw, false);
+        return endpoints.validate(raw, base, true);
+    }
+
+    /** 未填写的草稿不尝试解密，Ollama 本地部署允许无密钥。 */
+    private boolean hasKey(RetrievalModel item) {
+        return item.keyCiphertext != null && !item.keyCiphertext.isBlank();
+    }
+
+    /** 仅表示配置项齐全，是否联网可用以测试结果为准。 */
+    private boolean ready(RetrievalModel item) {
+        return hasKey(item) || !ProviderCatalog.require(item.provider).keyRequired();
+    }
+
+    /** 只在准备调用模型时解密。 */
+    private String keyOf(RetrievalModel item) {
+        return hasKey(item) ? cipher.decrypt(item.keyCiphertext) : "";
     }
 
     /**
@@ -348,7 +370,8 @@ public class RetrievalModelServiceImpl implements RetrievalModelService {
         result.put("model", item.model);
         result.put("baseUrl", item.baseUrl);
         result.put("dimension", item.dimension);
-        result.put("keyConfigured", true);
+        result.put("keyConfigured", hasKey(item));
+        result.put("ready", ready(item));
         return result;
     }
 

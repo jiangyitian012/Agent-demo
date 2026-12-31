@@ -17,8 +17,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.networknt.schema.SchemaRegistry;
-import com.networknt.schema.SpecificationVersion;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -44,6 +42,8 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
     private static final int MAX_ROUNDS = 4;
     private static final int MAX_CALLS = 8;
     private final AgentPluginMapper plugins;
+    private final ToolDirectory toolDirectory;
+    private final OutboundLimits limits;
     private final ModelService models;
     private final SkillRuntimeService skills;
     private final SkillSandboxService sandbox;
@@ -51,7 +51,6 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
     private final ObjectMapper json;
     private final SecretCipher cipher;
     private final PluginTransport transport;
-    private final SchemaRegistry schemas = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
 
     /**
      * @param plugins 在当前租户中校验工具挂载
@@ -61,11 +60,15 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
      * @param ledger 动作执行权与结果记录
      * @param json 序列化工具消息和游标
      * @param cipher 加密工具游标和插件凭据
+     * @param toolDirectory 按真实接入凭据或账号校验挂载
+     * @param limits 发起外部请求前申请的并发预算
      * @param remote 对外部 HTTP 与 MCP 地址做独立安全检查
      */
     public ToolExecutionServiceImpl(AgentPluginMapper plugins, ModelService models, SkillRuntimeService skills,
             SkillSandboxService sandbox, ToolOperationLedger ledger, ObjectMapper json,
-            SecretCipher cipher, SafeRemoteClient remote) {
+            SecretCipher cipher, SafeRemoteClient remote, ToolDirectory toolDirectory, OutboundLimits limits) {
+        this.toolDirectory = toolDirectory;
+        this.limits = limits;
         this.plugins = plugins;
         this.models = models;
         this.skills = skills;
@@ -98,7 +101,7 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
      * @param tools 传给模型的函数名称、描述及参数约束
      * @param enabled 按函数名索引的可用工具实体，仅在当前请求内保留
      */
-    private record Directory(List<Map<String, Object>> tools, Map<String, AgentPlugin> enabled) {}
+    private record Directory(List<Map<String, Object>> tools, Map<String, AgentPlugin> enabled, long keyId) {}
 
     /**
      * 从未完成的工具动作继续，或为新一轮创建游标。
@@ -148,47 +151,50 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
                 }
                 String scope = scope(state);
                 String id = operationId(scope, action);
-                ToolOperation prior;
-                String token;
-                if (approved) {
-                    // 服务端已复核持有者与检查点，此处再次核对具体动作、参数、当前配置和一次性令牌。
-                    Map<?, ?> pending = map(state.get("toolConfirmation"));
-                    if (!id.equals(cursor.pending) || !id.equals(pending.get("operationId")))
-                        throw new SecurityException("确认后工具配置或调用内容已变更，请重新发起");
-                    token = text(pending.get("token"));
-                    prior = ledger.claim(scope, id, token);
-                    approved = false;
-                } else {
-                    token = UUID.randomUUID().toString();
-                    prior = ledger.prepare(agent, scope, id, action.toolId(), token);
-                    if ("WAITING".equals(prior.status)) {
-                        cursor.pending = id;
-                        return result(cursor, "WAITING", confirmation(action, prior, token));
+                // 先取得预算再领取执行权；容量不足时不会消耗确认令牌或把动作误标为已执行。
+                try (OutboundLimits.Permit permit = approved && action.plugin() != null ? limits.acquire() : null) {
+                    ToolOperation prior;
+                    String token;
+                    if (approved) {
+                        // 服务端已复核持有者与检查点，此处再次核对具体动作、参数、当前配置和一次性令牌。
+                        Map<?, ?> pending = map(state.get("toolConfirmation"));
+                        if (!id.equals(cursor.pending) || !id.equals(pending.get("operationId")))
+                            throw new SecurityException("确认后工具配置或调用内容已变更，请重新发起");
+                        token = text(pending.get("token"));
+                        prior = ledger.claim(scope, id, token);
+                        approved = false;
+                    } else {
+                        token = UUID.randomUUID().toString();
+                        prior = ledger.prepare(agent, scope, id, action.toolId(), token);
+                        if ("WAITING".equals(prior.status)) {
+                            cursor.pending = id;
+                            return result(cursor, "WAITING", confirmation(action, prior, token));
+                        }
                     }
+                    String output;
+                    if (prior == null) {
+                        // 只有条件更新成功的一个请求能到这里。调用超时后不能假定下游没有完成动作。
+                        try {
+                            output = action.plugin() == null
+                                    ? sandbox.executePython(action.script(), args.path("input").asText(""))
+                                    : transport.invoke(action.plugin(), action.args(), id);
+                            if (output == null || output.length() > 16000) throw new IllegalStateException("工具回包不完整或过长");
+                        } catch (Exception error) {
+                            ledger.finish(scope, id, token, null);
+                            cursor.outputs.add("操作 " + id + " 的实际结果未知，请核对下游状态，不要重复执行。");
+                            return result(cursor, "UNKNOWN", Map.of());
+                        }
+                        ledger.finish(scope, id, token, output);
+                        if (run > 0) skills.recordStep(run, agent, action.plugin() == null ? "SCRIPT" : "TOOL",
+                                action.plugin() == null ? action.target() : action.toolId(), "SUCCESS");
+                    } else if ("SUCCESS".equals(prior.status)) {
+                        output = ledger.completed(prior);
+                    } else if ("RUNNING".equals(prior.status) || "UNKNOWN".equals(prior.status)) {
+                        cursor.outputs.add("操作 " + id + " 尚未核实结果，禁止再次发送。");
+                        return result(cursor, prior.status, Map.of());
+                    } else throw new SecurityException("当前动作已取消、过期或确认凭据已失效");
+                    append(cursor, callId, action.name(), output);
                 }
-                String output;
-                if (prior == null) {
-                    // 只有条件更新成功的一个请求能到这里。调用超时后不能假定下游没有完成动作。
-                    try {
-                        output = action.plugin() == null
-                                ? sandbox.executePython(action.script(), args.path("input").asText(""))
-                                : transport.invoke(action.plugin(), action.args(), id);
-                        if (output == null || output.length() > 16000) throw new IllegalStateException("工具回包不完整或过长");
-                    } catch (Exception error) {
-                        ledger.finish(scope, id, token, null);
-                        cursor.outputs.add("操作 " + id + " 的实际结果未知，请核对下游状态，不要重复执行。");
-                        return result(cursor, "UNKNOWN", Map.of());
-                    }
-                    ledger.finish(scope, id, token, output);
-                    if (run > 0) skills.recordStep(run, agent, action.plugin() == null ? "SCRIPT" : "TOOL",
-                            action.plugin() == null ? action.target() : action.toolId(), "SUCCESS");
-                } else if ("SUCCESS".equals(prior.status)) {
-                    output = ledger.completed(prior);
-                } else if ("RUNNING".equals(prior.status) || "UNKNOWN".equals(prior.status)) {
-                    cursor.outputs.add("操作 " + id + " 尚未核实结果，禁止再次发送。");
-                    return result(cursor, prior.status, Map.of());
-                } else throw new SecurityException("当前动作已取消、过期或确认凭据已失效");
-                append(cursor, callId, action.name(), output);
             }
             return result(cursor, cursor.count == 0 ? "NO_ACTION" : debug ? "SIMULATED" : "SUCCESS", Map.of());
         } catch (SecurityException | IllegalArgumentException | IllegalStateException error) {
@@ -245,11 +251,14 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
         Map<String, AgentPlugin> enabled = new LinkedHashMap<String, AgentPlugin>();
         Object raw = map(state.get("dpl")).get("toolIds");
         List<?> ids = raw instanceof List<?> ? (List<?>) raw : List.of();
+        long keyId = number(state.get("skillAccessKeyId"));
         if (!ids.isEmpty()) {
+            ToolDirectory.Scope scope = toolDirectory.scope(agent, keyId);
             List<String> permitted = run > 0 ? skills.allowedTools(run, agent) : null;
             for (AgentPlugin item : plugins.selectList(new QueryWrapper<AgentPlugin>()
                     .eq("agent_id", agent).eq("enabled", true).orderByAsc("id"))) {
                 if (!ids.contains(item.toolId) || (permitted != null && !permitted.contains(item.toolId))) continue;
+                if (!scope.allows(item.id) || !toolDirectory.status(item).ready()) continue;
                 String name = "plugin_" + item.id;
                 enabled.put(name, item);
                 tools.add(function(name, item.description, json.readTree(item.schemaJson)));
@@ -265,7 +274,7 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
                         "properties", Map.of("path", Map.of("type", "string"), "input", Map.of("type", "string")),
                         "required", List.of("path"))));
         }
-        return new Directory(tools, enabled);
+        return new Directory(tools, enabled, keyId);
     }
 
     /**
@@ -400,19 +409,25 @@ public class ToolExecutionServiceImpl implements ToolExecutionService {
         AgentPlugin current = plugins.selectById(planned.id);
         if (current == null || current.agentId != agent || !Boolean.TRUE.equals(current.enabled)
                 || !planned.toolId.equals(current.toolId)
+                || !toolDirectory.scope(agent, available.keyId()).allows(current.id)
                 || (run > 0 && !skills.allowedTools(run, agent).contains(current.toolId)))
             throw new SecurityException("工具授权已变更");
+        current = toolDirectory.resolve(current);
         JsonNode supplied = cursor.overrides.get(current.toolId);
         if (supplied != null) args.setAll((ObjectNode) supplied);
-        if (args.toString().length() > 32000 || !schemas.getSchema(json.readTree(current.schemaJson)).validate(args).isEmpty())
+        if (args.toString().length() > 32000 || !ToolDefinitions.accepts(json.readTree(current.schemaJson), args))
             throw new IllegalArgumentException("工具最终参数不符合配置的 Schema");
-        HttpUrl endpoint = HttpUrl.get(current.endpointUrl);
-        String target = endpoint.host() + ":" + endpoint.port();
-        if ("MCP_HTTP".equals(current.protocol)) target += " / " + current.remoteName;
+        String target = "平台内置 / " + current.remoteName;
+        if (!"LOCAL".equals(current.protocol)) {
+            HttpUrl endpoint = SafeRemoteClient.pluginUrl(current.endpointUrl, "MCP_WS".equals(current.protocol));
+            target = endpoint.host() + ":" + endpoint.port();
+            if (current.protocol.startsWith("MCP_")) target += " / " + current.remoteName;
+        }
         // 配置摘要包含地址、授权密文和 Schema，前端只展示主机和 MCP 名称。
         String version = ToolOperationLedger.digest(json.writeValueAsString(List.of(current.id, current.name,
                 current.protocol, current.endpointUrl, text(current.remoteName), current.schemaJson,
-                text(current.authCipher), String.valueOf(current.updatedAt))));
+                text(current.authCipher), String.valueOf(current.updatedAt), text(current.authHeader),
+                String.valueOf(current.serverId), String.valueOf(current.serverRevision))));
         return new Action(current, null, current.toolId, current.name, current.protocol, target, args, version);
     }
 

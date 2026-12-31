@@ -24,7 +24,20 @@ public interface ModelConfigMapper extends BaseMapper<ModelConfig> {
             @Param("excludeId") Long excludeId);
 
     /**
-     * 按服务商和模型标识查找可用于模型调用的第一条配置。
+     * 给工具模型复制官方凭据时，一次读取密文及其实际使用的路由。
+     * <p>
+     * 两次独立读取期间若有人修改服务地址，旧密钥可能被误判为可迁往新目标。
+     *
+     * @param id 当前租户可见的对话模型编号
+     * @return 同一次数据库读取中的模型与路由，未找到时为 null
+     */
+    ModelConfig findWithRoute(@Param("id") long id);
+
+    /** 以统一快照展示当前租户的模型及路由，避免逐条查找与跨版本读取。 */
+    java.util.List<ModelConfig> listWithRoutes();
+
+    /**
+     * 按服务商和模型标识一次读取调用配置与路由，不分开读取密钥和服务地址。
      *
      * @param provider 服务商编码
      * @param model 服务商模型标识

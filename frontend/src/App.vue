@@ -1,25 +1,13 @@
 <script>
 import { sessionNamespace } from './components/graph/flow'
-import ResourcePanel from './components/ResourcePanel.vue'
-import GraphConsole from './components/GraphConsole.vue'
-import ModelConfigPanel from './components/ModelConfigPanel.vue'
-import KnowledgeBaseView from './views/content/KnowledgeBaseView.vue'
-import MemoryLibraryView from './views/development/MemoryLibraryView.vue'
-import DocsPanel from './components/DocsPanel.vue'
 import LoginPanel from './components/LoginPanel.vue'
 import PasswordPanel from './components/PasswordPanel.vue'
-import TenantPanel from './components/TenantPanel.vue'
-import MemberPanel from './components/MemberPanel.vue'
-import MemoryMigrationPanel from './components/MemoryMigrationPanel.vue'
-import RolePanel from './components/RolePanel.vue'
-import PermissionPanel from './components/PermissionPanel.vue'
-import SkillPanel from './components/SkillPanel.vue'
 import { request, jsonRequest } from './api'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 
 /** 展示服务端确认的身份和工作区；前端菜单不代替服务端授权。 */
 export default {
-  components: { ResourcePanel, GraphConsole, ModelConfigPanel, KnowledgeBaseView, MemoryLibraryView, DocsPanel, LoginPanel, PasswordPanel, TenantPanel, MemberPanel, MemoryMigrationPanel, RolePanel, PermissionPanel, SkillPanel },
+  components: { LoginPanel, PasswordPanel },
   data() {
     return {
       page: 'graph', locale: zhCN, identity: null, loading: true, changePassword: false, workspaces: [], workspaceId: 0, error: '',
@@ -27,6 +15,7 @@ export default {
         { id: 'graph', icon: '◈', name: '图流程调试', tenant: 'graph' },
         { id: 'models', icon: '◉', name: '模型配置', tenant: 'models' },
         { id: 'agents', icon: '▦', name: '智能体开发', tenant: 'agents' },
+        { id: 'tools', icon: '⌘', name: 'MCP 与工具', tenant: 'tools' },
         { id: 'skills', icon: '✧', name: '技能库', tenant: 'skills' },
         { id: 'prompts', icon: '✎', name: '提示词模板', tenant: 'prompts' },
         { id: 'knowledge', icon: '▤', name: '知识库', tenant: 'knowledge' },
@@ -143,6 +132,7 @@ export default {
         </header>
         <main class="main"><div v-if="error" class="error">{{ error }}</div>
           <GraphConsole v-if="page === 'graph'" :identity="identity" :key="identity.workspaceTenantId + ':' + identity.userId" /><ModelConfigPanel v-else-if="page === 'models'" />
+          <ToolServerPanel v-else-if="page === 'tools'" @agents="selectPage('agents')" />
           <SkillPanel v-else-if="page === 'skills'" :identity="identity" />
           <KnowledgeBaseView v-else-if="page === 'knowledge'" /><MemoryLibraryView v-else-if="page === 'memory-libraries'" />
           <DocsPanel v-else-if="page === 'docs'" ref="docsPanel" :identity="identity" /><TenantPanel v-else-if="page === 'tenants'" :identity="identity" />

@@ -292,6 +292,23 @@ class GraphPlanningV2Test {
         for (JsonNode request : requests.getAllValues()) assertFalse(request.toString().contains("甲公司"));
     }
 
+    /** 同轮给出条件时，只把独立的资料主题交给知识检索，不能直接转发个人条件。 */
+    @Test void currentPreferenceOnlyUsesPublicTopicForRetrieval() {
+        state.put("message", "我偏好简短解释，推荐一本教材");
+        state.put("nlu", Map.of("entities", Map.of("preference", "简短解释", "topic", "教材")));
+        AgentState turn = new AgentState(state);
+        // 首选规划器已经分离好的主题，含偏好值的改写只能使用用户明示的公共主题。
+        assertEquals("入门教材目录", DplNode.knowledgeQuery(turn, "入门教材目录", true));
+        assertEquals("教材", DplNode.knowledgeQuery(turn, "简短解释 教材", true));
+        assertEquals("教材", DplNode.knowledgeQuery(turn, state.get("message"), true));
+        state.put("nlu", Map.of("entities", Map.of("偏好", "简短解释")));
+        assertEquals("教材目录", DplNode.knowledgeQuery(new AgentState(state), "简短解释 教材目录", true));
+        assertEquals("", DplNode.knowledgeQuery(new AgentState(state), "简短解释", true));
+        assertEquals("", DplNode.knowledgeQuery(new AgentState(state), "我喜欢简短解释 教材", true));
+        state.put("nlu", Map.of("entities", Map.of("偏好", "简短解释", "姓名", "张三")));
+        assertEquals("", DplNode.knowledgeQuery(new AgentState(state), "张三 简短解释 教材", true));
+    }
+
     /** 技能强制知识查询也必须遵守隐私边界。无法拆分独立主题时不发送原话或敏感实体。 */
     @Test void requiredSkillCannotSendPrivateProfileAsKnowledgeQuery() {
         SkillRuntimeService skills = mock(SkillRuntimeService.class);

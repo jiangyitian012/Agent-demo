@@ -69,8 +69,8 @@ async function loadVectorInstances() {
             });
         });
         const modelResponse = await http.get<any[]>('/retrieval-models');
-        embeddingOptions.value = modelResponse.data.filter(function (item) { return item.modelType === 'EMBEDDING'; }).map(function (item) { return { label: item.name + ' · ' + item.dimension + ' 维', value: item.id }; });
-        rerankOptions.value = modelResponse.data.filter(function (item) { return item.modelType === 'RERANK'; }).map(function (item) { return { label: item.name, value: item.id }; });
+        embeddingOptions.value = modelResponse.data.filter(function (item) { return item.ready !== false && item.modelType === 'EMBEDDING'; }).map(function (item) { return { label: item.name + ' · ' + item.provider + ' · ' + item.dimension + ' 维', value: item.id }; });
+        rerankOptions.value = modelResponse.data.filter(function (item) { return item.ready !== false && item.modelType === 'RERANK'; }).map(function (item) { return { label: item.name, value: item.id }; });
         if (!editingKnowledge.value) {
             knowledgeForm.embeddingModelConfigId = embeddingOptions.value[0]?.value;
             knowledgeForm.rerankModelConfigId = rerankOptions.value[0]?.value;

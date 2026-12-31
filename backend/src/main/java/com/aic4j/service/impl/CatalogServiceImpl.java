@@ -3,6 +3,12 @@ package com.aic4j.service.impl;
 import com.aic4j.entity.*;
 import com.aic4j.mapper.*;
 import com.aic4j.service.CatalogService;
+import com.aic4j.service.ModelConfigService;
+import com.aic4j.service.PermissionService;
+import com.aic4j.service.ConsoleAccessDeniedException;
+import com.aic4j.security.ConsoleContext;
+import java.util.Objects;
+import java.util.Set;
 import com.aic4j.service.KnowledgeManagementService;
 import com.aic4j.service.MemoryManagementService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -13,6 +19,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 /** MyBatis-Plus 管理各类独立资源。 */
 @Service
@@ -28,9 +35,13 @@ public class CatalogServiceImpl implements CatalogService {
     private final ObjectMapper json;
     private final KnowledgeManagementService knowledgeService;
     private final MemoryManagementService memoryService;
+    private final MemoryWriteGuard writes;
     private final MemoryMountMapper mounts;
     private final AccessKeyMapper accessKeys;
     private final AgentPluginMapper agentPlugins;
+    private final ToolDirectory toolDirectory;
+    private final ModelConfigService modelConfigs;
+    private final PermissionService permissions;
 
     /**
      * 创建该组件实例并接收运行所需的依赖对象。
@@ -45,8 +56,12 @@ public class CatalogServiceImpl implements CatalogService {
      * @param json 处理 JSON 序列化和解析的工具。
      * @param knowledgeService 知识处理服务。
      * @param memoryService 记忆处理服务。
+     * @param writes 历史记忆兼容入口与记忆库共用实体锁。
      * @param mounts 智能体记忆库挂载表，保存访问权限和实体标识配置对应的数据访问接口。
      * @param accessKeys 第三方接入凭据表，仅保存令牌哈希和展示前缀对应的数据访问接口。
+     * @param modelConfigs 校验新增或变更的智能体模型
+     * @param permissions 校验成员对目标资源的查看权限
+     * @param toolDirectory 同步解除智能体的工具挂载和第三方授权
      * @param agentPlugins 智能体自定义工具挂载配置表对应的数据访问接口。
      */
     public CatalogServiceImpl(
@@ -60,10 +75,14 @@ public class CatalogServiceImpl implements CatalogService {
             MemoryEntryMapper memories,
             ObjectMapper json,
             KnowledgeManagementService knowledgeService,
-            MemoryManagementService memoryService,
+            MemoryManagementService memoryService, MemoryWriteGuard writes,
             MemoryMountMapper mounts,
             AccessKeyMapper accessKeys,
-            AgentPluginMapper agentPlugins) {
+            AgentPluginMapper agentPlugins, ToolDirectory toolDirectory,
+            ModelConfigService modelConfigs, PermissionService permissions) {
+        this.modelConfigs = modelConfigs;
+        this.permissions = permissions;
+        this.toolDirectory = toolDirectory;
         this.agents = agents;
         this.agentOptions = agentOptions;
         this.agentContextOptions = agentContextOptions;
@@ -75,6 +94,7 @@ public class CatalogServiceImpl implements CatalogService {
         this.json = json;
         this.knowledgeService = knowledgeService;
         this.memoryService = memoryService;
+        this.writes = writes;
         this.mounts = mounts;
         this.accessKeys = accessKeys;
         this.agentPlugins = agentPlugins;
@@ -105,13 +125,36 @@ public class CatalogServiceImpl implements CatalogService {
     }
 
     /**
+     * 权限有限的成员可以维护其有权修改的智能体基本信息，不能借助已知编号挂载不可读的资源。
+     * 仅对本次发生变更的绑定校验目标权限，避免历史模型暂时停用时阻塞名称等无关修改。
+     * @param item 当前请求中的新配置
+     * @param id 新建时为空，编辑时指向当前租户的智能体
+     */
+    private void checkChanges(Agent item, Long id) {
+        Agent old = id == null ? new Agent() : agents.selectOne(
+                new QueryWrapper<Agent>().eq("id", id).last("FOR UPDATE"));
+        if (old == null) throw new IllegalArgumentException("智能体不存在");
+        Set<String> granted = permissions.effective(ConsoleContext.require());
+        boolean changed = !Objects.equals(old.provider, item.provider) || !Objects.equals(old.model, item.model);
+        if (changed && (id != null || !"DEMO".equals(item.provider)) && !granted.contains("tenant.models.read"))
+            throw new ConsoleAccessDeniedException("无权变更模型绑定");
+        if (changed && !"DEMO".equals(item.provider)) modelConfigs.requireReady(item.provider, item.model);
+        if (!Objects.equals(old.promptId, item.promptId) && !granted.contains("tenant.prompts.read"))
+            throw new ConsoleAccessDeniedException("无权变更提示词绑定");
+        if (!Objects.equals(old.knowledgeId, item.knowledgeId) && !granted.contains("tenant.knowledge.read"))
+            throw new ConsoleAccessDeniedException("无权变更知识库绑定");
+        if (!Objects.equals(old.memoryLibraryId, item.memoryLibraryId) && !granted.contains("tenant.memory.read"))
+            throw new ConsoleAccessDeniedException("无权变更记忆库绑定");
+    }
+
+    /**
      * 创建或保存目录服务Impl操作，并返回操作结果。
      * @param type 业务类型或筛选类型。
      * @param id 记录标识。
      * @param input 当前请求输入。
      * @return 返回本次处理得到的目录服务Impl操作对象或结果。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Object save(String type, Long id, JsonNode input) {
         if (input == null || !input.isObject()) throw new IllegalArgumentException("请求内容必须是对象");
         if ("agents".equals(type)) {
@@ -119,8 +162,10 @@ public class CatalogServiceImpl implements CatalogService {
             require(item.name, "智能体名称");
             require(item.provider, "模型服务商");
             require(item.model, "模型名称");
-            if (!List.of("DEMO", "DEEPSEEK", "GLM", "BAILIAN").contains(item.provider))
-                throw new IllegalArgumentException("不支持的模型服务商");
+            // 与模型配置共用厂商目录，兼容历史 GLM 编码和导入配置中的别名。
+            if (!"DEMO".equals(item.provider))
+                item.provider = com.aic4j.model.ProviderCatalog.require(item.provider).code();
+            checkChanges(item, id);
             if (item.promptId != null && prompts.selectById(item.promptId) == null)
                 throw new IllegalArgumentException("提示词不存在");
             if (item.knowledgeId != null && knowledge.selectById(item.knowledgeId) == null)
@@ -149,8 +194,8 @@ public class CatalogServiceImpl implements CatalogService {
             require(item.content, "文档内容");
             if (item.knowledgeId == null || knowledge.selectById(item.knowledgeId) == null)
                 throw new IllegalArgumentException("知识库不存在");
-            item.id = id;
-            return persist(documents, item, id);
+            // 所有新正文从草稿开始，不能借旧目录 API 绕过知识版本发布。
+            return knowledgeService.saveTextDraft(id, item);
         }
         if ("memory-libraries".equals(type)) {
             MemoryLibrary item = json.convertValue(input, MemoryLibrary.class);
@@ -164,8 +209,17 @@ public class CatalogServiceImpl implements CatalogService {
             require(item.content, "记忆内容");
             if (item.libraryId == null || libraries.selectById(item.libraryId) == null)
                 throw new IllegalArgumentException("记忆库不存在");
-            item.id = id;
-            return persist(memories, item, id);
+            // 兼容入口仅允许修改原实体下的内容。跨库或跨实体迁移必须另行审核。
+            writes.acquire(item.libraryId, item.userKey);
+            if (id != null) {
+                MemoryEntry old = memories.selectById(id);
+                if (old == null || !item.libraryId.equals(old.libraryId) || !item.userKey.equals(old.userKey))
+                    throw new IllegalArgumentException("不能通过编辑变更记忆的库或实体归属");
+                memoryService.updateEntry(item.libraryId, id, input);
+                return memories.selectById(id);
+            }
+            item.id = null;
+            return persist(memories, item, null);
         }
         throw new IllegalArgumentException("资源类型不存在");
     }
@@ -175,9 +229,11 @@ public class CatalogServiceImpl implements CatalogService {
      * @param type 业务类型或筛选类型。
      * @param id 记录标识。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(String type, Long id) {
         if ("agents".equals(type)) {
+            for (AgentPlugin plugin : agentPlugins.selectList(new QueryWrapper<AgentPlugin>().eq("agent_id", id)))
+                toolDirectory.detach(plugin.id);
             agentPlugins.delete(new QueryWrapper<AgentPlugin>().eq("agent_id", id));
             mounts.delete(new QueryWrapper<MemoryMount>().eq("agent_id", id));
             agentOptions.deleteById(id);

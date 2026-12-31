@@ -33,7 +33,7 @@ export default {
       finally { this.busy = false; this.$emit('working', false) }
     },
     async decide(approved) {
-      if (this.busy) return
+      if (this.busy || (approved && this.action.approvalAllowed === false)) return
       this.busy = true; this.error = ''
       this.$emit('working', true)
       try {
@@ -53,8 +53,9 @@ export default {
 <template>
   <section class="approval" aria-label="待确认的具体操作">
     <div class="headline"><strong>确认本轮操作</strong><span>{{ action.protocol }}</span></div>
-    <p>请核对工具、目标及参数。确认后将从当前检查点继续，取消则不执行这项操作。</p>
-    <dl>
+    <p v-if="action.approvalAllowed === false" role="alert">配置或授权已变化，原操作无法继续。请取消后新建会话。</p>
+    <p v-else>请核对工具、目标及参数。确认后将从当前检查点继续，取消则不执行这项操作。</p>
+    <dl v-if="action.approvalAllowed !== false">
       <dt>工具</dt><dd>{{ action.name || action.toolId }} <small v-if="action.name">{{ action.toolId }}</small></dd>
       <dt>目标</dt><dd>{{ action.target || '以工具配置为准' }}</dd>
       <dt>参数</dt><dd><pre>{{ pretty(action.arguments) }}</pre></dd>
@@ -64,7 +65,7 @@ export default {
     <div v-if="error" role="alert" class="error">{{ error }}</div>
     <div class="buttons"><button type="button" class="subtle" :disabled="busy" @click="refresh">刷新待办</button>
       <button class="subtle" type="button" :disabled="busy" @click="decide(false)">取消操作</button>
-      <button type="button" class="primary" :disabled="busy" @click="decide(true)">{{ busy ? '正在处理…' : '确认并继续' }}</button>
+      <button v-if="action.approvalAllowed !== false" type="button" class="primary" :disabled="busy" @click="decide(true)">{{ busy ? '正在处理…' : '确认并继续' }}</button>
     </div>
   </section>
 </template>

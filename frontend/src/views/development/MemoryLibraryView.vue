@@ -128,8 +128,8 @@ async function openSemantic() {
     try {
         const [config, models] = await Promise.all([getMemorySemantic(selected.value.libraryId), http.get<any[]>('/retrieval-models')]);
         Object.assign(semanticForm, config.data);
-        semanticModels.value = models.data.filter(function (item) { return item.modelType === 'EMBEDDING'; }).map(function (item) { return { label: item.name + ' · ' + item.dimension + ' 维', value: item.id }; });
-        rerankModels.value = models.data.filter(function (item) { return item.modelType === 'RERANK'; }).map(function (item) { return { label: item.name, value: item.id }; });
+        semanticModels.value = models.data.filter(function (item) { return item.ready !== false && item.modelType === 'EMBEDDING'; }).map(function (item) { return { label: item.name + ' · ' + item.provider + ' · ' + item.dimension + ' 维', value: item.id }; });
+        rerankModels.value = models.data.filter(function (item) { return item.ready !== false && item.modelType === 'RERANK'; }).map(function (item) { return { label: item.name, value: item.id }; });
     } catch (error) { semanticError.value = getRequestErrorMessage(error, '语义配置读取失败'); }
     finally { semanticLoading.value = false; }
 }

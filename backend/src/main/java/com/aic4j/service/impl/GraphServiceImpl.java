@@ -18,7 +18,7 @@ import com.aic4j.mapper.AgentOptionsMapper;
 import com.aic4j.mapper.AgentContextOptionsMapper;
 import com.aic4j.mapper.PromptMapper;
 import com.aic4j.mapper.ModelConfigMapper;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.aic4j.entity.ModelRoute;
 import com.aic4j.service.GraphService;
 import com.aic4j.service.GraphTurn;
 import com.aic4j.mapper.GraphPolicyMapper;
@@ -73,6 +73,7 @@ public class GraphServiceImpl implements GraphService {
     private final AgentContextOptionsMapper contextOptions;
     private final PromptMapper prompts;
     private final ModelConfigMapper modelConfigs;
+    private final ToolDirectory toolDirectory;
     private final CompiledGraph<AgentState> graph;
     private final CompiledGraph<AgentState> compatibleGraph;
     private final CompiledGraph<AgentState> debugGraph;
@@ -93,6 +94,7 @@ public class GraphServiceImpl implements GraphService {
      * @param contextOptions 智能体上下文选项数据访问接口
      * @param prompts 提示词模板数据访问接口
      * @param modelConfigs 模型配置数据访问接口
+     * @param toolDirectory 校验接入凭据和外部工具授权
      * @param saver 普通图和调试图使用的 Redis 检查点保存器
      * @param redis 用于兼容检查点及会话锁的 Redisson 客户端
      * @param keys 普通检查点使用的键命名策略
@@ -106,7 +108,7 @@ public class GraphServiceImpl implements GraphService {
             AgentOptionsMapper options,
             AgentContextOptionsMapper contextOptions,
             PromptMapper prompts,
-            ModelConfigMapper modelConfigs,
+            ModelConfigMapper modelConfigs, ToolDirectory toolDirectory,
             RedisSaver saver,
             RedissonClient redis,
             KeyNamingStrategy keys,
@@ -121,6 +123,7 @@ public class GraphServiceImpl implements GraphService {
         this.contextOptions = contextOptions;
         this.prompts = prompts;
         this.modelConfigs = modelConfigs;
+        this.toolDirectory = toolDirectory;
         this.saver = saver;
         this.redis = redis;
         this.keys = keys;
@@ -421,7 +424,11 @@ public class GraphServiceImpl implements GraphService {
         String scope = turn.keyId() > 0 && knowledgeId > 0 ? ragGrants.scope(turn.keyId(), knowledgeId) : "";
         // 第三方凭据轮换、标签过滤变化时隔离旧资料。管理端按实际操作人隔离同名调试用户。
         String thread = threadId(turn.agentId(), turn.userKey(), turn.sessionId());
-        if (turn.keyId() > 0) thread += ":key:" + turn.keyId();
+        if (turn.keyId() > 0) {
+            thread += ":key:" + turn.keyId();
+            // 与长期记忆共享范围分离，授权变化后拒绝从旧回执或短期历史读取工具结果。
+            input.put("toolScope", toolDirectory.accessStamp(turn.agentId(), turn.keyId()));
+        }
         if (!scope.isEmpty()) thread += ":rag:" + scope;
         List<List<String>> tags = ModelCallContext.knowledgeTagGroups(knowledgeId);
         if (tags != null && !tags.isEmpty()) thread += ":tags:" + receipts.digest(tags);
@@ -429,16 +436,25 @@ public class GraphServiceImpl implements GraphService {
         KeyNamingStrategy naming = turn.compatible() ? compatibleKeys : keys;
         RLock lock = lockSession(thread);
         try (ModelCallContext local = ModelCallContext.active() ? null : ModelCallContext.open(null, null, null, false)) {
+            ModelCallContext.bindAgent(turn.agentId());
+            ModelCallContext.bindModelVersion((String) input.get("modelVersion"));
             Optional<StateSnapshot<AgentState>> previous = ownedSession(thread, turn.userKey(), selected, naming);
             verifySessionEntities(previous, input);
             StateSnapshot<AgentState> waiting = previous.isPresent() && "execute".equals(previous.get().next())
                     && Boolean.TRUE.equals(previous.get().state().data().get("toolPending")) ? previous.get() : null;
             if (turn.decision() != null) return resume(turn, input, thread, selected, waiting);
+            if (turn.keyId() > 0 && previous.isPresent()) {
+                Map<String, Object> prior = previous.get().state().data();
+                if (!Objects.equals(input.get("toolScope"), prior.get("toolScope"))
+                        && (prior.containsKey("toolScope") || Boolean.TRUE.equals(prior.get("toolPending"))
+                        || !String.valueOf(prior.getOrDefault("toolResults", "")).isBlank()))
+                    throw new SecurityException("接入工具授权已变化，请新建会话");
+            }
             if (previous.isPresent()) verifyPermissionScope(previous.get().state().data());
             if (waiting != null) {
                 if (Objects.equals(turn.requestId(), waiting.state().data().get("requestId"))
                         && receipts.matches(waiting.state().data(), turn))
-                    return pending(waiting);
+                    return pending(waiting, receipts.configScope(input).equals(waiting.state().data().get("configScope")));
                 throw new MemoryConflictException("本会话有待确认操作，请先确认或取消");
             }
             String requestId = turn.requestId() == null ? UUID.randomUUID().toString() : turn.requestId();
@@ -506,19 +522,35 @@ public class GraphServiceImpl implements GraphService {
     private Map<String, Object> afterInvoke(GraphTurn turn, CompiledGraph<AgentState> selected, String thread) {
         StateSnapshot<AgentState> snapshot = selected.getState(config(thread));
         if ("execute".equals(snapshot.next()) && Boolean.TRUE.equals(snapshot.state().data().get("toolPending")))
-            return pending(snapshot);
+            return pending(snapshot, true);
         if (!END.equals(snapshot.next())) throw new IllegalStateException("图未到达可提交的终点");
         return finish(turn, snapshot.state().data());
     }
 
-    /** 只向原请求主体返回当前动作的脱敏参数和一次性凭据，禁止返回执行游标。 */
-    private Map<String, Object> pending(StateSnapshot<AgentState> snapshot) {
+    /**
+     * 只向原请求主体返回当前动作的确认信息，不允许把执行游标交给客户端。
+     * <p>
+     * 已撤销的授权仍允许原主体取消操作。此时只保留服务端比对所需的凭据，
+     * 不回显以前获准查看的工具、目标、参数、知识证据或记忆。
+     *
+     * @param snapshot 通过线程和主体校验的最新待办检查点
+     * @param allowed 当前权限及配置与发起时是否一致，批准时仍需重新查验
+     * @return 前端显示的待办；approvalAllowed 为 false 时只能取消
+     */
+    private Map<String, Object> pending(StateSnapshot<AgentState> snapshot, boolean allowed) {
         Map<String, Object> confirmation = new LinkedHashMap<>();
-        if (snapshot.state().data().get("toolConfirmation") instanceof Map<?, ?> source)
-            for (Map.Entry<?, ?> item : source.entrySet()) confirmation.put(item.getKey().toString(), item.getValue());
+        if (snapshot.state().data().get("toolConfirmation") instanceof Map<?, ?> source) {
+            for (Map.Entry<?, ?> item : source.entrySet()) {
+                String key = item.getKey().toString();
+                if (allowed || "token".equals(key) || "expiresAt".equals(key))
+                    confirmation.put(key, item.getValue());
+            }
+        }
+        confirmation.put("approvalAllowed", allowed);
         confirmation.put("checkpointId", snapshot.config().checkPointId().orElseThrow());
         return Map.of("status", "NEEDS_CONFIRMATION", "confirmation", confirmation,
-                "requestId", snapshot.state().data().get("requestId"), "response", "请核对目标和参数后确认本次操作。");
+                "requestId", snapshot.state().data().get("requestId"), "response", allowed
+                        ? "请核对目标和参数后确认本次操作。" : "配置或授权发生变化，请取消原操作并新建会话。");
     }
 
     /**
@@ -539,12 +571,13 @@ public class GraphServiceImpl implements GraphService {
             throw new SecurityException("待确认操作与当前调用主体不一致");
         Map<?, ?> action = (Map<?, ?>) fields.get("toolConfirmation");
         boolean expired = !Instant.parse(String.valueOf(action.get("expiresAt"))).isAfter(Instant.now());
-        if (decision.approved() == null && !expired) return pending(waiting);
+        boolean sameScope = receipts.configScope(input).equals(fields.get("configScope"));
+        if (decision.approved() == null && !expired) return pending(waiting, sameScope);
         if (decision.approved() != null && (!waiting.config().checkPointId().orElseThrow().equals(decision.checkpointId())
                 || decision.token() == null || decision.token().length() > 128 || !decision.token().equals(action.get("token"))))
             throw new MemoryConflictException("确认凭据或检查点已失效，请刷新待办");
         if (!expired && Boolean.TRUE.equals(decision.approved())) {
-            if (!receipts.configScope(input).equals(fields.get("configScope")))
+            if (!sameScope)
                 throw new MemoryConflictException("智能体配置或资源权限已变化，请取消旧操作后重试");
             ConsoleIdentity actor = ConsoleContext.optional();
             if (actor != null && ((Number) fields.get("skillRunId")).longValue() > 0
@@ -553,7 +586,11 @@ public class GraphServiceImpl implements GraphService {
         }
         String approval = expired ? "EXPIRED" : Boolean.TRUE.equals(decision.approved()) ? "APPROVED" : "CANCELLED";
         selected.invoke(GraphInput.resume(Map.of("approval", approval)), config(thread)).orElseThrow();
-        return afterInvoke(turn, selected, thread);
+        Map<String, Object> result = afterInvoke(turn, selected, thread);
+        if (sameScope) return result;
+        // 授权失效后只能取消或过期。只回执最终状态，严禁把旧轨迹、证据与记忆带给现在的主体。
+        return Map.of("status", "COMPLETED", "requestId", fields.get("requestId"),
+                "response", "EXPIRED".equals(approval) ? "待确认操作已过期。" : "已取消本次操作。");
     }
 
     /** 单轮成功后才创建任务。入队失败时保留回答，相同请求可以补交，不重复推理。 */
@@ -561,7 +598,7 @@ public class GraphServiceImpl implements GraphService {
     private Map<String, Object> finish(GraphTurn turn, Map<String, Object> data) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "COMPLETED");
-        for (String key : List.of("threadId", "turnId", "requestId", "graphVersion", "response", "nlu", "dst", "dpl",
+        for (String key : List.of("threadId", "turnId", "requestId", "graphVersion", "modelEngine", "modelToolsEnabled", "response", "nlu", "dst", "dpl",
                 "skill", "evidence", "memories", "retrievalNotice", "retrieval", "observation", "tool", "build",
                 "nlg", "verify", "commit", "trace")) {
             if (data.containsKey(key)) result.put(key, data.get(key));
@@ -813,21 +850,27 @@ public class GraphServiceImpl implements GraphService {
         input.put("agentDescription", agent.description == null ? "" : agent.description);
         List<Map<String, Object>> mounted = memory.mounts(agentId);
         input.put("hasMemoryMounts", !mounted.isEmpty());
-        input.put("agentConfigHash", receipts.digest(java.util.Arrays.asList(agent, prompt, mounted, promptVariables)));
         ConsoleIdentity actor = ConsoleContext.optional();
-        if (actor != null) input.put("permissionScope", receipts.digest(new java.util.TreeSet<>(permissions.effective(actor))));
+        if (actor != null) {
+            input.put("permissionScope", receipts.digest(new java.util.TreeSet<>(permissions.effective(actor))));
+            input.put("toolScope", toolDirectory.accessStamp(agentId, 0));
+        }
         input.put("memoryEntities", normalizedEntities);
         input.put("entityBindings", entityBindings(agent, userKey, normalizedEntities, mounted));
         input.put("provider", agent.provider);
         input.put("model", agent.model);
-        // 兼容调用指定模型时要求名称恰好匹配一个配置，避免跨厂商重名导致歧义。
-        if (modelId != null && !modelId.isBlank()) {
-            List<ModelConfig> matching = new ArrayList<ModelConfig>();
-            for (ModelConfig candidate : modelConfigs.selectList(new QueryWrapper<ModelConfig>().eq("model", modelId)))
-                if (modelId.equals(candidate.model)) matching.add(candidate);
-            if (matching.size() != 1) throw new IllegalArgumentException("模型不存在或名称不唯一");
-            input.put("provider", matching.get(0).provider); input.put("model", matching.get(0).model);
-        }
+        // 兼容调用的 model_id 仅用于核对绑定值。按名称切换租户内其他模型可能改变出站数据的目的地。
+        if (modelId != null && !modelId.isBlank() && !modelId.equals(agent.model))
+            throw new SecurityException("接入凭据只允许使用智能体绑定的模型");
+        ModelConfig config = "DEMO".equals(agent.provider) ? null
+                : modelConfigs.findByProviderAndModel(agent.provider, agent.model);
+        ModelRoute route = config == null ? null : config.route;
+        input.put("modelVersion", receipts.modelVersion(config));
+        // 配置摘要绑定模型路由和凭据版本，检查点只保存摘要和公开的引擎名称。
+        input.put("modelEngine", "DEMO".equals(agent.provider) ? "DEMO" : route == null ? "DIRECT" : route.engine);
+        input.put("modelToolsEnabled", route == null || Boolean.TRUE.equals(route.toolsEnabled));
+        input.put("agentConfigHash", receipts.digest(java.util.Arrays.asList(agent, prompt, mounted, promptVariables,
+                input.get("modelVersion"))));
         input.put("knowledgeId", agent.knowledgeId == null ? 0 : agent.knowledgeId);
         input.put("memoryLibraryId", agent.memoryLibraryId == null ? 0 : agent.memoryLibraryId);
         String systemPrompt = prompt == null ? "你是一个严谨的 AI 助手。" : prompt.content;
@@ -929,7 +972,9 @@ public class GraphServiceImpl implements GraphService {
         input.put("skillAccessKeyId", 0L);
         // 使用与正式会话相同的分布式互斥，保证跨实例的校验、推进和清理不可交叉。
         RLock debugLock = lockSession(thread);
-        try {
+        try (ModelCallContext context = ModelCallContext.active() ? null : ModelCallContext.open(null, null, null, false)) {
+            ModelCallContext.bindAgent(agentId);
+            ModelCallContext.bindModelVersion((String) input.get("modelVersion"));
             debugGraph.invoke(input, config(thread));
             return debugView(runId, snapshot(thread));
         } finally {
@@ -974,6 +1019,8 @@ public class GraphServiceImpl implements GraphService {
             if (END.equals(current.next())) throw new IllegalArgumentException("调试已经完成");
             if ("execute".equals(current.next())) throw new SecurityException("调试不允许恢复外部动作");
             try (ModelCallContext context = ModelCallContext.active() ? null : ModelCallContext.open(null, null, null, false)) {
+                ModelCallContext.bindAgent(((Number) current.state().data().get("agentId")).longValue());
+                ModelCallContext.bindModelVersion((String) current.state().data().get("modelVersion"));
                 debugGraph.invoke(GraphInput.resume(), config(thread));
             }
             return debugView(runId, snapshot(thread));
@@ -1089,7 +1136,7 @@ public class GraphServiceImpl implements GraphService {
                     // 检查点历史可用于审计路径，不能作为获取旧确认凭据或技能指令的旁路。
                     Map<String, Object> visible = new LinkedHashMap<>(snapshot.state().data());
                     for (String hidden : List.of("toolSession", "toolConfirmation", "prepared", "requestHash", "configScope",
-                            "systemPrompt", "permissionScope", "agentConfigHash", "draft", "checkedText", "skillInput"))
+                            "systemPrompt", "permissionScope", "toolScope", "agentConfigHash", "modelVersion", "draft", "checkedText", "skillInput"))
                         visible.remove(hidden);
                     item.put("state", visible);
                     result.add(item);

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { request } from '@/api'
 import { knowledgeQa } from '@/services/knowledge'
 import { useKnowledgeDetail } from '@/composables/useKnowledgeDetail'
 import { toChineseDisplayMessage } from '@/utils/displayMessage'
@@ -12,6 +13,42 @@ const qaLoading = ref(false)
 const qaResult = ref<KnowledgeQaResponse | null>(null)
 const qaError = ref('')
 
+interface ChatTarget {
+  id: number
+  provider: string
+  model: string
+  name: string
+  engine: string
+  baseUrl: string
+  target: string
+  ready: boolean
+}
+
+// 用户必须明确选择目的地，避免新增模型后把知识片段送给意外的供应商。
+const chatTargets = ref<ChatTarget[]>([])
+const modelConfigId = ref<number>()
+const model = computed(function () {
+  return chatTargets.value.find(function (item) { return item.id === modelConfigId.value })
+})
+const modelLoading = ref(false)
+async function loadTargets() {
+  modelLoading.value = true
+  modelConfigId.value = undefined
+  qaError.value = ''
+  try {
+    const rows: ChatTarget[] = await request('/model-configs')
+    chatTargets.value = rows.filter(function (row) { return row.ready && row.target }).concat([
+      { id: 0, provider: 'DEMO', model: 'demo', name: '本地演示', engine: '本地', baseUrl: '', target: 'DEMO', ready: true }
+    ])
+  } catch (error) {
+    chatTargets.value = []
+    qaError.value = getRequestErrorMessage(error, '无法读取模型配置')
+  } finally {
+    modelLoading.value = false
+  }
+}
+onMounted(loadTargets)
+
 const qaForm = reactive({
   question: '',
   topK: 5,
@@ -20,6 +57,10 @@ const qaForm = reactive({
 async function askQuestion() {
   if (!selectedKnowledge.value?.knowledgeId) {
     qaError.value = '请先选择知识库'
+    return
+  }
+  if (!model.value) {
+    qaError.value = '请先选择本次接收知识片段的模型'
     return
   }
   if (!qaForm.question.trim()) {
@@ -32,6 +73,8 @@ async function askQuestion() {
   try {
     const res = await knowledgeQa({
       knowledgeId: selectedKnowledge.value.knowledgeId,
+      modelConfigId: model.value.id,
+      target: model.value.target,
       question: qaForm.question.trim(),
       topK: qaForm.topK,
     })
@@ -51,6 +94,21 @@ async function askQuestion() {
 <template>
   <section class="qa-tab">
     <a-form class="qa-form" layout="vertical">
+      <a-form-item class="qa-question-item" label="问答模型" required>
+        <div class="qa-toolbar">
+          <a-select v-model:value="modelConfigId" class="qa-model" :loading="modelLoading" :disabled="qaLoading"
+            placeholder="选择接收本次问题和知识片段的模型" aria-label="问答模型">
+            <a-select-option v-for="row in chatTargets" :key="row.id" :value="row.id">
+              {{ row.name }} · {{ row.provider }} / {{ row.model }} · {{ row.engine }}
+            </a-select-option>
+          </a-select>
+          <a-button :disabled="qaLoading || modelLoading" @click="loadTargets">刷新模型</a-button>
+        </div>
+        <div class="qa-hint">
+          <template v-if="model">回答由 {{ model.id ? (model.baseUrl || '部署时指定的服务地址') : '本地演示程序' }} 生成。</template>
+          向量化和重排序仍使用本知识库的检索配置。
+        </div>
+      </a-form-item>
       <a-form-item class="qa-question-item" label="问题" required>
         <a-textarea
           v-model:value="qaForm.question"
@@ -133,6 +191,8 @@ async function askQuestion() {
   align-items: center;
 }
 
+.qa-model { flex: 1; min-width: min(220px, 100%); }
+.qa-hint { color: #536980; font-size: 12px; margin-top: 6px; overflow-wrap: anywhere; }
 .toolbar-topk {
   width: 140px;
 }

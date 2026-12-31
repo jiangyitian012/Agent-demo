@@ -2,6 +2,9 @@ package com.aic4j.service.impl;
 
 import com.aic4j.entity.AgentOptions;
 import com.aic4j.entity.ModelConfig;
+import com.aic4j.entity.ModelRoute;
+import com.aic4j.model.ModelEndpoints;
+import com.aic4j.model.ProviderCatalog;
 import com.aic4j.entity.ToolModelConfig;
 import com.aic4j.mapper.AgentOptionsMapper;
 import com.aic4j.mapper.ModelConfigMapper;
@@ -30,6 +33,8 @@ import org.springframework.transaction.annotation.Transactional;
 public class ToolModelServiceImpl implements ToolModelService {
     private final ToolModelConfigMapper configs;
     private final ModelConfigMapper chatModels;
+    private final ModelEndpoints endpoints;
+    private final OutboundLimits limits;
     private final AgentOptionsMapper options;
     private final SecretCipher cipher;
     private final List<MultimodalAdapter> adapters;
@@ -37,6 +42,8 @@ public class ToolModelServiceImpl implements ToolModelService {
     /**
      * 注入模型配置、智能体绑定、密钥保护及多模态适配器依赖。
      * @param configs 工具模型配置表，保存文档解析和语音模型密文配置对应的数据访问接口。
+     * @param endpoints 校验历史直连凭据的实际来源地址
+     * @param limits 当前服务实例和租户的并发上限
      * @param chatModels 对话模型配置表，保存服务商、模型标识和加密后的密钥对应的数据访问接口。
      * @param options 智能体运行选项表，保存对话轮数和语音能力配置对应的数据访问接口。
      * @param cipher 加密和解密受保护配置或任务载荷的组件。
@@ -44,12 +51,14 @@ public class ToolModelServiceImpl implements ToolModelService {
      */
     public ToolModelServiceImpl(
             ToolModelConfigMapper configs,
-            ModelConfigMapper chatModels,
+            ModelConfigMapper chatModels, ModelEndpoints endpoints, OutboundLimits limits,
             AgentOptionsMapper options,
             SecretCipher cipher,
             List<MultimodalAdapter> adapters) {
         this.configs = configs;
         this.chatModels = chatModels;
+        this.endpoints = endpoints;
+        this.limits = limits;
         this.options = options;
         this.cipher = cipher;
         this.adapters = adapters;
@@ -89,17 +98,26 @@ public class ToolModelServiceImpl implements ToolModelService {
                 && (!existing.provider.equals(provider) || !existing.capability.equals(capability))
                 && used(id)) throw new IllegalArgumentException("配置正在被智能体使用，不能更改能力类型");
         String key = body.path("apiKey").asText("").trim();
-        if (key.length() > 4096) throw new IllegalArgumentException("API Key 过长");
+        if (key.length() > 4096 || !key.isBlank() && !key.matches("[!-~]+"))
+            throw new IllegalArgumentException("API Key 格式无效");
         String ciphertext = existing == null ? null : existing.keyCiphertext;
-        if (!key.isEmpty()) ciphertext = cipher.encrypt(key);
+        if (body.path("clearKey").asBoolean(false)) ciphertext = "";
+        else if (!key.isEmpty()) ciphertext = cipher.encrypt(key);
         else if (body.path("chatConfigId").isNumber()) {
-            ModelConfig source = chatModels.selectById(body.path("chatConfigId").asLong());
+            // 密文、启用状态与地址必须来自同一条查询。不得将代理网关的凭据转给官方语音接口。
+            ModelConfig source = chatModels.findWithRoute(body.path("chatConfigId").asLong());
             if (source == null || !provider.equals(source.provider))
                 throw new IllegalArgumentException("请选择同一服务商的对话模型密钥");
+            ModelRoute route = source.route;
+            ProviderCatalog.Provider vendor = ProviderCatalog.require(provider);
+            boolean official = route == null ? endpoints.legacyUsesOfficial(vendor)
+                    : Boolean.TRUE.equals(route.enabled) && vendor.baseUrl().equals(route.baseUrl);
+            if (source.keyCiphertext == null || source.keyCiphertext.isBlank() || !official)
+                throw new IllegalArgumentException("只能复制已启用的官方对话模型密钥");
             ciphertext = source.keyCiphertext;
         }
-        if (ciphertext == null || ciphertext.isBlank())
-            throw new IllegalArgumentException("请输入密钥或选择已有 DeepSeek 对话配置");
+        // 允许先保存待配置草稿，实际调用或挂载时必须具备密钥。
+        if (ciphertext == null) ciphertext = "";
         ToolModelConfig item = new ToolModelConfig();
         item.id = id;
         item.name = name;
@@ -144,7 +162,9 @@ public class ToolModelServiceImpl implements ToolModelService {
      */
     public Map<String, Object> asr(long id, byte[] audio, String filename) {
         ToolModelConfig item = config(id, "ASR");
-        return adapter(item).recognizeSpeech(cipher.decrypt(item.keyCiphertext), audio, filename);
+        try (OutboundLimits.Permit permit = limits.acquire()) {
+            return adapter(item).recognizeSpeech(cipher.decrypt(item.keyCiphertext), audio, filename);
+        }
     }
 
     /**
@@ -157,7 +177,9 @@ public class ToolModelServiceImpl implements ToolModelService {
      */
     public byte[] tts(long id, String text, String voice) {
         ToolModelConfig item = config(id, "TTS");
-        return adapter(item).synthesizeSpeech(cipher.decrypt(item.keyCiphertext), text, voice);
+        try (OutboundLimits.Permit permit = limits.acquire()) {
+            return adapter(item).synthesizeSpeech(cipher.decrypt(item.keyCiphertext), text, voice);
+        }
     }
 
     /**
@@ -170,7 +192,9 @@ public class ToolModelServiceImpl implements ToolModelService {
      */
     public String ocr(long id, byte[] file, String filename) {
         ToolModelConfig item = config(id, "OCR");
-        return adapter(item).recognizeDocument(cipher.decrypt(item.keyCiphertext), file, filename);
+        try (OutboundLimits.Permit permit = limits.acquire()) {
+            return adapter(item).recognizeDocument(cipher.decrypt(item.keyCiphertext), file, filename);
+        }
     }
 
     /**
@@ -268,6 +292,8 @@ public class ToolModelServiceImpl implements ToolModelService {
         ToolModelConfig item = configs.selectById(id);
         if (item == null || (capability != null && !capability.equals(item.capability)))
             throw new IllegalArgumentException("多模态模型不存在或类型不匹配");
+        if (capability != null && (item.keyCiphertext == null || item.keyCiphertext.isBlank()))
+            throw new IllegalArgumentException("请先补充多模态模型密钥");
         return item;
     }
 
@@ -299,8 +325,8 @@ public class ToolModelServiceImpl implements ToolModelService {
                 item.provider,
                 "capability",
                 item.capability,
-                "keyConfigured",
-                true);
+                "keyConfigured", item.keyCiphertext != null && !item.keyCiphertext.isBlank(),
+                "ready", item.keyCiphertext != null && !item.keyCiphertext.isBlank());
     }
 
     /**

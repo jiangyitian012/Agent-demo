@@ -20,7 +20,7 @@ class MemoryStatementReviewTest {
     private final MemoryManagementServiceImpl memory =
             new MemoryManagementServiceImpl(
                     null, null, null, null, null, null, null, null, null, null, null, null,
-                    null, null, json, null, models, null, mock(PlatformTransactionManager.class));
+                    null, null, json, null, models, null, mock(PlatformTransactionManager.class), mock(MemoryWriteGuard.class));
 
     /** 审核拒绝事实时不丢失同批次事件，合法事实按原顺序保留。 */
     @Test

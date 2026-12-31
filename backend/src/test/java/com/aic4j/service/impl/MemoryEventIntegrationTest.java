@@ -63,7 +63,7 @@ import org.springframework.scheduling.TaskScheduler;
             "spring.datasource.url=${AIC4J_IT_DB}",
             "app.security.master-key-file=${AIC4J_IT_KEY}"
         })
-class MemoryEventIntegrationTest {
+class MemoryEventIntegrationTest extends GraphFixtureCleanup {
     @Autowired private MemoryManagementServiceImpl memory;
     @Autowired private GraphService graph;
     @Autowired private AgentMapper agents;
@@ -141,9 +141,11 @@ class MemoryEventIntegrationTest {
 
     /** 重放控制器构造的可信请求，测试不依赖前端可以看到图状态。 */
     private Map<String, Object> replayInternal(String subject, Map<String, Object> key, OpenChatController.ChatRequest request) {
-        return graph.run(new com.aic4j.service.GraphTurn(agentId, subject, request.sessionId(), request.message(),
+        Map<String, Object> result = graph.run(new com.aic4j.service.GraphTurn(agentId, subject, request.sessionId(), request.message(),
                 Map.of("userId", subject), request.userId(), Map.of(), Map.of(), null, false,
                 ((Number) key.get("id")).longValue(), null, null, null, request.requestId(), null, false));
+        trackGraph(agentId, result);
+        return result;
     }
 
     /**

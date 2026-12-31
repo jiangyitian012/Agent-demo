@@ -58,7 +58,12 @@ class ToolCheckpointTest {
     @BeforeEach void setup(@TempDir Path directory) throws Exception {
         TenantContext.set(12L);
         cipher = new SecretCipher(directory.resolve("tool.key").toString());
-        node = new ToolNode(new ToolExecutionServiceImpl(plugins, models, skills, sandbox, ledger, json, cipher, remote));
+        ToolDirectory directoryPolicy = mock(ToolDirectory.class);
+        when(directoryPolicy.scope(anyLong(), anyLong())).thenReturn(new ToolDirectory.Scope(false, java.util.Set.of(14L)));
+        when(directoryPolicy.resolve(plugin)).thenReturn(plugin);
+        when(directoryPolicy.status(any())).thenReturn(new ToolDirectory.Status(true, null, "", "可用"));
+        node = new ToolNode(new ToolExecutionServiceImpl(plugins, models, skills, sandbox, ledger, json, cipher, remote,
+                directoryPolicy, new OutboundLimits(4, 2)));
         plugin.id = 14L;
         plugin.agentId = 7L;
         plugin.enabled = true;

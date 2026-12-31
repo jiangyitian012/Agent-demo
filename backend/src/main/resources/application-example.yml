@@ -23,6 +23,17 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 app:
+  # 入口按租户、原始第三方凭据分别限流，多个实例共享 Redis 计数。
+  access:
+    tenant-rpm: ${AIC4J_TENANT_RPM:600}
+    key-rpm: ${AIC4J_KEY_RPM:120}
+    rate-namespace: ${AIC4J_RATE_NAMESPACE:aic4j}
+  # 每个实例仍要限制出站并发，单个租户最多占用下列配额。
+  outbound:
+    global: ${AIC4J_OUTBOUND_GLOBAL:48}
+    per-tenant: ${AIC4J_OUTBOUND_PER_TENANT:12}
+    model-failures: ${AIC4J_MODEL_FAILURES:5}
+    model-cooldown: ${AIC4J_MODEL_COOLDOWN:30}
   skills:
     sandbox:
       # 默认关闭；启用时必须提供独立引擎、runsc 运行时和已审核本地镜像摘要。
@@ -34,7 +45,7 @@ app:
     trusted-private-hosts: ${APP_ATTACHMENTS_TRUSTED_PRIVATE_HOSTS:}
   plugins:
     # 插件内网白名单与附件白名单相互独立。
-    trusted-private-hosts: ${APP_PLUGINS_TRUSTED_PRIVATE_HOSTS:}
+    trusted-private-hosts: ${AIC4J_TOOL_PRIVATE_HOSTS:${APP_PLUGINS_TRUSTED_PRIVATE_HOSTS:}}
   knowledge:
     min-vector-score: ${APP_KNOWLEDGE_MIN_VECTOR_SCORE:0.25}
     min-rerank-score: ${APP_KNOWLEDGE_MIN_RERANK_SCORE:0.40}
@@ -49,8 +60,9 @@ app:
     master-key-file: ${AIC4J_MASTER_KEY_FILE:./data/master.key}
     initial-admin-file: ${APP_SECURITY_INITIAL_ADMIN_FILE:./data/initial-admin.txt}
     # 租户只能配置平台允许的模型和向量服务主机；修改后重启服务。
-    allowed-retrieval-hosts: ${APP_SECURITY_ALLOWED_RETRIEVAL_HOSTS:dashscope.aliyuncs.com:443,dashscope-intl.aliyuncs.com:443,dashscope-us.aliyuncs.com:443}
-    allowed-vector-hosts: ${APP_SECURITY_ALLOWED_VECTOR_HOSTS:127.0.0.1:19530,localhost:19530}
+    allowed-model-hosts: ${AIC4J_MODEL_HOSTS:}
+    allowed-retrieval-hosts: ${AIC4J_RETRIEVAL_HOSTS:${APP_SECURITY_ALLOWED_RETRIEVAL_HOSTS:dashscope.aliyuncs.com:443,dashscope-intl.aliyuncs.com:443,dashscope-us.aliyuncs.com:443}}
+    allowed-vector-hosts: ${AIC4J_VECTOR_HOSTS:${APP_SECURITY_ALLOWED_VECTOR_HOSTS:127.0.0.1:19530,localhost:19530}}
   redis:
     host: ${REDIS_HOST:127.0.0.1}
     port: ${REDIS_PORT:6380}

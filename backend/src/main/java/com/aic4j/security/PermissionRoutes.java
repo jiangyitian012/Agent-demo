@@ -38,6 +38,16 @@ public final class PermissionRoutes {
             if ("GET".equals(method)) return "tenant.agents.read";
             if ("PUT".equals(method)) return "tenant.agents.write";
         }
+        // 配置服务、挂载工具和向第三方授权是不同权限，平台账号不可进入租户接口。
+        if (path.matches("/api/tool-servers(/[0-9]+(/(probe|selection))?)?")) {
+            if ("GET".equals(method)) return "tenant.tools.read";
+            if ("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method)) return "tenant.tools.write";
+        }
+        if ("POST".equals(method) && path.matches("/api/agents/[0-9]+/tool-bindings")) return "tenant.tools.bind";
+        if (path.matches("/api/access-keys/[0-9]+/tools")) {
+            if ("GET".equals(method)) return "tenant.access.read";
+            if ("PUT".equals(method)) return "tenant.tools.grant";
+        }
         if (path.matches("/api/agents/[0-9]+/plugins(/[0-9]+)?")) {
             if ("GET".equals(method)) return "tenant.agents.read";
             if ("POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method)) return "tenant.agents.write";

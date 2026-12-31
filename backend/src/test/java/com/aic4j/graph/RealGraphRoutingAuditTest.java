@@ -137,6 +137,12 @@ class RealGraphRoutingAuditTest {
                 boolean knowledge = Boolean.TRUE.equals(plan.get("useKnowledge"));
                 boolean memory = Boolean.TRUE.equals(plan.get("useMemory"));
                 boolean matched = knowledge == sample.knowledge && memory == sample.memory;
+                // 计划中写着“查询”不代表检索真的发生。阻止把澄清、服务故障或无权限统计为成功命中。
+                if (sample.knowledge && !"HIT".equals(value(retrieval, "knowledgeStatus"))) matched = false;
+                if (sample.memory && !"历史提问".equals(sample.name)
+                        && !"READ".equals(value(retrieval, "memoryStatus"))) matched = false;
+                if ("历史提问".equals(sample.name)
+                        && !List.of("READ", "NO_HIT").contains(value(retrieval, "memoryStatus"))) matched = false;
                 String response = String.valueOf(result.get("response"));
                 if (!matched || response.isBlank() || "null".equals(response)) failures.add(sample.name);
                 if ("历史提问".equals(sample.name) && (response.contains("你之前没问过")
@@ -192,7 +198,7 @@ class RealGraphRoutingAuditTest {
             if (started) try { graph.clearHistory(agentId, testUser, session); }
             catch (RuntimeException error) { failures.add("普通图测试会话清理"); }
         }
-        report.append("## 测试结论\n\n").append(failures.isEmpty() ? "本次用例的预期路由和隔离检查均通过。"
+        report.append("## 测试结论\n\n").append(failures.isEmpty() ? "本次用例的预期路由、实际检索结果和隔离检查均通过。"
                 : "以下场景需继续检查：" + failures).append("\n\n")
                 .append("调试不写入长期记忆；对未来称呼的回复不代表已跨会话保存。知识库命中不等于内容完整，")
                 .append("烟熏排骨的配料和步骤仍可能分散在不同片段中。模型回复需结合原始资料核对。\n");

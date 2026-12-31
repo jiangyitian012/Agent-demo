@@ -29,6 +29,7 @@ public class AgentPlugin {
     /** 工具输入 JSON Schema。 */
     public String schemaJson;
     /** 工具 Bearer 凭据密文；NULL=无凭据。 */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     @TableField(updateStrategy = FieldStrategy.ALWAYS) public String authCipher;
     /** 是否启用：1=启用，0=停用；默认 1。 */
     public Boolean enabled;
@@ -36,4 +37,10 @@ public class AgentPlugin {
     public LocalDateTime createdAt;
     /** 最后更新时间。 */
     public LocalDateTime updatedAt;
+    /** 工具中心服务编号，只在完成挂载校验后短暂填充。 */
+    @TableField(exist = false) public Long serverId;
+    /** 对应服务修订号，确认前必须与动作指纹一致。 */
+    @TableField(exist = false) public Long serverRevision;
+    /** 指定密钥请求头，空值表示使用标准持有者凭据。 */
+    @TableField(exist = false) public String authHeader;
 }

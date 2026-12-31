@@ -14,6 +14,7 @@
     <java.version>17</java.version>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <langgraph4j.version>1.8.20</langgraph4j.version>
+    <spring-ai.version>1.1.4</spring-ai.version>
   </properties>
   <dependencies>
     <dependency>
@@ -48,6 +49,12 @@
       <groupId>org.bsc.langgraph4j</groupId>
       <artifactId>langgraph4j-redis-saver</artifactId>
       <version>${langgraph4j.version}</version>
+    </dependency>
+    <!-- 只加载模型客户端。各租户按请求解析密钥，工具执行权始终由图中的确认节点掌握。 -->
+    <dependency>
+      <groupId>org.springframework.ai</groupId>
+      <artifactId>spring-ai-openai</artifactId>
+      <version>${spring-ai.version}</version>
     </dependency>
     <dependency>
       <groupId>org.apache.tika</groupId>
@@ -91,6 +98,13 @@
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- 仅用于本机 MCP / 兼容模型协议测试，不进入生产包。 -->
+    <dependency>
+      <groupId>com.squareup.okhttp3</groupId>
+      <artifactId>mockwebserver</artifactId>
+      <version>4.12.0</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
   <build>
     <resources>
@@ -110,6 +124,23 @@
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+      <!--
+        只打包编译后的代码、公开配置模板与当前 database/mysql 目录的资源。
+        避免开发机口令以及旧版遗留在 target/classes 根目录下的建表脚本和 Mapper 进入发布包。
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <forceCreation>true</forceCreation>
+          <includes>
+            <include>**/*.class</include>
+            <include>application-example.yml</include>
+            <include>database/mysql/**/*.sql</include>
+            <include>database/mysql/**/*.xml</include>
+          </includes>
+        </configuration>
       </plugin>
       <plugin>
         <groupId>com.diffplug.spotless</groupId>

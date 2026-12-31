@@ -6,9 +6,22 @@ import java.util.Map;
 /** 管理模型配置并测试真实连接。 */
 public interface ModelConfigService {
     /**
+     * 新建或改绑智能体前校验模型，并在同一事务中锁住配置，防止被同时移除。
+     * @param provider 目录中的规范服务商编码
+     * @param model 厂商模型或部署名称，须与已登记的标识完全一致
+     */
+    void requireReady(String provider, String model);
+
+    /**
      * 接口请求输入对象。
      */
-    record Input(String name, String provider, String model, String apiKey) {}
+    record Input(String name, String provider, String model, String apiKey, String baseUrl, String engine,
+                 Boolean enabled, Boolean toolsEnabled, Integer timeoutSeconds, Boolean clearKey) {
+        /** 兼容旧控制台只提交四个字段的调用。 */
+        public Input(String name, String provider, String model, String apiKey) {
+            this(name, provider, model, apiKey, null, null, null, null, null, null);
+        }
+    }
 
     /**
      * 查询当前组件管理的数据列表。

@@ -2,8 +2,6 @@ package com.aic4j.service.impl;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.Proxy;
@@ -131,6 +129,48 @@ public class SafeRemoteClient {
     }
 
     /**
+     * 将 WS 握手映射为同源 HTTP 请求。配置中不允许携带凭据、片段或查询参数，
+     * 旧版 SSE 握手产生的临时查询参数由连接类另行校验，不能保存到数据库。
+     */
+    static HttpUrl pluginUrl(String address, boolean websocket) {
+        if (address == null || address.length() > 2000 || address.contains("\\")
+                || !address.startsWith(websocket ? "wss://" : "https://")
+                && !address.startsWith(websocket ? "ws://" : "http://"))
+            throw new IllegalArgumentException("工具地址协议与配置不一致");
+        if (websocket) address = "http" + address.substring(2);
+        HttpUrl url;
+        try { url = HttpUrl.get(address); }
+        catch (IllegalArgumentException error) { throw new IllegalArgumentException("工具地址格式无效"); }
+        if (!url.username().isEmpty() || !url.password().isEmpty() || url.fragment() != null || url.query() != null)
+            throw new IllegalArgumentException("工具地址不能包含账号、密码、查询参数或片段");
+        return url;
+    }
+
+    /**
+     * 每个工具会话只解析一次 DNS，校验全部地址后固定解析结果。
+     * 所有传输方式都禁用重定向、系统代理和失败后的自动重试。
+     * @param url 已校验的固定地址
+     * @param token 临时凭据，仅用于判断是否允许明文通道
+     * @return 本次会话独享的客户端，由调用方关闭
+     */
+    OkHttpClient pluginClient(HttpUrl url, String token) {
+        List<InetAddress> addresses;
+        try { addresses = Dns.SYSTEM.lookup(url.host()); }
+        catch (UnknownHostException error) { throw new IllegalArgumentException("插件地址无法解析"); }
+        if (addresses.isEmpty()) throw new IllegalArgumentException("插件地址无法解析");
+        boolean trusted = trustedHost(url.host(), url.port(), trustedPluginHosts);
+        for (InetAddress value : addresses) if (!trusted && !publicAddress(value))
+            throw new IllegalArgumentException("插件地址不允许访问内网或保留地址");
+        if (token != null && !token.isBlank() && !trusted && !"https".equals(url.scheme()))
+            throw new IllegalArgumentException("携带插件凭据时必须使用 HTTPS");
+        return new OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
+                .dns(new FixedDns(url.host(), addresses)).followRedirects(false).followSslRedirects(false)
+                .retryOnConnectionFailure(false)
+                .connectTimeout(Duration.ofSeconds(10)).readTimeout(Duration.ofSeconds(20))
+                .callTimeout(Duration.ofSeconds(35)).build();
+    }
+
+    /**
      * 向已配置插件地址发送 JSON 请求，校验主机及 DNS 结果，不自动跟随重定向。
      * 非可信私网例外的地址携带凭据时要求 HTTPS；普通响应按字节限制，SSE 按字符计数限制。
      *
@@ -162,25 +202,8 @@ public class SafeRemoteClient {
      */
     public PluginResponse postPlugin(String address, String body, String token, String session,
             String protocolVersion, Long expectedId, String operationId) {
-        HttpUrl url;
-        try { url = HttpUrl.get(address); }
-        catch (IllegalArgumentException error) { throw new IllegalArgumentException("插件地址格式无效"); }
-        validateUrl(url);
-        if (url.query() != null) throw new IllegalArgumentException("插件地址不能包含查询参数");
-        List<InetAddress> addresses;
-        try { addresses = Dns.SYSTEM.lookup(url.host()); }
-        catch (UnknownHostException error) { throw new IllegalArgumentException("插件地址无法解析"); }
-        if (addresses.isEmpty()) throw new IllegalArgumentException("插件地址无法解析");
-        boolean trusted = trustedHost(url.host(), url.port(), trustedPluginHosts);
-        for (InetAddress value : addresses) if (!trusted && !publicAddress(value))
-            throw new IllegalArgumentException("插件地址不允许访问内网或保留地址");
-        if (token != null && !token.isBlank() && !trusted && !"https".equals(url.scheme()))
-            throw new IllegalArgumentException("携带插件凭据时必须使用 HTTPS");
-        OkHttpClient client = new OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
-                .dns(new FixedDns(url.host(), addresses)).followRedirects(false).followSslRedirects(false)
-                .retryOnConnectionFailure(false)
-                .connectTimeout(Duration.ofSeconds(10)).readTimeout(Duration.ofSeconds(20))
-                .callTimeout(Duration.ofSeconds(35)).build();
+        HttpUrl url = pluginUrl(address, false);
+        OkHttpClient client = pluginClient(url, token);
         Request.Builder builder = new Request.Builder().url(url)
                 .header("Accept", "application/json, text/event-stream")
                 .post(RequestBody.create(body, MediaType.get("application/json; charset=utf-8")));
@@ -211,11 +234,13 @@ public class SafeRemoteClient {
      * @return 匹配事件的 JSON 文本
      * @throws Exception 流读取或 JSON 解析失败时抛出
      */
-    private String readEvent(InputStream input, Long expectedId) throws Exception {
-        BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+    String readEvent(InputStream input, Long expectedId) throws Exception {
+        // 先限制单行字节数，再解析事件，避免超长无换行响应占满堆内存。
+        okio.BufferedSource reader = okio.Okio.buffer(okio.Okio.source(input));
         StringBuilder data = new StringBuilder(); int total = 0; String line;
-        while ((line = reader.readLine()) != null) {
-            total += line.length();
+        while (!reader.exhausted()) {
+            line = reader.readUtf8LineStrict(1024 * 1024);
+            total += line.getBytes(StandardCharsets.UTF_8).length + 1;
             if (total > 1024 * 1024) throw new IllegalStateException("插件响应超过 1MB");
             if (line.isEmpty()) {
                 if (!data.isEmpty()) {
@@ -239,7 +264,7 @@ public class SafeRemoteClient {
      * @return 响应文本
      * @throws Exception 输入流读取失败时抛出
      */
-    private String boundedText(InputStream input, int limit) throws Exception {
+    String boundedText(InputStream input, int limit) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream(); byte[] bytes = new byte[8192]; int count;
         while ((count = input.read(bytes)) != -1) {
             if (output.size() + count > limit) throw new IllegalStateException("插件响应超过 1MB");

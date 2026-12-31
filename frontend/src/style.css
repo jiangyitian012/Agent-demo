@@ -30,3 +30,31 @@ input,select,textarea { width: 100%; border: 1px solid #dce5f1; outline: none; b
 .memory-entities { padding: 10px 22px 0; font-size: 12px; color: #71849d; }.memory-entities summary { cursor: pointer; }.memory-entities input { margin-top: 8px; }
 @media(max-width: 900px) { .sidebar { width: 170px; }.workspace { grid-template-columns: 1fr; }.flow { flex-wrap: wrap; }.node { min-width: 40%; }.flow-arrow { display: none; }.main { padding: 20px; } }
 @media(max-width: 900px) { .model-table, .model-table tbody { display: block; }.model-table thead { display: none; }.model-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; border-bottom: 1px solid #eef2f7; padding: 12px 0; }.model-table td { display: flex; flex-direction: column; gap: 6px; padding: 4px; border: 0; white-space: normal; overflow-wrap: anywhere; }.model-table td[data-label]::before { content: attr(data-label); color: #91a1b5; font-size: 11px; }.model-table td .pill { align-self: flex-start; white-space: nowrap; }.model-table td.actions { grid-column: 1 / -1; flex-direction: row; gap: 8px; }.model-table td.actions button { padding-left: 0; } }
+
+/* 小屏保留所有可访问入口，菜单和表格各自滚动，正文使用完整可用宽度。 */
+@media (max-width: 760px) {
+  .shell { flex-direction: column; }
+  .shell .sidebar {
+    width: 100%; flex-direction: row; align-items: center; gap: 4px; padding: 9px 12px;
+    border: 0; border-bottom: 1px solid var(--aic-border-soft); overflow-x: auto; scrollbar-width: thin;
+  }
+  .sidebar .brand, .sidebar .side-label, .sidebar .side-note { display: none; }
+  .sidebar .side-link { flex: none; gap: 6px; margin: 0; padding: 10px; font-size: 13px; white-space: nowrap; }
+  .side-link .side-icon { width: 16px; font-size: 15px; }
+  .shell .topbar { height: auto; min-height: 44px; padding: 8px 14px; flex-wrap: wrap; gap: 6px; }
+  .shell .topbar > span { display: none; }
+  .shell .topbar .identity-bar { gap: 9px; width: 100%; font-size: 12px; }
+  .identity-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .identity-bar span + span { margin-right: auto; }
+  .identity-bar .docs-link { flex: none; min-height: 32px; }
+  .shell .main { padding: 18px 14px; }
+  .main .page-heading, .main .card-head { gap: 12px; flex-wrap: wrap; align-items: center; }
+  .main .page-heading { margin-bottom: 16px; }
+  .main .page-heading > div:first-child { flex: 1 1 195px; }
+  .main .page-heading h1 { font-size: 22px; }
+  .main .tabs { overflow-x: auto; scrollbar-width: thin; }
+  .main .tabs button { white-space: nowrap; }
+  .main .docs-card { padding: 16px; }
+  .main .table-wrap { overflow: auto; }
+  .main .modal { padding: 18px; }
+}

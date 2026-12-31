@@ -18,6 +18,9 @@ public interface AgentPluginService {
      * @return 智能体工具配置列表
      */
     List<Map<String, Object>> list(long agentId);
+
+    /** 图规划前按已认证的接入凭据或控制台身份裁剪工具，排除不可用的挂载。 */
+    List<Map<String, Object>> forAccess(long agentId, long keyId);
     /**
      * 创建或更新智能体工具，校验标识、协议、服务地址及输入 Schema；凭据加密保存。
      *
@@ -37,11 +40,12 @@ public interface AgentPluginService {
     /**
      * 校验调用方提供的工具参数属于已启用的智能体工具，跳过内置知识和记忆工具参数。
      *
+     * @param keyId 由接入凭据或用户令牌认证得到的凭据编号
      * @param agentId 当前租户内的智能体标识
      * @param parameters 调用方提供的工具参数 JSON 对象
      * @return 工具标识到参数对象副本的映射
      */
-    Map<String, JsonNode> validateParameters(long agentId, JsonNode parameters);
+    Map<String, JsonNode> validateParameters(long agentId, long keyId, JsonNode parameters);
     /**
      * 委托统一工具执行流程；未提供的技能、确认或规划参数采用该重载的默认值。
      *

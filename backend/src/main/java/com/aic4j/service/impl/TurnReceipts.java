@@ -44,11 +44,21 @@ public class TurnReceipts {
         } catch (Exception error) { throw new IllegalArgumentException("无法建立请求摘要", error); }
     }
 
+    /**
+     * 为一次模型读取快照生成稳定版本。原始密钥和调用地址不进入图状态。
+     * @param config 当前租户的配置和同版本路由，演示模型为空
+     * @return 可用于图节点间一致性校验的摘要
+     */
+    String modelVersion(com.aic4j.entity.ModelConfig config) {
+        if (config == null) return "";
+        return digest(java.util.Arrays.asList(config.id, config.provider, config.model, config.route, config.keyCiphertext));
+    }
+
     /** 只记录可安全比较的配置摘要，提示词中的用户输入替换值由原始消息恢复。 */
     String configScope(Map<String, Object> state) {
         Map<String, Object> selected = new java.util.TreeMap<>();
         for (String key : List.of("agentId", "knowledgeId", "memoryLibraryId", "entityBindings", "provider", "model",
-                "agentConfigHash", "reviewMode", "historyTurns", "historyArchiveEnabled", "permissionScope"))
+                "agentConfigHash", "reviewMode", "historyTurns", "historyArchiveEnabled", "permissionScope", "toolScope"))
             selected.put(key, state.get(key));
         return digest(selected);
     }

@@ -28,7 +28,7 @@ class SkillToolConfirmationTest {
         when(mapper.selectList(any())).thenReturn(List.of(plugin));
         SafeRemoteClient remote = mock(SafeRemoteClient.class);
         AgentPluginServiceImpl service = new AgentPluginServiceImpl(mapper, mock(AgentMapper.class), models,
-                mock(SecretCipher.class), remote, new ObjectMapper(), mock(SkillRuntimeService.class), mock(SkillSandboxService.class));
+                mock(SecretCipher.class), remote, new ObjectMapper(), mock(SkillRuntimeService.class), mock(SkillSandboxService.class), mock(ToolDirectory.class));
         assertEquals("", service.run(7L, "DEEPSEEK", "test", "系统", "消息", Map.of(), 0L, false, List.of("external")));
         assertEquals("", service.run(7L, "DEEPSEEK", "test", "系统", "消息", Map.of(), 0L, true, List.of("another")));
         verifyNoInteractions(models, remote);
@@ -49,7 +49,7 @@ class SkillToolConfirmationTest {
         Map<String, Object> call = Map.of("id", "call-1", "function", Map.of("name", "plugin_10", "arguments", "{}"));
         when(models.toolStep(anyString(), anyString(), anyList(), anyList())).thenReturn(Map.of("tool_calls", List.of(call)));
         final AgentPluginServiceImpl service = new AgentPluginServiceImpl(mapper, mock(AgentMapper.class), models,
-                mock(SecretCipher.class), remote, new ObjectMapper(), skills, sandbox);
+                mock(SecretCipher.class), remote, new ObjectMapper(), skills, sandbox, mock(ToolDirectory.class));
         assertThrows(IllegalStateException.class, new Executable()
         {
         /**
@@ -78,7 +78,7 @@ class SkillToolConfirmationTest {
         when(remote.postPlugin(anyString(), anyString(), eq(""), isNull(), isNull(), isNull()))
                 .thenReturn(new SafeRemoteClient.PluginResponse("结果", null));
         AgentPluginServiceImpl service = new AgentPluginServiceImpl(mapper, mock(AgentMapper.class), models,
-                mock(SecretCipher.class), remote, new ObjectMapper(), mock(SkillRuntimeService.class), mock(SkillSandboxService.class));
+                mock(SecretCipher.class), remote, new ObjectMapper(), mock(SkillRuntimeService.class), mock(SkillSandboxService.class), mock(ToolDirectory.class));
         assertTrue(service.run(7L, "DEEPSEEK", "test", "系统", "消息", Map.of(), 0L, true, List.of("external")).contains("结果"));
         verify(mapper).selectById(10L);
         verify(remote).postPlugin(anyString(), anyString(), eq(""), isNull(), isNull(), isNull());
@@ -115,7 +115,7 @@ class SkillToolConfirmationTest {
         when(remote.postPlugin(anyString(), anyString(), eq(""), isNull(), isNull(), isNull()))
                 .thenReturn(new SafeRemoteClient.PluginResponse("结果", null));
         AgentPluginServiceImpl service = new AgentPluginServiceImpl(mapper, mock(AgentMapper.class), models,
-                mock(SecretCipher.class), remote, new ObjectMapper(), skills, mock(SkillSandboxService.class));
+                mock(SecretCipher.class), remote, new ObjectMapper(), skills, mock(SkillSandboxService.class), mock(ToolDirectory.class));
         assertTrue(service.run(7L, "DEEPSEEK", "test", "系统", "消息", Map.of(), 5L, true).contains("结果"));
         verify(skills).recordStep(5L, 7L, "TOOL", "external", "SUCCESS");
         verify(remote).postPlugin(anyString(), anyString(), eq(""), isNull(), isNull(), isNull());

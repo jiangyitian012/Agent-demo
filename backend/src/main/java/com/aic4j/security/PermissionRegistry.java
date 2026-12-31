@@ -53,6 +53,9 @@ public final class PermissionRegistry {
         add(list, "PLATFORM", "使用文档", "docs", "使用文档");
         add(list, "TENANT", "图流程调试", "graph", "图流程调试", "运行和查看对话", "graph.run");
         add(list, "TENANT", "智能体", "agents", "智能体开发", "查看智能体", "agents.read", "维护智能体", "agents.write");
+        add(list, "TENANT", "MCP 与工具", "tools", "MCP 与工具", "查看工具目录", "tools.read",
+                "维护服务与密钥", "tools.write", "挂载智能体工具", "tools.bind", "运行智能体工具", "tools.use",
+                "向第三方授权工具", "tools.grant");
         add(list, "TENANT", "技能库", "skills", "技能库", "查看技能与运行", "skills.read", "维护技能", "skills.write", "发布和下线技能", "skills.publish", "执行技能", "skills.run");
         add(list, "TENANT", "模型", "models", "模型配置", "查看模型配置", "models.read", "维护及测试模型", "models.write");
         add(list, "TENANT", "提示词", "prompts", "提示词模板", "查看提示词", "prompts.read", "维护提示词", "prompts.write");

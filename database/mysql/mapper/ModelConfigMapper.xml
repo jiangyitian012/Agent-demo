@@ -14,13 +14,48 @@
         LIMIT 1
     </select>
 
-    <!-- 按服务商和模型查找模型调用配置。 -->
-    <select id="findByProviderAndModel" resultType="com.aic4j.entity.ModelConfig">
-        SELECT id, name, provider, model, key_ciphertext
-        FROM ai_model_config
-        WHERE provider = #{provider}
-          AND model = #{model}
-        ORDER BY id ASC
+    <!-- 同一条 SQL 获取密文与路由。旧配置没有扩展记录时保留原直连行为。 -->
+    <resultMap id="modelWithRoute" type="com.aic4j.entity.ModelConfig">
+        <id property="id" column="id"/>
+        <result property="name" column="name"/>
+        <result property="provider" column="provider"/>
+        <result property="model" column="model"/>
+        <result property="keyCiphertext" column="key_ciphertext"/>
+        <association property="route" javaType="com.aic4j.entity.ModelRoute" notNullColumn="route_id">
+            <id property="id" column="route_id"/>
+            <result property="tenantId" column="route_tenant"/>
+            <result property="engine" column="engine"/>
+            <result property="baseUrl" column="base_url"/>
+            <result property="enabled" column="enabled"/>
+            <result property="toolsEnabled" column="tools_enabled"/>
+            <result property="timeoutSeconds" column="timeout_seconds"/>
+            <result property="updatedAt" column="updated_at"/>
+        </association>
+    </resultMap>
+
+    <sql id="routeSnapshot">
+        SELECT m.id, m.name, m.provider, m.model, m.key_ciphertext,
+               r.id AS route_id, r.tenant_id AS route_tenant, r.engine, r.base_url,
+               r.enabled, r.tools_enabled, r.timeout_seconds, r.updated_at
+          FROM ai_model_config m
+          LEFT JOIN aic4j_model_route r ON m.id = r.id AND m.tenant_id = r.tenant_id
+    </sql>
+
+    <!-- 同一条查询核对密文和用途，租户插件同时约束主表与路由表。 -->
+    <select id="findWithRoute" resultMap="modelWithRoute">
+        <include refid="routeSnapshot"/>
+        WHERE m.id = #{id}
+    </select>
+
+    <select id="listWithRoutes" resultMap="modelWithRoute">
+        <include refid="routeSnapshot"/>
+        ORDER BY m.id DESC
+    </select>
+
+    <select id="findByProviderAndModel" resultMap="modelWithRoute">
+        <include refid="routeSnapshot"/>
+        WHERE m.provider = #{provider} AND m.model = #{model}
+        ORDER BY m.id ASC
         LIMIT 1
     </select>
 </mapper>

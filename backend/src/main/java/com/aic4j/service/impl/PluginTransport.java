@@ -4,24 +4,27 @@ import com.aic4j.entity.AgentPlugin;
 import com.aic4j.security.SecretCipher;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 统一处理 HTTP JSON 与 MCP 的协议差异。调用方先校验工具权限和动作，
- * 本类只在实际发送时解密凭据，初始化会话不携带业务动作的幂等键。
+ * 工具发现与调用共用 MCP 生命周期，握手后才允许列出或使用工具。
+ * <p>
+ * 发现只读目录，执行必须由图内确认节点传入已审核的挂载快照和动作编号。
+ * 本类不接受模型提供的服务器地址、密钥或调用方法。
  */
 final class PluginTransport {
     private final SafeRemoteClient remote;
     private final SecretCipher cipher;
     private final ObjectMapper json;
 
-    /**
-     * @param remote 带有主机与网络地址校验的外部请求客户端
-     * @param cipher 仅发送时解密工具凭据的服务
-     * @param json 用于序列化插件参数及校验 MCP 响应
-     */
+    /** 所有协议统一使用平台安全客户端和现有凭据加密服务。 */
     PluginTransport(SafeRemoteClient remote, SecretCipher cipher, ObjectMapper json) {
         this.remote = remote;
         this.cipher = cipher;
@@ -29,74 +32,107 @@ final class PluginTransport {
     }
 
     /**
-     * 按工具协议发送 HTTP JSON 请求，或完成 MCP 初始化、会话协商及 tools/call 调用。
-     *
-     * @param plugin 当前智能体的工具配置
-     * @param arguments 经 Schema 校验的工具参数对象
-     * @param operationId 经用户确认后的幂等键，旧版内部工具调用为空
-     * @return 远程工具返回的正文或 MCP 结果 JSON
-     * @throws Exception 远程调用或 JSON 解析失败时抛出
+     * 读取分页工具列表，拒绝重复游标、重复名称和异常数量，禁止保存不完整的目录。
+     * @param plugin 由工具中心构建的服务配置
+     * @return 待校验、待用户启用的远端工具
+     */
+    ArrayNode discover(AgentPlugin plugin) throws Exception {
+        if (!plugin.protocol.startsWith("MCP_")) throw new IllegalArgumentException("仅 MCP 支持自动发现");
+        try (ToolConnection connection = new ToolConnection(remote, json, plugin, token(plugin))) {
+            connection.start(null);
+            JsonNode hello = initialize(connection, plugin.protocol);
+            if (!hello.at("/capabilities/tools").isObject()) throw new IllegalStateException("服务没有声明工具能力");
+            ArrayNode tools = json.createArrayNode();
+            Set<String> cursors = new HashSet<String>();
+            Set<String> names = new HashSet<String>();
+            String cursor = "";
+            int total = 0;
+            for (long page = 0; page < 20; page++) {
+                JsonNode result = rpc(connection, 2L + page, "tools/list",
+                        cursor.isEmpty() ? Map.of() : Map.of("cursor", cursor), null);
+                if (!result.path("tools").isArray()) throw new IllegalStateException("工具清单格式无效");
+                for (JsonNode item : result.path("tools")) {
+                    total += item.toString().length();
+                    if (total > 512000 || tools.size() >= 128) throw new IllegalStateException("工具清单过大，请拆分服务");
+                    if (!names.add(item.path("name").asText())) throw new IllegalStateException("工具名称重复");
+                    tools.add(item);
+                }
+                if (result.hasNonNull("nextCursor") && !result.path("nextCursor").isTextual())
+                    throw new IllegalStateException("工具分页标识无效");
+                cursor = result.path("nextCursor").asText("");
+                if (cursor.isEmpty()) return tools;
+                if (cursor.length() > 4096 || !cursors.add(cursor)) throw new IllegalStateException("工具分页标识无效或重复");
+            }
+            throw new IllegalStateException("工具分页过多，请拆分服务");
+        }
+    }
+
+    /**
+     * 根据已确认的协议执行一个明确的动作。普通旧接口沿用原有调用约定。
+     * @param plugin 已在执行前重新校验的挂载信息
+     * @param arguments 符合 Schema 的最终参数
+     * @param operationId 幂等标识，不允许模型覆盖
+     * @return 工具回包，作为不可信数据交给后续节点
      */
     String invoke(AgentPlugin plugin, ObjectNode arguments, String operationId) throws Exception {
-        String token = plugin.authCipher == null || plugin.authCipher.isBlank() ? "" : cipher.decrypt(plugin.authCipher);
-        if ("HTTP_JSON".equals(plugin.protocol))
-            return send(plugin, arguments, token, null, null, null, operationId).body();
-        // MCP 使用初始化、initialized 通知、tools/call 的顺序，并沿用服务端返回的会话标识。
-        Map<String, Object> initialize = Map.of("jsonrpc", "2.0", "id", 1, "method", "initialize", "params",
-                Map.of("protocolVersion", "2025-03-26", "capabilities", Map.of(),
-                        "clientInfo", Map.of("name", "ai-center-langgraph4j", "version", "1.0")));
-        SafeRemoteClient.PluginResponse hello = remote.postPlugin(plugin.endpointUrl,
-                json.writeValueAsString(initialize), token, null, null, 1L);
-        JsonNode initResult = rpcResult(hello.body(), 1);
-        String version = initResult.path("protocolVersion").asText("");
-        if (!List.of("2025-03-26", "2025-06-18", "2025-11-25").contains(version))
+        if ("LOCAL".equals(plugin.protocol)) {
+            if (!"current_time".equals(plugin.remoteName)) throw new IllegalArgumentException("未知内置工具");
+            ZoneId zone = ZoneId.of(arguments.path("zone").asText("Asia/Shanghai"));
+            return json.writeValueAsString(Map.of("time", ZonedDateTime.now(zone).toString(), "zone", zone.getId()));
+        }
+        String token = token(plugin);
+        if ("HTTP_JSON".equals(plugin.protocol) && plugin.serverId == null) {
+            String payload = json.writeValueAsString(arguments);
+            if (operationId == null) return remote.postPlugin(plugin.endpointUrl, payload, token, null, null, null).body();
+            return remote.postPlugin(plugin.endpointUrl, payload, token, null, null, null, operationId).body();
+        }
+        if (!List.of("MCP_HTTP", "MCP_SSE", "MCP_WS", "HTTP_JSON").contains(plugin.protocol))
+            throw new IllegalArgumentException("工具挂载未通过服务校验");
+        try (ToolConnection connection = new ToolConnection(remote, json, plugin, token)) {
+            connection.start(operationId);
+            if ("HTTP_JSON".equals(plugin.protocol)) {
+                String response = connection.exchange(json.writeValueAsString(arguments), null, operationId);
+                if (response.isBlank() || json.readTree(response) == null) throw new IllegalStateException("工具没有返回 JSON");
+                return response;
+            }
+            initialize(connection, plugin.protocol);
+            JsonNode result = rpc(connection, 2, "tools/call",
+                    Map.of("name", plugin.remoteName, "arguments", arguments), operationId);
+            if (result.path("isError").asBoolean(false)) throw new IllegalStateException("MCP 工具返回错误");
+            if (!result.path("content").isArray() && !result.hasNonNull("structuredContent"))
+                throw new IllegalStateException("MCP 工具缺少执行结果");
+            return json.writeValueAsString(result);
+        }
+    }
+
+    /** 只有实际连接时才解密，不将明文存入实体、日志、检查点或接口响应。 */
+    private String token(AgentPlugin plugin) {
+        return plugin.authCipher == null || plugin.authCipher.isBlank() ? "" : cipher.decrypt(plugin.authCipher);
+    }
+
+    /** 先协商协议版本再发送 initialized 通知，兼容使用传统 SSE 的服务。 */
+    private JsonNode initialize(ToolConnection connection, String protocol) throws Exception {
+        String requested = "MCP_SSE".equals(protocol) ? "2024-11-05" : "2025-11-25";
+        JsonNode result = rpc(connection, 1, "initialize", Map.of("protocolVersion", requested,
+                "capabilities", Map.of(), "clientInfo", Map.of("name", "ai-center-langgraph4j", "version", "1.0")), null);
+        String version = result.path("protocolVersion").asText("");
+        if (!List.of("2025-03-26", "2025-06-18", "2025-11-25").contains(version)
+                && !("2024-11-05".equals(version) && !"MCP_HTTP".equals(protocol)))
             throw new IllegalStateException("MCP 版本不受支持");
-        String session = hello.sessionId();
-        if (session != null && (session.length() > 200 || session.contains("\r") || session.contains("\n")))
-            throw new IllegalStateException("MCP 会话标识无效");
-        Map<String, Object> initialized = Map.of("jsonrpc", "2.0", "method", "notifications/initialized");
-        remote.postPlugin(plugin.endpointUrl, json.writeValueAsString(initialized), token, session, version, null);
-        Map<String, Object> call = Map.of("jsonrpc", "2.0", "id", 2, "method", "tools/call",
-                "params", Map.of("name", plugin.remoteName, "arguments", arguments));
-        SafeRemoteClient.PluginResponse reply = send(plugin, call, token, session, version, 2L, operationId);
-        JsonNode result = rpcResult(reply.body(), 2);
-        if (result.path("isError").asBoolean(false)) throw new IllegalStateException("MCP 工具返回错误");
-        return json.writeValueAsString(result);
+        connection.negotiate(version);
+        connection.exchange(json.writeValueAsString(Map.of("jsonrpc", "2.0", "method", "notifications/initialized")), null, null);
+        return result;
     }
 
-    /**
-     * 校验 MCP JSON-RPC 版本、响应标识、错误字段和结果对象。
-     *
-     * @param body MCP 服务返回的 JSON 文本
-     * @param expectedId 预期 JSON-RPC 响应标识
-     * @return 响应中的 result 对象
-     * @throws Exception 远程调用或 JSON 解析失败时抛出
-     */
-    private JsonNode rpcResult(String body, long expectedId) throws Exception {
-        JsonNode result = json.readTree(body);
-        if (!"2.0".equals(result.path("jsonrpc").asText()) || result.path("id").asLong(-1) != expectedId
-                || result.hasNonNull("error") || !result.path("result").isObject())
-            throw new IllegalStateException("MCP 工具响应格式或状态无效");
-        return result.path("result");
-    }
-
-    /**
-     * 只在执行 HTTP 动作或 MCP 的 tools/call 时发送幂等键。
-     *
-     * @param plugin 刚复核过的工具配置
-     * @param body 动作参数或完整的 MCP 消息
-     * @param token 已解密的插件凭据
-     * @param session 服务端协商的可选会话 ID
-     * @param version 当前 MCP 版本
-     * @param id MCP 消息编号
-     * @param operationId 服务端生成的动作标识
-     * @return 工具的响应正文和会话 ID
-     * @throws Exception 序列化或通信失败
-     */
-    private SafeRemoteClient.PluginResponse send(AgentPlugin plugin, Object body, String token, String session,
-            String version, Long id, String operationId) throws Exception {
-        String encoded = json.writeValueAsString(body);
-        if (operationId == null) return remote.postPlugin(plugin.endpointUrl, encoded, token, session, version, id);
-        return remote.postPlugin(plugin.endpointUrl, encoded, token, session, version, id, operationId);
+    /** 严格核对返回的版本、请求编号、结果类型和错误标记，错误正文不得直接回显。 */
+    private JsonNode rpc(ToolConnection connection, long id, String method, Map<String, ?> params,
+            String operation) throws Exception {
+        String payload = json.writeValueAsString(Map.of("jsonrpc", "2.0", "id", id, "method", method, "params", params));
+        JsonNode response = json.readTree(connection.exchange(payload, id, operation));
+        if (response == null || !"2.0".equals(response.path("jsonrpc").asText())
+                || !response.path("id").isIntegralNumber() || !response.path("id").canConvertToLong()
+                || response.path("id").longValue() != id || response.hasNonNull("error") || !response.path("result").isObject())
+            throw new IllegalStateException("MCP 响应格式、编号或状态无效");
+        return response.path("result");
     }
 }

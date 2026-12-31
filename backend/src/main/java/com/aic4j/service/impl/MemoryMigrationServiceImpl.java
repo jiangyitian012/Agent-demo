@@ -50,11 +50,11 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
     private final MemoryMountMapper mounts;
     private final ExternalSubjectMapper subjectRows;
     private final ExternalSubjectService subjects;
-    private final MemoryManagementServiceImpl memory;
+    private final MemoryWriteGuard writes;
     private final TransactionTemplate transactions;
     private final ObjectMapper json;
     private final PermissionService permissions;
-    private final Object migrationLock = new Object();
+
 
     /**
      * 注入历史记忆、目标租户与规则、接入方实体映射、事务和权限检查依赖。
@@ -76,7 +76,7 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
      * @param mounts 智能体记忆库挂载表，保存访问权限和实体标识配置对应的数据访问接口。
      * @param subjectRows 第三方实体隔离映射表对应的数据访问接口。
      * @param subjects 第三方实体命名空间管理服务。
-     * @param memory 长期记忆管理、召回与抽取任务实现。
+     * @param writes 与日常写入共用的跨实例实体锁。
      * @param transactions 执行数据库事务的事务模板。
      * @param json 处理 JSON 序列化和解析的工具。
      * @param permissions 计算角色、租户授权与有效权限的服务。
@@ -86,14 +86,14 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
             MemoryEventMetaMapper events, MemoryDeferredChangeMapper deferred, MemoryHistoryMapper histories,
             MemoryHistoryEventMapper historyEvents, MemoryAuditMapper audits, MemoryMigrationMapper migrations,
             AccessKeyMapper keys, AccessKeyScopeMapper scopes, AgentMapper agents, MemoryMountMapper mounts,
-            ExternalSubjectMapper subjectRows, ExternalSubjectService subjects, MemoryManagementServiceImpl memory,
+            ExternalSubjectMapper subjectRows, ExternalSubjectService subjects, MemoryWriteGuard writes,
             TransactionTemplate transactions, ObjectMapper json, PermissionService permissions) {
         this.tenants = tenants; this.legacy = legacy; this.entries = entries; this.libraries = libraries;
         this.rules = rules; this.details = details; this.events = events; this.deferred = deferred;
         this.histories = histories; this.historyEvents = historyEvents; this.audits = audits;
         this.migrations = migrations; this.keys = keys; this.scopes = scopes; this.agents = agents;
         this.mounts = mounts; this.subjectRows = subjectRows; this.subjects = subjects;
-        this.memory = memory; this.transactions = transactions; this.json = json; this.permissions = permissions;
+        this.writes = writes; this.transactions = transactions; this.json = json; this.permissions = permissions;
     }
 
     /**
@@ -202,46 +202,45 @@ public class MemoryMigrationServiceImpl implements MemoryMigrationService {
         try {
             Snapshot initial = source(plan.sourceEntryId(), false);
             Target destination = target(plan, initial);
-            // 迁移锁和源、目标实体锁一起保护复制；事务内仍重新检查源数据和目标约束。
-            synchronized (migrationLock) {
-              synchronized (memory.subjectLock(initial.entry.libraryId, initial.entry.userKey)) {
-                synchronized (memory.subjectLock(destination.library.id, destination.subject)) {
-                    return transactions.execute(new TransactionCallback<Map<String, Object>>()
-                    {
-                        /**
-                         * 事务内复核来源和目标后复制记忆，并写入迁移与目标库审计记录。
-                         *
-                         * @param status 当前数据库事务状态
-                         * @return 已有迁移或新建迁移的目标标识和状态
-                         */
-                        public Map<String, Object> doInTransaction(org.springframework.transaction.TransactionStatus status) {
-                            Snapshot current = source(plan.sourceEntryId(), true);
-                            if (!fingerprint(current).equals(plan.fingerprint()))
-                                throw new IllegalArgumentException("原记忆已变化，请重新预览");
-                            Target target = target(plan, current);
-                            MemoryMigration existing = existing(plan, target.subject);
-                            if (existing != null) return Map.of("alreadyMigrated", true, "targetEntryId", existing.targetEntryId);
-                            checkCollision(current, target);
-                            TenantContext.set(plan.targetTenantId());
-                            String subject = subjects.scoped(target.scopeId, plan.externalId());
-                            MemoryEntry copy = new MemoryEntry(); copy.libraryId = target.library.id;
-                            copy.userKey = subject; copy.content = current.entry.content; entries.insert(copy);
-                            copyDetails(current, target, copy.id);
-                            MemoryMigration record = new MemoryMigration(); record.sourceEntryId = current.entry.id;
-                            record.targetTenantId = plan.targetTenantId(); record.targetLibraryId = target.library.id;
-                            record.targetEntryId = copy.id; record.targetSubject = subject;
-                            record.operatorId = actor.userId(); record.createdAt = LocalDateTime.now(); migrations.insert(record);
-                            MemoryAudit audit = new MemoryAudit(); audit.libraryId = target.library.id; audit.entryId = copy.id;
-                            audit.ruleId = target.rule.id; audit.subjectRef = hash(target.library.id + "\n" + subject);
-                            audit.agentId = target.agent.id; audit.sourceId = "migration:" + record.id;
-                            audit.type = current.detail.type; audit.action = "MIGRATE"; audit.afterStatus = current.detail.status;
-                            audit.actorKind = "PLATFORM"; audit.createdAt = LocalDateTime.now(); audits.insert(audit);
-                            return Map.of("alreadyMigrated", false, "targetEntryId", copy.id, "migrationId", record.id);
-                        }
-                    });
+            return transactions.execute(new TransactionCallback<Map<String, Object>>()
+            {
+                /**
+                 * 事务内复核来源和目标后复制记忆，并写入迁移与目标库审计记录。
+                 *
+                 * @param status 当前数据库事务状态
+                 * @return 已有迁移或新建迁移的目标标识和状态
+                 */
+                public Map<String, Object> doInTransaction(org.springframework.transaction.TransactionStatus status) {
+                    // 原始租户优先，然后是接入方的独立实体。锁必须覆盖提交时的指纹复核和目标写入。
+                    writes.acquire(LEGACY_TENANT, initial.entry.libraryId, initial.entry.userKey);
+                    writes.acquire(destination.tenant.id, destination.library.id, destination.subject);
+                    Snapshot current = source(plan.sourceEntryId(), true);
+                    if (!fingerprint(current).equals(plan.fingerprint()))
+                        throw new IllegalArgumentException("原记忆已变化，请重新预览");
+                    Target target = target(plan, current);
+                    if (!java.util.Objects.equals(target.subject, destination.subject)
+                            || !java.util.Objects.equals(target.library.id, destination.library.id))
+                        throw new IllegalArgumentException("迁移目标已变化，请重新预览");
+                    MemoryMigration existing = existing(plan, target.subject);
+                    if (existing != null) return Map.of("alreadyMigrated", true, "targetEntryId", existing.targetEntryId);
+                    checkCollision(current, target);
+                    TenantContext.set(plan.targetTenantId());
+                    String subject = subjects.scoped(target.scopeId, plan.externalId());
+                    MemoryEntry copy = new MemoryEntry(); copy.libraryId = target.library.id;
+                    copy.userKey = subject; copy.content = current.entry.content; entries.insert(copy);
+                    copyDetails(current, target, copy.id);
+                    MemoryMigration record = new MemoryMigration(); record.sourceEntryId = current.entry.id;
+                    record.targetTenantId = plan.targetTenantId(); record.targetLibraryId = target.library.id;
+                    record.targetEntryId = copy.id; record.targetSubject = subject;
+                    record.operatorId = actor.userId(); record.createdAt = LocalDateTime.now(); migrations.insert(record);
+                    MemoryAudit audit = new MemoryAudit(); audit.libraryId = target.library.id; audit.entryId = copy.id;
+                    audit.ruleId = target.rule.id; audit.subjectRef = hash(target.library.id + "\n" + subject);
+                    audit.agentId = target.agent.id; audit.sourceId = "migration:" + record.id;
+                    audit.type = current.detail.type; audit.action = "MIGRATE"; audit.afterStatus = current.detail.status;
+                    audit.actorKind = "PLATFORM"; audit.createdAt = LocalDateTime.now(); audits.insert(audit);
+                    return Map.of("alreadyMigrated", false, "targetEntryId", copy.id, "migrationId", record.id);
                 }
-              }
-            }
+            });
         } finally { TenantContext.set(0); }
     }
 
