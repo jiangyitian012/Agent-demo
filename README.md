@@ -35,7 +35,9 @@
 CREATE DATABASE IF NOT EXISTS `ai-lg4j` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 ```
 
-后端启动时会补建本项目表；首次启用租户隔离时为业务表追加租户列并调整租户内唯一索引，原有工作区归入 `aiLanggraph`，已有记录和文件不删除：
+本地开发默认补建表、初始化权限并载入示例，历史资源归入 `aiLanggraph`。**生产部署请先在备份副本上执行独立升级**，使用数据库升级账号运行 `java -jar <jar> --migrate`。升级成功后换用业务账号，执行 `java -jar <jar> --spring.profiles.active=prod`。两条命令不能合并，详见[数据库演练说明](database/mysql/README.md)。
+
+本地开发可使用以下命令。
 
 ```powershell
 Set-Location .\backend
