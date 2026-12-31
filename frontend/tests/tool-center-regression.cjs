@@ -186,13 +186,15 @@ async function suite() {
     await page.locator('.qa-answer-card').getByText(/419/).waitFor()
     await page.locator('.qa-result .hit-card').getByText(/9 秒/).first().waitFor()
     await preview('knowledge-qa')
-    for (const label of ['切片详情', '检索调试', '版本信息', '检索记录', '处理任务', '效果对比', '原始文档']) {
+    // 完整权限下保留七个页签。RAG 问答调试已在前面验证，检索记录仍需单独检查。
+    assert.equal(await page.getByRole('tab', { name: '效果对比', exact: true }).count(), 0)
+    for (const label of ['切片详情', '检索调试', '版本信息', '检索记录', '处理任务', '原始文档']) {
       await page.getByRole('tab', { name: label }).click()
       await page.getByRole('tab', { name: label, selected: true }).waitFor()
       if (label === '检索调试') await page.locator('.search-tab .knowledge-help').getByText(/BM25/).first().waitFor()
       if (label === '检索记录') await page.locator('.recall-tab .knowledge-help').getByText(/命中数/).first().waitFor()
     }
-    console.log('PASS 知识详情八个页签、显式选择问答模型、真实后端生成和引用展示')
+    console.log('PASS 知识详情七个页签、显式选择问答模型、真实后端生成和引用展示')
     await menu('图流程调试')
     await page.locator('h1').filter({ hasText: '可视化图调试' }).waitFor()
     await button('普通对话与检查点').click()

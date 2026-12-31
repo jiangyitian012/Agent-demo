@@ -4,7 +4,7 @@ import { queryKnowledgeBases, queryKnowledgeChunks, queryKnowledgeDocuments, que
 import { useDict } from '@/composables/useDict';
 import { getRequestErrorMessage } from '@/utils/requestError';
 import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeRecallAudit, KnowledgeRecallPayload, KnowledgeVersion, } from '@/types/knowledge';
-export const KNOWLEDGE_TAB_KEYS = ['documents', 'chunks', 'search', 'qa', 'versions', 'recall', 'tasks', 'evaluation'] as const;
+export const KNOWLEDGE_TAB_KEYS = ['documents', 'chunks', 'search', 'qa', 'versions', 'recall', 'tasks'] as const;
 export type KnowledgeTabKey = (typeof KNOWLEDGE_TAB_KEYS)[number];
 export const KNOWLEDGE_DICT = {
     knowledgeStatus: 'aic_knowledge_status',

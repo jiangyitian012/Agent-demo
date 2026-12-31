@@ -20,7 +20,6 @@ import QaTab from '@/components/knowledge/QaTab.vue';
 import VersionTab from '@/components/knowledge/VersionTab.vue';
 import { useUserStore } from '@/store/user';
 import IndexTaskTab from '@/components/knowledge/IndexTaskTab.vue';
-import EvaluationTab from '@/components/knowledge/EvaluationTab.vue';
 import RecallTab from '@/components/knowledge/RecallTab.vue';
 const { selectedKnowledge, activeTab, knowledgeList, loading, query, loadKnowledgeBases, selectKnowledge, backToKnowledgeList, } = useKnowledgeDetail();
 const { loadDicts, getDictOptions } = useDict();
@@ -403,9 +402,6 @@ onMounted(async function () {
             </a-tab-pane>
             <a-tab-pane v-if="knowledgeUser.hasPermission('ai:knowledge:api:audit')" key="tasks" tab="处理任务">
               <IndexTaskTab v-if="activeTab === 'tasks' && selectedKnowledge.knowledgeId" :key="selectedKnowledge.knowledgeId" :knowledge-id="selectedKnowledge.knowledgeId" />
-            </a-tab-pane>
-            <a-tab-pane v-if="knowledgeUser.hasPermission('ai:knowledge:api:recall')" key="evaluation" tab="效果对比">
-              <EvaluationTab v-if="selectedKnowledge.knowledgeId" :key="selectedKnowledge.knowledgeId" :knowledge-id="selectedKnowledge.knowledgeId" />
             </a-tab-pane>
           </a-tabs>
         </template>
