@@ -152,8 +152,8 @@ export const integrationPaths = {
   },
   knowledgeQa: {
     check: { kind: '接口回归', result: '合成资料命中后由指定兼容模型回答。切换引擎后继续提交旧表单返回冲突，跨租户指定模型也被拒绝。' },
-    name: '知识问答选模', question: '我在知识库问答页提交的问题和资料，会发给哪个模型？',
-    entry: '管理入口　打开知识库详情 → 进入知识问答',
+    name: 'RAG 问答调试选模', question: '我在 RAG 问答调试中提交的问题和资料，会发给哪个模型？',
+    entry: '管理入口　打开知识库详情 → 进入 RAG 问答调试',
     captions: ['自动选择', '提交前明确选择'],
     old: [
       ['FileSearchOutlined', '先检索资料', '按问题召回片段并整理上下文'],
@@ -166,7 +166,7 @@ export const integrationPaths = {
       ['FileSearchOutlined', '限定当前库检索', '仅在命中资料后才进入回答生成'],
       ['EditOutlined', '生成前再次核验', '模型配置变更会中止调用，结果展示命中资料']
     ],
-    note: '模型清单不包含密钥。知识问答页的选择只对当前问答生效，不改智能体的模型配置。',
+    note: '模型清单不包含密钥。RAG 问答调试中的选择只对当前问答生效，不改智能体的模型配置。',
     scope: '选择本地演示模型可验证交互。向量化与重排仍使用知识库自己的检索配置。'
   },
   personal: {

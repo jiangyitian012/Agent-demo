@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import KnowledgeHelp from './KnowledgeHelp.vue'
 import { computed, reactive, ref, watch } from 'vue';
 import { message } from 'ant-design-vue';
 import { recallKnowledge } from '@/services/knowledge';
@@ -6,7 +7,7 @@ import { KNOWLEDGE_DICT, knowledgeStatusColor, knowledgeStatusLabel, useKnowledg
 import { toChineseDisplayMessage } from '@/utils/displayMessage';
 import { getRequestErrorMessage } from '@/utils/requestError';
 import type { KnowledgeRecallResult } from '@/types/knowledge';
-const { selectedKnowledge, lastSearchText, searchRerunCounter, loadRecallAudits, } = useKnowledgeDetail();
+const { selectedKnowledge, lastSearch, searchRerunCounter, loadRecallAudits, } = useKnowledgeDetail();
 const recallLoading = ref(false);
 const recallResult = ref<KnowledgeRecallResult | null>(null);
 const recallForm = reactive({
@@ -67,12 +68,13 @@ async function runSearch() {
         return;
     }
     if (!recallForm.queryText.trim()) {
-        message.warning('请输入召回测试内容');
+        message.warning('请输入要检索的问题或关键词');
         return;
     }
     recallLoading.value = true;
     try {
-        const res = await recallKnowledge({
+        // 在请求发出前复制表单，避免响应返回时用户已修改问题或检索参数。
+        const submitted = {
             knowledgeId: selectedKnowledge.value.knowledgeId,
             queryText: recallForm.queryText.trim(),
             topK: recallForm.topK,
@@ -80,19 +82,21 @@ async function runSearch() {
             caller: 'web-console',
             allowSqlFallback: recallForm.allowSqlFallback,
             recallMode: 'MILVUS',
-        });
+        };
+        const res = await recallKnowledge(submitted);
+        if (selectedKnowledge.value?.knowledgeId !== submitted.knowledgeId) return;
         if (res.code !== 200) {
-            message.error(toChineseDisplayMessage(res.message) || '召回测试失败');
+            message.error(toChineseDisplayMessage(res.message) || '检索失败');
             return;
         }
         recallResult.value = res.data;
-        lastSearchText.value = recallForm.queryText.trim();
+        lastSearch.value = submitted;
         notifyRecallResult(res.data);
         await loadRecallAudits();
     }
     catch (error) {
         message.warning({
-            content: getRequestErrorMessage(error, '召回测试失败'),
+            content: getRequestErrorMessage(error, '检索失败'),
             key: 'request-error',
         });
     }
@@ -101,19 +105,27 @@ async function runSearch() {
     }
 }
 watch(searchRerunCounter, function () {
-    if (!recallForm.queryText.trim()) {
-        message.warning('请先在知识检索页执行一次检索');
-        return;
-    }
+    const previous = lastSearch.value;
+    if (!previous || previous.knowledgeId !== selectedKnowledge.value?.knowledgeId || recallLoading.value) return;
+    // 重跑以最近一次提交成功的参数为准，不使用尚未执行的草稿。
+    recallForm.queryText = previous.queryText;
+    recallForm.topK = previous.topK ?? 5;
+    recallForm.candidateK = previous.candidateK ?? 20;
+    recallForm.allowSqlFallback = previous.allowSqlFallback ?? false;
     runSearch();
 });
 </script>
 
 <template>
   <section class="search-tab">
+    <KnowledgeHelp purpose="输入问题或关键词，查看知识库找到了哪些原文。先核对来源和版本，这里不会生成回答。">
+      <div><dt>候选数</dt><dd>向量、文本各自和合并后的条数上限。范围 1–100，默认 20。低于 Top K 时按 Top K 计算。</dd></div>
+      <div><dt>Top K</dt><dd>最终展示的条数上限，范围 1–20，默认 5。过滤低分和合并重复条目后可能更少。</dd></div>
+      <div><dt>允许降级</dt><dd>通常同时按语义和关键词查找。勾选后，向量服务失败时仍可单独用 BM25 文本检索。</dd></div>
+    </KnowledgeHelp>
     <a-form class="search-form" layout="vertical">
       <a-form-item class="search-query-item" label="测试问题" required>
-        <a-textarea v-model:value="recallForm.queryText" :rows="3" placeholder="请输入要召回的内容，例如：知识库删除保护" />
+        <a-textarea v-model:value="recallForm.queryText" :rows="3" placeholder="例如，换了手机，怎么恢复以前的聊天记录？" />
       </a-form-item>
       <div class="search-toolbar">
         <a-input-number v-model:value="recallForm.candidateK" class="toolbar-topk" :min="1" :max="100" addon-before="候选数" />
@@ -124,7 +136,7 @@ watch(searchRerunCounter, function () {
           :max="20"
           addon-before="Top K"
         />
-        <a-checkbox v-model:checked="recallForm.allowSqlFallback">向量召回失败时允许降级为数据库文本召回</a-checkbox>
+        <a-checkbox v-model:checked="recallForm.allowSqlFallback">向量召回失败时允许降级为文本检索</a-checkbox>
         <a-button class="toolbar-run" type="primary" :loading="recallLoading" @click="runSearch">执行检索</a-button>
       </div>
     </a-form>
@@ -141,6 +153,7 @@ watch(searchRerunCounter, function () {
         <i class="summary-divider" aria-hidden="true"></i>
         <span>{{ recallResult.latencyMs || 0 }}ms</span>
       </div>
+      <small v-if="recallResult.hits?.length" class="score-tip">得分反映本次排序中的相关程度。不同检索模式的分数不能直接比较，也不能用作答案准确率。</small>
       <p v-if="recallResult.degradeReason" class="degrade-reason">
         {{ toChineseDisplayMessage(recallResult.degradeReason) }}
       </p>
@@ -161,7 +174,7 @@ watch(searchRerunCounter, function () {
             <span>版本 {{ hit.versionNo || '-' }} · 分片 {{ hit.chunkCode || '-' }}</span>
           </header>
           <div v-if="heading(hit.metadataJson)">{{ heading(hit.metadataJson) }}</div>
-          <small>得分：{{ hit.score === undefined || hit.score === null ? '-' : Number(hit.score).toFixed(4) }}</small>
+          <small>相关性得分：{{ hit.score === undefined || hit.score === null ? '-' : Number(hit.score).toFixed(4) }}</small>
           <p>{{ hit.quoteText }}</p>
         </div>
       </div>
@@ -193,6 +206,8 @@ watch(searchRerunCounter, function () {
 .toolbar-run {
   margin-left: auto;
 }
+
+.score-tip { color: var(--aic-text-secondary); }
 
 .search-result {
   display: grid;

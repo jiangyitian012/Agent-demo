@@ -3,7 +3,7 @@ import { message } from 'ant-design-vue';
 import { queryKnowledgeBases, queryKnowledgeChunks, queryKnowledgeDocuments, queryKnowledgeRecallAudits, queryKnowledgeVersions, } from '@/services/knowledge';
 import { useDict } from '@/composables/useDict';
 import { getRequestErrorMessage } from '@/utils/requestError';
-import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeRecallAudit, KnowledgeVersion, } from '@/types/knowledge';
+import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeRecallAudit, KnowledgeRecallPayload, KnowledgeVersion, } from '@/types/knowledge';
 export const KNOWLEDGE_TAB_KEYS = ['documents', 'chunks', 'search', 'qa', 'versions', 'recall', 'tasks', 'evaluation'] as const;
 export type KnowledgeTabKey = (typeof KNOWLEDGE_TAB_KEYS)[number];
 export const KNOWLEDGE_DICT = {
@@ -90,7 +90,7 @@ const query = reactive({
     keyword: '',
     status: '',
 });
-const lastSearchText = ref('');
+const lastSearch = ref<KnowledgeRecallPayload | null>(null);
 const searchRerunCounter = ref(0);
 async function loadKnowledgeBases() {
     loading.value = true;
@@ -212,7 +212,7 @@ async function loadRecallAudits() {
     catch (error) {
         recallAudits.value = [];
         message.warning({
-            content: getRequestErrorMessage(error, '召回审计加载失败'),
+            content: getRequestErrorMessage(error, '检索记录加载失败'),
             key: 'knowledge-recall-audit-load-error',
         });
     }
@@ -221,6 +221,7 @@ async function loadRecallAudits() {
     }
 }
 async function selectKnowledge(record: KnowledgeBase) {
+    lastSearch.value = null;
     selectedKnowledge.value = record;
     selectedDocument.value = null;
     selectedVersion.value = null;
@@ -246,11 +247,11 @@ function backToKnowledgeList() {
     versions.value = [];
     chunks.value = [];
     recallAudits.value = [];
-    lastSearchText.value = '';
+    lastSearch.value = null;
     activeTab.value = 'documents';
 }
 function requestSearchRerun() {
-    if (!lastSearchText.value) {
+    if (!lastSearch.value) {
         return;
     }
     activeTab.value = 'search';
@@ -283,7 +284,7 @@ export function useKnowledgeDetail() {
         chunkLoading,
         auditLoading,
         query,
-        lastSearchText,
+        lastSearch,
         searchRerunCounter,
         loadKnowledgeBases,
         loadDocuments,

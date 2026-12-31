@@ -389,16 +389,16 @@ onMounted(async function () {
             <a-tab-pane key="chunks" tab="切片详情">
               <ChunkTab />
             </a-tab-pane>
-            <a-tab-pane v-if="allowed('ai:knowledge:api:recall')" key="search" tab="知识检索">
+            <a-tab-pane v-if="allowed('ai:knowledge:api:recall')" key="search" tab="检索调试">
               <SearchTab />
             </a-tab-pane>
-            <a-tab-pane v-if="allowed('ai:knowledge:api:qa')" key="qa" tab="知识问答">
+            <a-tab-pane v-if="allowed('ai:knowledge:api:qa')" key="qa" tab="RAG 问答调试">
               <QaTab />
             </a-tab-pane>
             <a-tab-pane key="versions" tab="版本信息">
               <VersionTab />
             </a-tab-pane>
-            <a-tab-pane v-if="allowed('ai:knowledge:api:audit')" key="recall" tab="召回测试">
+            <a-tab-pane v-if="allowed('ai:knowledge:api:audit')" key="recall" tab="检索记录">
               <RecallTab />
             </a-tab-pane>
             <a-tab-pane v-if="knowledgeUser.hasPermission('ai:knowledge:api:audit')" key="tasks" tab="处理任务">

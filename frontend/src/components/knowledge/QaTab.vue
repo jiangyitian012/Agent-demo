@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import KnowledgeHelp from './KnowledgeHelp.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { request } from '@/api'
 import { knowledgeQa } from '@/services/knowledge'
@@ -82,9 +83,9 @@ async function askQuestion() {
       qaResult.value = res.data
       return
     }
-    qaError.value = toChineseDisplayMessage(res.message) || '知识问答失败'
+    qaError.value = toChineseDisplayMessage(res.message) || 'RAG 问答失败'
   } catch (error) {
-    qaError.value = getRequestErrorMessage(error, '知识问答服务暂不可用，请稍后重试')
+    qaError.value = getRequestErrorMessage(error, 'RAG 问答服务暂不可用，请稍后重试')
   } finally {
     qaLoading.value = false
   }
@@ -93,6 +94,11 @@ async function askQuestion() {
 
 <template>
   <section class="qa-tab">
+    <KnowledgeHelp purpose="验证模型能否依据原文回答问题。系统先检索当前知识库，找不到资料时会直接提示。">
+      <div><dt>问答模型</dt><dd>选择接收问题和资料的对话模型。只用于本次调试，不改变智能体配置。</dd></div>
+      <div><dt>问题</dt><dd>用同一问题对照检索原文和回答，核对数字与条件。这里不调用工具，也不写入长期记忆。</dd></div>
+      <div><dt>Top K</dt><dd>可选 1–20，默认最多 5 条资料。资料合计限 3,500 字符，模型可能只读到部分原文。</dd></div>
+    </KnowledgeHelp>
     <a-form class="qa-form" layout="vertical">
       <a-form-item class="qa-question-item" label="问答模型" required>
         <div class="qa-toolbar">
@@ -106,7 +112,7 @@ async function askQuestion() {
         </div>
         <div class="qa-hint">
           <template v-if="model">回答由 {{ model.id ? (model.baseUrl || '部署时指定的服务地址') : '本地演示程序' }} 生成。</template>
-          向量化和重排序仍使用本知识库的检索配置。
+          检索沿用知识库的向量与重排配置，默认候选数为 20，允许文本降级。调用外部模型可能计费。
         </div>
       </a-form-item>
       <a-form-item class="qa-question-item" label="问题" required>

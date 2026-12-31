@@ -173,7 +173,8 @@ async function suite() {
     await preview('grants')
     await menu('知识库')
     await page.locator('.knowledge-name-button').filter({ hasText: '浏览器验收资料' }).click()
-    await page.getByRole('tab', { name: '知识问答' }).click()
+    await page.getByRole('tab', { name: 'RAG 问答调试' }).click()
+    await page.locator('.qa-tab .knowledge-help').getByText('问答模型', { exact: true }).waitFor()
     const runQa = page.locator('.toolbar-run').filter({ hasText: '开始问答' })
     await runQa.click()
     await page.getByText('请先选择本次接收知识片段的模型').waitFor()
@@ -185,9 +186,11 @@ async function suite() {
     await page.locator('.qa-answer-card').getByText(/419/).waitFor()
     await page.locator('.qa-result .hit-card').getByText(/9 秒/).first().waitFor()
     await preview('knowledge-qa')
-    for (const label of ['切片详情', '知识检索', '版本信息', '召回测试', '处理任务', '效果对比', '原始文档']) {
+    for (const label of ['切片详情', '检索调试', '版本信息', '检索记录', '处理任务', '效果对比', '原始文档']) {
       await page.getByRole('tab', { name: label }).click()
       await page.getByRole('tab', { name: label, selected: true }).waitFor()
+      if (label === '检索调试') await page.locator('.search-tab .knowledge-help').getByText(/BM25/).first().waitFor()
+      if (label === '检索记录') await page.locator('.recall-tab .knowledge-help').getByText(/命中数/).first().waitFor()
     }
     console.log('PASS 知识详情八个页签、显式选择问答模型、真实后端生成和引用展示')
     await menu('图流程调试')
