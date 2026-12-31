@@ -13,10 +13,8 @@ import com.aic4j.model.ModelCallContext;
 import com.aic4j.service.RetrievalModelService;
 import com.aic4j.service.ToolModelService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.annotation.PostConstruct;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -27,8 +25,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -61,7 +57,8 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     private final RetrievalModelService retrieval;
     private final KnowledgeSearch search;
     private final ToolModelService toolModels;
-    private final TransactionTemplate transactions;
+    private final KnowledgeSettingsStore configurations;
+    private final KnowledgeIndexWorker indexWorker;
     private RagImportTargetMapper importTargets;
 
     /**
@@ -120,7 +117,9 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         this.retrieval = retrieval;
         this.search = new KnowledgeSearch(documents, metadata, versions, chunks, chunkMetadata, retrieval, json);
         this.toolModels = toolModels;
-        this.transactions = new TransactionTemplate(transactionManager);
+        this.configurations = new KnowledgeSettingsStore(settings);
+        this.indexWorker = new KnowledgeIndexWorker(tasks, versions, metadata, chunks, configurations,
+                retrieval, new TransactionTemplate(transactionManager));
     }
 
     /**
@@ -131,26 +130,6 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
     @org.springframework.beans.factory.annotation.Autowired
     public void setImportTargets(RagImportTargetMapper importTargets) {
         this.importTargets = importTargets;
-    }
-
-    /** 重启时只回收没有心跳的旧索引任务，不打断其他实例正在处理的任务。 */
-    public void recoverInterruptedTasks() {
-        tasks.update(
-                null,
-                new UpdateWrapper<KnowledgeTask>()
-                        .eq("status", "CLAIMED")
-                        .and(new java.util.function.Consumer<UpdateWrapper<KnowledgeTask>>()
-                        {
-                            /**
-                             * 为任务恢复条件追加“没有心跳时间或心跳超过十分钟”的分组判断。
-                             *
-                             * @param query 正在构造的任务更新条件
-                             */
-                            public void accept(UpdateWrapper<KnowledgeTask> query) {
-                                query.isNull("available_at").or().lt("available_at", LocalDateTime.now().minusMinutes(10));
-                            }
-                        })
-                        .set("status", "PENDING"));
     }
 
     /**
@@ -188,7 +167,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         Knowledge item = id == null ? new Knowledge() : requireKnowledge(id);
         item.name = required(body, "knowledgeName", 120);
         item.description = optional(body, "description", 500);
-        KnowledgeSettings config = id == null ? new KnowledgeSettings() : config(item.id);
+        KnowledgeSettings config = id == null ? new KnowledgeSettings() : configurations.load(item.id);
         String code = optional(body, "knowledgeCode", 120);
         if (code.isBlank())
             code =
@@ -292,7 +271,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         if (!List.of("ACTIVE", "INACTIVE").contains(status))
             throw new IllegalArgumentException("状态无效");
         Knowledge item = requireKnowledge(id);
-        KnowledgeSettings config = config(id);
+        KnowledgeSettings config = configurations.load(id);
         config.status = status;
         config.updatedAt = LocalDateTime.now();
         settings.updateById(config);
@@ -527,7 +506,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         Document item = requireDocument(id);
         KnowledgeDocumentMeta meta = documentMeta(item);
         if ("PUBLISHED".equals(meta.status)) throw new IllegalArgumentException("请先下线已发布文档");
-        KnowledgeSettings config = config(item.knowledgeId);
+        KnowledgeSettings config = configurations.load(item.knowledgeId);
         if (config.embeddingModelId != null) {
             List<Long> vectorIds = new ArrayList<Long>();
             for (KnowledgeChunk chunk :
@@ -1269,7 +1248,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         long start = System.currentTimeMillis();
         long knowledgeId = body.path("knowledgeId").asLong();
         Knowledge kb = requireKnowledge(knowledgeId);
-        KnowledgeSettings config = config(knowledgeId, !debug);
+        KnowledgeSettings config = configurations.load(knowledgeId, !debug);
         if (!debug)
             for (Document legacy :
                     documents.selectList(
@@ -1636,301 +1615,10 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         tasks.updateById(item);
     }
 
-    /**
-     * 处理待执行的知识索引任务：先恢复中断任务，再领取最多两个待处理任务。
-     * 校验版本仍为当前发布目标后，按每批 10 条分片生成向量并写入对应 Milvus 集合；
-     * 全部完成后事务切换生效版本，失败则隔离当前任务，已被替换的任务标记 SUPERSEDED。
-     */
+    /** {@inheritDoc} */
     @Override
     public void processIndexTasks() {
-        recoverInterruptedTasks();
-        for (KnowledgeTask task :
-                tasks.selectList(
-                        new QueryWrapper<KnowledgeTask>()
-                                .eq("status", "PENDING")
-                                .orderByAsc("available_at", "id")
-                                .last("LIMIT 2"))) {
-            KnowledgeVersion version = versions.selectById(task.versionId);
-            if (version == null || !desiredIndex(task, version)) {
-                task.status = "SUPERSEDED";
-                tasks.updateById(task);
-                continue;
-            }
-            LocalDateTime claimedAt = LocalDateTime.now().withNano(0);
-            int claimed = tasks.update(null, new UpdateWrapper<KnowledgeTask>().eq("id", task.id)
-                    .eq("status", "PENDING").set("status", "CLAIMED").set("available_at", claimedAt));
-            if (claimed != 1) continue;
-            task.status = "CLAIMED"; task.availableAt = claimedAt;
-            try {
-                KnowledgeSettings config = config(task.knowledgeId);
-                if (config.embeddingModelId == null) throw new IllegalStateException("未配置向量模型");
-                RetrievalModel model = retrieval.require(config.embeddingModelId, "EMBEDDING");
-                String collection = KnowledgeSearch.collection(task.knowledgeId, model.id);
-                JsonNode exists =
-                        retrieval.vectorRequest(
-                                "/v2/vectordb/collections/has",
-                                Map.of("collectionName", collection));
-                if (!exists.path("has").asBoolean(false))
-                    retrieval.vectorRequest(
-                            "/v2/vectordb/collections/create",
-                            Map.of(
-                                    "collectionName",
-                                    collection,
-                                    "dimension",
-                                    model.dimension,
-                                    "metricType",
-                                    "COSINE",
-                                    "autoID",
-                                    false));
-                // 只读本批正文。服务重启后从最后确认的分片位置继续；显式重放时重新核对集合。
-                int total = Math.toIntExact(chunks.selectCount(new QueryWrapper<KnowledgeChunk>()
-                        .eq("version_id", version.id)));
-                if (task.total == null || task.total != total || total == 0)
-                    throw new IllegalStateException("草稿分片与索引数量不一致");
-                int offset = task.done == null ? 0 : task.done;
-                if (offset < 0 || offset > total) throw new IllegalStateException("索引进度异常");
-                if (!exists.path("has").asBoolean(false)) offset = 0;
-                // 进度来自已提交批次。若向量库已丢失该批次，幂等重写，不盲信历史进度。
-                if (offset > 0 && "UPSERT_DRAFT_VECTOR".equals(task.taskType)) {
-                    try {
-                        verifyIndexedRange(collection, version.id, offset);
-                    } catch (IllegalStateException missing) {
-                        if (Thread.currentThread().isInterrupted()) throw missing;
-                        offset = 0;
-                    }
-                }
-                // 长任务每处理一百片检查一次队列，避免较小文档一直排在大工作簿之后。
-                int checkpoint = offset;
-                boolean yielded = false;
-                while (offset < total) {
-                    KnowledgeVersion latest = versions.selectById(task.versionId);
-                    if (latest == null || !desiredIndex(task, latest)) break;
-                    List<KnowledgeChunk> batch = chunks.selectList(new QueryWrapper<KnowledgeChunk>()
-                            .eq("version_id", version.id).gt("chunk_no", offset)
-                            .orderByAsc("chunk_no").last("LIMIT 10"));
-                    if (batch.isEmpty() || batch.get(0).chunkNo != offset + 1
-                            || batch.get(batch.size() - 1).chunkNo != offset + batch.size())
-                        throw new IllegalStateException("分片编号不连续");
-                    List<String> texts = new ArrayList<String>();
-                    for (KnowledgeChunk chunk : batch) texts.add(chunk.chunkText);
-                    List<List<Double>> vectors = retrieval.embed(model.id, texts, false);
-                    List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();
-                    for (int i = 0; i < batch.size(); i++)
-                        rows.add(
-                                Map.of(
-                                        "id",
-                                        batch.get(i).id,
-                                        "vector",
-                                        vectors.get(i),
-                                        "versionId",
-                                        version.id));
-                    retrieval.vectorRequest(
-                            "/v2/vectordb/entities/upsert",
-                            Map.of("collectionName", collection, "data", rows));
-                    for (KnowledgeChunk chunk : batch) {
-                        chunk.vectorStatus = "INDEXED";
-                        chunk.updatedAt = LocalDateTime.now();
-                        chunks.updateById(chunk);
-                    }
-                    offset += batch.size();
-                    LocalDateTime heartbeat = LocalDateTime.now().withNano(0);
-                    // 只允许仍然持有本次领取时间的工作线程提交进度，过期线程不得覆盖接管者。
-                    int updated = tasks.update(null, new UpdateWrapper<KnowledgeTask>().eq("id", task.id)
-                            .eq("status", "CLAIMED").eq("available_at", task.availableAt)
-                            .set("done", offset).set("available_at", heartbeat));
-                    if (updated != 1) throw new IllegalStateException("当前索引任务租约已变化");
-                    task.done = offset;
-                    task.availableAt = heartbeat;
-                    if (offset < total && offset - checkpoint >= 100 && "UPSERT_DRAFT_VECTOR".equals(task.taskType)) {
-                        checkpoint = offset;
-                        if (tasks.selectCount(new QueryWrapper<KnowledgeTask>().eq("status", "PENDING")) > 0) {
-                            // 只在已持久化的批次边界归还租约。重新领取时仍须核验已提交的向量前缀。
-                            int returned = tasks.update(null, new UpdateWrapper<KnowledgeTask>().eq("id", task.id)
-                                    .eq("status", "CLAIMED").eq("available_at", heartbeat)
-                                    .set("status", "PENDING").set("available_at", heartbeat));
-                            if (returned != 1) throw new IllegalStateException("索引任务已被其他线程接管");
-                            yielded = true;
-                            break;
-                        }
-                    }
-                }
-                if (yielded) continue;
-                // 草稿只有在 Milvus 中逐批读回全部预期主键及版本后，才能被标记为可发布。
-                if ("UPSERT_DRAFT_VECTOR".equals(task.taskType)) {
-                    if (task.total == null || task.done == null || total != task.total
-                            || !task.total.equals(task.done))
-                        throw new IllegalStateException("草稿分片与索引数量不一致");
-                    verifyIndexedRange(collection, version.id, total);
-                }
-                finishIndex(task.id, task.availableAt);
-            } catch (Exception error) {
-                // 不记录模型请求、文档内容或远端响应，只保留任务编号和异常类型供排障。
-                org.slf4j.LoggerFactory.getLogger(KnowledgeManagementServiceImpl.class).warn(
-                        "知识索引任务执行失败：taskId={}, errorType={}", task.id, error.getClass().getSimpleName());
-                String safeReason = error.getMessage();
-                if (safeReason != null && (safeReason.startsWith("草稿向量")
-                        || safeReason.equals("草稿分片与索引数量不一致")
-                        || safeReason.matches("Milvus 操作失败，错误码 [0-9]+")))
-                    org.slf4j.LoggerFactory.getLogger(KnowledgeManagementServiceImpl.class).warn(
-                            "知识索引任务校验失败：taskId={}, reason={}", task.id, safeReason);
-                version = versions.selectById(task.versionId);
-                boolean desired = version != null && desiredIndex(task, version);
-                task.status = desired ? "QUARANTINED" : "SUPERSEDED";
-                task.retryCount = task.retryCount == null ? 1 : task.retryCount + 1;
-                task.lastErrorCode = desired ? "INDEX_FAILED" : "";
-                int changed = tasks.update(null, new UpdateWrapper<KnowledgeTask>().eq("id", task.id)
-                        .eq("status", "CLAIMED").eq("available_at", task.availableAt)
-                        .set("status", task.status).set("retry_count", task.retryCount)
-                        .set("last_error_code", task.lastErrorCode));
-                if (changed == 1 && desired) {
-                    version.vectorStatus = "FAILED";
-                    version.updatedAt = LocalDateTime.now();
-                    versions.updateById(version);
-                }
-            }
-        }
-    }
-
-    /**
-     * 按分片编号分页核对已完成的向量，每次最多保留一百个主键，避免加载全量正文。
-     *
-     * @param collection 当前租户知识库的向量集合
-     * @param versionId 草稿版本标识
-     * @param end 最后一个已写入的分片编号
-     */
-    private void verifyIndexedRange(String collection, long versionId, int end) {
-        for (int start = 0; start < end; start += 100) {
-            int last = Math.min(start + 100, end);
-            List<KnowledgeChunk> batch = chunks.selectList(new QueryWrapper<KnowledgeChunk>()
-                    .select("id", "chunk_no").eq("version_id", versionId)
-                    .gt("chunk_no", start).le("chunk_no", last).orderByAsc("chunk_no"));
-            if (batch.size() != last - start) throw new IllegalStateException("草稿分片与索引数量不一致");
-            verifyDraftVectors(collection, versionId, batch);
-        }
-    }
-
-    /**
-     * 从向量库按主键读回草稿分片，确认所有预期记录可查询且属于目标版本。
-     *
-     * <p>每批最多检查 100 个主键，集合名来自服务端配置，主键来自当前租户的
-     * 数据库记录；出现缺失、重复或版本不一致时拒绝将草稿标记为索引完成。
-     * 该检查不保证向量内容或语义召回准确率，仍需结合实际问题验收。
-     *
-     * @param collection 当前知识库和向量模型对应的集合
-     * @param versionId 预期的草稿版本标识
-     * @param pieces 数据库中属于该草稿的全部分片
-     */
-    private void verifyDraftVectors(String collection, long versionId, List<KnowledgeChunk> pieces) {
-        for (int offset = 0; offset < pieces.size(); offset += 100) {
-            List<KnowledgeChunk> batch = pieces.subList(offset, Math.min(offset + 100, pieces.size()));
-            List<Long> ids = new ArrayList<Long>();
-            java.util.Set<Long> expected = new java.util.HashSet<Long>();
-            for (KnowledgeChunk chunk : batch) {
-                if (chunk.id == null || !expected.add(chunk.id)) throw new IllegalStateException("草稿分片标识无效");
-                ids.add(chunk.id);
-            }
-            JsonNode found = null;
-            for (int attempt = 0; attempt < 12; attempt++) {
-                found = retrieval.vectorRequest("/v2/vectordb/entities/get",
-                        Map.of("collectionName", collection, "id", ids,
-                                "outputFields", List.of("id", "versionId"), "consistencyLevel", "Strong"));
-                if (found.isArray() && found.size() == expected.size()) break;
-                // 向量库可能尚未对查询节点暴露刚写入的数据；有限等待后仍不完整则拒绝发布。
-                if (attempt < 11) {
-                    try {
-                        Thread.sleep(500);
-                    } catch (InterruptedException error) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException("草稿向量校验已中断", error);
-                    }
-                }
-            }
-            if (!found.isArray() || found.size() != expected.size())
-                throw new IllegalStateException("草稿向量尚未全部可查询");
-            for (JsonNode row : found) {
-                long id = row.path("id").asLong(-1);
-                if (!expected.remove(id) || row.path("versionId").asLong(-1) != versionId)
-                    throw new IllegalStateException("草稿向量归属校验失败");
-            }
-            if (!expected.isEmpty()) throw new IllegalStateException("草稿向量校验不完整");
-        }
-    }
-
-    /**
-     * 检查索引任务指向的版本是否仍是文档当前发布目标。
-     *
-     * @param task 待处理的索引任务
-     * @param version 任务对应的知识版本
-     * @return 版本仍为当前发布目标时为 true
-     */
-    private boolean desiredIndex(KnowledgeTask task, KnowledgeVersion version) {
-        KnowledgeDocumentMeta meta = metadata.selectById(task.documentId);
-        // 草稿索引允许在发布前构建，但必须仍属于原文档且保持草稿状态。
-        if ("UPSERT_DRAFT_VECTOR".equals(task.taskType)) {
-            return meta != null && Objects.equals(task.documentId, version.documentId)
-                    && Objects.equals(task.knowledgeId, version.knowledgeId)
-                    && "DRAFT".equals(version.publishStatus);
-        }
-        return meta != null && Objects.equals(meta.currentVersionId, version.id)
-                && "PUBLISHED".equals(version.publishStatus);
-    }
-
-    /**
-     * 在同一事务中检查索引进度与当前版本，完成后下线旧版本并标记新版本已索引。
-     * 如果任务对应版本已被替换或进度不完整，则将任务标记 SUPERSEDED。
-     *
-     * @param taskId 已完成批处理的索引任务标识
-     * @param heartbeat 该执行线程最后成功续约的时间
-     */
-    private void finishIndex(final long taskId, final LocalDateTime heartbeat) {
-        transactions.execute(new TransactionCallback<Void>()
-        {
-            /**
-             * 锁定文档元数据，原子更新新旧版本状态和任务结果。
-             *
-             * @param status Spring 提供的事务状态
-             * @return 此事务不返回业务值，固定为 null
-             */
-            public Void doInTransaction(TransactionStatus status) {
-                KnowledgeTask task = tasks.selectOne(new QueryWrapper<KnowledgeTask>()
-                        .eq("id", taskId).eq("status", "CLAIMED").eq("available_at", heartbeat).last("FOR UPDATE"));
-                if (task == null) return null;
-                KnowledgeDocumentMeta meta = metadata.selectOne(new QueryWrapper<KnowledgeDocumentMeta>()
-                        .eq("id", task.documentId).last("FOR UPDATE"));
-                KnowledgeVersion version = versions.selectById(task.versionId);
-                // 草稿索引完成时只更新草稿和任务，不切换当前发布版本，也不下线历史版本。
-                if ("UPSERT_DRAFT_VECTOR".equals(task.taskType)) {
-                    boolean completeDraft = meta != null && version != null
-                            && Objects.equals(task.documentId, version.documentId)
-                            && Objects.equals(task.knowledgeId, version.knowledgeId)
-                            && "DRAFT".equals(version.publishStatus) && Objects.equals(task.done, task.total);
-                    if (completeDraft) {
-                        version.vectorStatus = "INDEXED";
-                        version.updatedAt = LocalDateTime.now();
-                        versions.updateById(version);
-                        task.status = "SUCCEEDED";
-                    } else task.status = "SUPERSEDED";
-                    task.lastErrorCode = "";
-                    task.availableAt = LocalDateTime.now();
-                    tasks.updateById(task);
-                    return null;
-                }
-                boolean complete = meta != null && version != null && Objects.equals(meta.currentVersionId, version.id)
-                        && "PUBLISHED".equals(version.publishStatus) && Objects.equals(task.done, task.total);
-                if (complete) {
-                    for (KnowledgeVersion old : versions.selectList(new QueryWrapper<KnowledgeVersion>()
-                            .eq("document_id", task.documentId).eq("publish_status", "PUBLISHED"))) {
-                        if (Objects.equals(old.id, version.id)) continue;
-                        old.publishStatus = "OFFLINE"; old.vectorStatus = "OFFLINE";
-                        old.updatedAt = LocalDateTime.now(); versions.updateById(old);
-                    }
-                    version.vectorStatus = "INDEXED"; version.updatedAt = LocalDateTime.now(); versions.updateById(version);
-                    task.status = "SUCCEEDED";
-                } else task.status = "SUPERSEDED";
-                task.lastErrorCode = ""; task.availableAt = LocalDateTime.now(); tasks.updateById(task);
-                return null;
-            }
-        });
+        indexWorker.process();
     }
 
     /**
@@ -2063,7 +1751,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         if (version.chunkCount == null || version.chunkCount < 1) throw new IllegalArgumentException("草稿没有可索引分片");
         if (tasks.selectCount(new QueryWrapper<KnowledgeTask>().eq("version_id", versionId)
                 .eq("task_type", "UPSERT_DRAFT_VECTOR")) > 0) throw new IllegalStateException("草稿索引任务已存在");
-        KnowledgeSettings setting = config(version.knowledgeId);
+        KnowledgeSettings setting = configurations.load(version.knowledgeId);
         if (setting.embeddingModelId == null) throw new IllegalStateException("知识库未配置向量模型");
         retrieval.require(setting.embeddingModelId, "EMBEDDING");
         enqueueIndex(version, "UPSERT_DRAFT_VECTOR");
@@ -2243,7 +1931,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
      * @return 知识库展示字段映射
      */
     private Map<String, Object> viewKnowledge(Knowledge item) {
-        KnowledgeSettings config = config(item.id);
+        KnowledgeSettings config = configurations.load(item.id);
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("knowledgeId", item.id);
         result.put("knowledgeCode", config.knowledgeCode);
@@ -2365,38 +2053,6 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
         result.put("tokenCount", null);
         result.put("metadataJson", search.chunkMetadata(item.id));
         return result;
-    }
-
-    /**
-     * 读取知识库配置；旧库缺少配置时补建默认配置。
-     *
-     * @param id 知识库标识
-     * @return 已有或补建的知识库配置
-     */
-    private KnowledgeSettings config(long id) {
-        return config(id, true);
-    }
-
-    /**
-     * 读取知识库配置；配置不存在时构建默认值，并按 create 决定是否写入数据库。
-     *
-     * @param id 知识库标识
-     * @param create 是否保存为旧库补建的默认配置
-     * @return 已有配置或默认配置对象
-     */
-    private KnowledgeSettings config(long id, boolean create) {
-        KnowledgeSettings item = settings.selectById(id);
-        if (item != null) return item;
-        item = new KnowledgeSettings();
-        item.id = id;
-        item.knowledgeCode = "legacy_" + id;
-        item.businessScope = "AGENT";
-        item.chunkStrategy = "AUTO";
-        item.status = "ACTIVE";
-        item.createdAt = LocalDateTime.now();
-        item.updatedAt = item.createdAt;
-        if (create) settings.insert(item);
-        return item;
     }
 
     /**
