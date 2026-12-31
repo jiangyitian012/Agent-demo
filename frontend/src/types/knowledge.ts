@@ -201,6 +201,12 @@ export interface KnowledgeRecallPayload {
 }
 
 export interface KnowledgeRecallHit {
+  /** 来源页码归属完整条目。 */
+  sourcePages?: number[]
+  unitTitle?: string
+  matchedQuoteText?: string
+  /** 只在问答时提供，空字符串表示该条未进入模型上下文。 */
+  modelQuoteText?: string
   knowledgeId?: number
   documentId?: number
   documentCode?: string
@@ -253,13 +259,7 @@ export interface KnowledgeQaPayload {
   topK?: number
 }
 
-export interface KnowledgeQaHit {
-  chunkId?: number
-  title?: string
-  chunkCode?: string
-  score?: number
-  quoteText?: string
-}
+export type KnowledgeQaHit = KnowledgeRecallHit
 
 export interface KnowledgeQaTokenUsage {
   promptTokens?: number

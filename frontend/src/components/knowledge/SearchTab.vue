@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import KnowledgeHelp from './KnowledgeHelp.vue'
+import KnowledgeEvidenceText from './KnowledgeEvidenceText.vue'
 import { computed, reactive, ref, watch } from 'vue';
 import { message } from 'ant-design-vue';
 import { recallKnowledge } from '@/services/knowledge';
@@ -123,6 +124,7 @@ watch(searchRerunCounter, function () {
       <div><dt>Top K</dt><dd>最终展示的条数上限，范围 1–20，默认 5。过滤低分和合并重复条目后可能更少。</dd></div>
       <div><dt>允许降级</dt><dd>通常同时按语义和关键词查找。勾选后，向量服务失败时仍可单独用 BM25 文本检索。</dd></div>
     </KnowledgeHelp>
+    <p class="search-note">展开条目可查看命中片段的上下文。需要生成答案时，请使用「RAG 问答调试」。</p>
     <a-form class="search-form" layout="vertical">
       <a-form-item class="search-query-item" label="测试问题" required>
         <a-textarea v-model:value="recallForm.queryText" :rows="3" placeholder="例如，换了手机，怎么恢复以前的聊天记录？" />
@@ -173,9 +175,9 @@ watch(searchRerunCounter, function () {
             <b>{{ hit.title || '未命名文档' }}</b>
             <span>版本 {{ hit.versionNo || '-' }} · 分片 {{ hit.chunkCode || '-' }}</span>
           </header>
-          <div v-if="heading(hit.metadataJson)">{{ heading(hit.metadataJson) }}</div>
+          <div v-if="!hit.unitTitle && heading(hit.metadataJson)">{{ heading(hit.metadataJson) }}</div>
           <small>相关性得分：{{ hit.score === undefined || hit.score === null ? '-' : Number(hit.score).toFixed(4) }}</small>
-          <p>{{ hit.quoteText }}</p>
+          <KnowledgeEvidenceText :hit="hit" />
         </div>
       </div>
     </div>
@@ -246,7 +248,7 @@ watch(searchRerunCounter, function () {
 
 .hit-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
   gap: 10px;
 }
 

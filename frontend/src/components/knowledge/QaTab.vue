@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import KnowledgeHelp from './KnowledgeHelp.vue'
+import KnowledgeEvidenceText from './KnowledgeEvidenceText.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { request } from '@/api'
 import { knowledgeQa } from '@/services/knowledge'
@@ -163,7 +164,7 @@ async function askQuestion() {
       </div>
 
       <template v-if="qaResult.hits?.length">
-        <div class="qa-citations-title">引用分片（{{ qaResult.hits.length }}）</div>
+        <div class="qa-citations-title">检索证据（{{ qaResult.hits.length }}）</div>
         <div class="hit-list">
           <div v-for="hit in qaResult.hits || []" :key="hit.chunkId" class="hit-card">
             <header>
@@ -171,7 +172,7 @@ async function askQuestion() {
               <span>分片 {{ hit.chunkCode || '-' }}</span>
             </header>
             <small>得分：{{ hit.score === undefined || hit.score === null ? '-' : Number(hit.score).toFixed(4) }}</small>
-            <p>{{ hit.quoteText }}</p>
+            <KnowledgeEvidenceText :hit="hit" />
           </div>
         </div>
       </template>
@@ -254,7 +255,7 @@ async function askQuestion() {
 
 .hit-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
   gap: 10px;
 }
 
