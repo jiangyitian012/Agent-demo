@@ -195,7 +195,9 @@ data:{"request_id":"本次请求标识","stage":"retrieving"}</pre>
 } }</pre>
       <h2>第三方语音与记忆</h2><p class="body-copy">启用三段式语音后，可调用 <code>POST /api/open/v1/agents/{agentId}/voice/asr</code> 上传 WAV，调用 <code>POST /api/open/v1/agents/{agentId}/voice/tts</code> 合成音频。两个接口均使用绑定用户和智能体的短期令牌；文字对话仍调用聊天接口。</p><p class="body-copy">第三方记忆接口位于 <code>/api/open/v1/agents/{agentId}/memory-libraries/{libraryId}</code>：支持条目搜索、添加、异步抽取、任务查询与重试、更新、删除和按实体清除。添加和异步抽取须提供 <code>Idempotency-Key</code>；服务端按令牌用户、智能体挂载、读写权限及规则限制操作。</p>
       <p class="body-copy">对话结果 <code>memoryWrite.tasks</code> 中的 libraryId 与 taskId 可用于调用 <code>POST /api/open/v1/agents/{agentId}/memory-libraries/{libraryId}/tasks/{taskId}/query</code>；<code>entityId</code> 可以省略，填写时必须等于用户令牌绑定的 ID。</p>
-      <h2>部署与边界</h2><p class="body-copy">管理账号登录后由服务端确定工作区，业务数据、后台任务和对外凭据按租户隔离。接入方仍须自行验证最终用户与实体 ID 的归属。对外部署时，应启用 HTTPS、保护管理接口，并实施流量限制和安全审计；请保护主密钥文件、数据库和 Redis 的访问权限。</p>
+      <h2>部署与边界</h2>
+      <p class="body-copy">每次请求都重新核对令牌有效期、签发凭据、租户、智能体、命名空间和实体。共享实体的两把密钥分别限流，轮换一把不会让另一把失效。遇到 401 请核对登录态和凭据，遇到 429 按 <code>Retry-After</code> 等待，遇到 409 先核对原请求和待办。确认外部写入前，要求下游支持幂等与结果查询。</p>
+      <p class="body-copy">管理账号登录后由服务端确定工作区，业务数据、后台任务和对外凭据按租户隔离。接入方仍须自行验证最终用户与实体 ID 的归属。对外部署时，应启用 HTTPS、保护管理接口，并实施流量限制和安全审计；请保护主密钥文件、数据库和 Redis 的访问权限。</p>
     </section>
   </div>
 </template>
