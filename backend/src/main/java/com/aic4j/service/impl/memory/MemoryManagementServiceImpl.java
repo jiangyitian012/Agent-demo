@@ -18,7 +18,6 @@ import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Consumer;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
@@ -1353,6 +1352,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * 扫描并处理可运行的记忆抽取任务。
      * 清理过期的待关联上下文，将租约超时的运行任务置为重试，并把过期任务标记为 EXPIRED、清空载荷。
      */
+    @Override
     public void processTasks() {
         LocalDateTime now = LocalDateTime.now();
         deferredContexts.delete(new QueryWrapper<MemoryDeferredContext>().lt("expires_at", now));

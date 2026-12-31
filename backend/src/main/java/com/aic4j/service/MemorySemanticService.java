@@ -85,4 +85,7 @@ public interface MemorySemanticService {
      * @param libraryId 记忆库标识
      */
     void removeLibrary(long libraryId);
+
+    /** 补齐当前租户的长期记忆向量，供语义召回使用。 */
+    void indexMemories();
 }

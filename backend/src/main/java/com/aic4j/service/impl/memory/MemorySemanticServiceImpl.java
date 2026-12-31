@@ -12,7 +12,6 @@ import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -366,6 +365,7 @@ public class MemorySemanticServiceImpl implements MemorySemanticService {
      * 为启用语义检索的记忆库补建向量：每轮每个库最多处理一条缺失或过期的有效记忆。
      * 模型暂时不可用时保留原始记忆，后续调度可再次尝试。
      */
+    @Override
     public void indexMemories() {
         for (MemorySemanticConfig config :
                 configs.selectList(new QueryWrapper<MemorySemanticConfig>().eq("enabled", true))) {

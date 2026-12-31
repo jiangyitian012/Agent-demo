@@ -310,4 +310,7 @@ public interface MemoryManagementService {
     /** 按不可重复的会话轮次提交可写规则的记忆抽取任务，同轮重放时返回已有任务。 */
     List<Map<String, Object>> enqueueTurn(long agentId, String userKey, String sessionId,
             String message, Map<String, String> memoryEntities, List<String> previousUserMessages, String sourceId);
+
+    /** 领取当前租户的记忆抽取任务，按任务所属实体处理写入。 */
+    void processTasks();
 }

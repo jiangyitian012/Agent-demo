@@ -3,10 +3,10 @@ package com.aic4j.config;
 import com.aic4j.entity.Tenant;
 import com.aic4j.mapper.TenantMapper;
 import com.aic4j.security.TenantContext;
-import com.aic4j.service.impl.knowledge.KnowledgeManagementServiceImpl;
+import com.aic4j.service.KnowledgeManagementService;
 import com.aic4j.service.RagImportService;
-import com.aic4j.service.impl.memory.MemoryManagementServiceImpl;
-import com.aic4j.service.impl.memory.MemorySemanticServiceImpl;
+import com.aic4j.service.MemoryManagementService;
+import com.aic4j.service.MemorySemanticService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,63 +15,116 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** 定时任务逐个建立可信租户上下文，异常后清理线程状态。 */
+/**
+ * 分租户调度知识和记忆后台任务。
+ * <p>
+ * 调度线程不携带登录会话。每次调用只绑定一个租户，异常退出时也要释放线程上下文，
+ * 防止下一个任务沿用前一个租户的数据访问范围。
+ */
 @Component
 public class TenantScheduledJobs {
     private static final Logger LOG = LoggerFactory.getLogger(TenantScheduledJobs.class);
+    private static final long PLATFORM_SCOPE = 0L;
+
     private final TenantMapper tenants;
-    private final KnowledgeManagementServiceImpl knowledge;
+    private final KnowledgeManagementService knowledge;
     private final RagImportService imports;
-    private final MemoryManagementServiceImpl memory;
-    private final MemorySemanticServiceImpl semantic;
+    private final MemoryManagementService memory;
+    private final MemorySemanticService semantic;
 
     /**
-     * 创建该组件实例并接收运行所需的依赖对象。
-     * @param tenants 租户主数据，停用时保留原有数据对应的数据访问接口。
-     * @param knowledge 知识库文档、索引与召回管理实现。
-     * @param memory 长期记忆管理、召回与抽取任务实现。
-     * @param semantic 长期记忆向量索引与相关性排序实现。
-     * @param imports 自动文件导入任务服务。
+     * 保留原来的日志标识，避免改包后现有告警无法匹配。
      */
-    public TenantScheduledJobs(TenantMapper tenants, KnowledgeManagementServiceImpl knowledge,
-            MemoryManagementServiceImpl memory, MemorySemanticServiceImpl semantic, RagImportService imports) {
-        this.tenants = tenants; this.knowledge = knowledge; this.memory = memory; this.semantic = semantic;
+    private enum Job {
+        KNOWLEDGE("knowledge"), IMPORT("import"), MEMORY("memory"), SEMANTIC("semantic");
+
+        private final String logName;
+
+        /** @param logName 调度失败日志中的任务类型 */
+        Job(String logName) {
+            this.logName = logName;
+        }
+    }
+
+    /**
+     * 四个任务各走服务接口，共用相同的租户范围和失败处理策略。
+     *
+     * @param tenants 筛选启用的租户
+     * @param knowledge 知识索引任务
+     * @param memory 长期记忆抽取任务
+     * @param semantic 长期记忆向量任务
+     * @param imports 文件解析及导入任务
+     */
+    public TenantScheduledJobs(TenantMapper tenants, KnowledgeManagementService knowledge,
+            MemoryManagementService memory, MemorySemanticService semantic, RagImportService imports) {
+        this.tenants = tenants;
+        this.knowledge = knowledge;
+        this.memory = memory;
+        this.semantic = semantic;
         this.imports = imports;
     }
-    /**
-     * 处理知识库相关数据，并返回处理结果。
-     */
-    @Scheduled(fixedDelay = 4000) public void knowledge() { run("knowledge"); }
 
-    /** 解析和索引分占一个调度线程。大工作簿向量化期间仍可领取其他文件并更新任务状态。 */
+    /** 处理解析完成后已入队的知识索引。 */
     @Scheduled(fixedDelay = 4000)
-    public void parseDocuments() { run("import"); }
-    /**
-     * 处理记忆相关数据，并返回处理结果。
-     */
-    @Scheduled(fixedDelay = 3000) public void memory() { run("memory"); }
-    /**
-     * 处理语义相关数据，并返回处理结果。
-     */
-    @Scheduled(fixedDelay = 12000) public void semantic() { run("semantic"); }
+    public void knowledge() {
+        run(Job.KNOWLEDGE);
+    }
+
+    /** 文件解析独立调度，大文件建立索引时仍可接收其他文件。 */
+    @Scheduled(fixedDelay = 4000)
+    public void parseDocuments() {
+        run(Job.IMPORT);
+    }
+
+    /** 按实体处理图对话提交的长期记忆。 */
+    @Scheduled(fixedDelay = 3000)
+    public void memory() {
+        run(Job.MEMORY);
+    }
+
+    /** 定期补齐尚未向量化的记忆。 */
+    @Scheduled(fixedDelay = 12000)
+    public void semantic() {
+        run(Job.SEMANTIC);
+    }
 
     /**
-     * 执行当前操作并返回处理结果。
-     * @param type 业务类型或筛选类型。
+     * 延续平台历史数据和启用租户的处理顺序。单个租户异常只记录类型，后续租户继续执行。
+     *
+     * @param job 当前调度入口指定的任务
      */
-    private void run(String type) {
-        List<Long> scopes = new ArrayList<Long>(); scopes.add(0L);
-        for (Tenant tenant : tenants.selectList(new QueryWrapper<Tenant>().eq("enabled", true))) scopes.add(tenant.id);
+    private void run(Job job) {
+        List<Long> scopes = new ArrayList<>();
+        scopes.add(PLATFORM_SCOPE);
+        for (Tenant tenant : tenants.selectList(new QueryWrapper<Tenant>().eq("enabled", true))) {
+            scopes.add(tenant.id);
+        }
+
         for (Long scope : scopes) {
-            TenantContext.set(scope);
             try {
-                if ("knowledge".equals(type)) knowledge.processIndexTasks();
-                else if ("import".equals(type)) imports.processTasks();
-                else if ("memory".equals(type)) memory.processTasks();
-                else semantic.indexMemories();
+                TenantContext.set(scope);
+                switch (job) {
+                    case KNOWLEDGE:
+                        knowledge.processIndexTasks();
+                        break;
+                    case IMPORT:
+                        imports.processTasks();
+                        break;
+                    case MEMORY:
+                        memory.processTasks();
+                        break;
+                    case SEMANTIC:
+                        semantic.indexMemories();
+                        break;
+                    default:
+                        throw new IllegalStateException("未登记的后台任务");
+                }
             } catch (Exception error) {
-                LOG.warn("租户后台任务执行失败：tenant={}, type={}, error={}", scope, type, error.getClass().getSimpleName());
-            } finally { TenantContext.clear(); }
+                LOG.warn("租户后台任务执行失败：tenant={}, type={}, error={}",
+                        scope, job.logName, error.getClass().getSimpleName());
+            } finally {
+                TenantContext.clear();
+            }
         }
     }
 }

@@ -341,4 +341,7 @@ public interface KnowledgeManagementService {
      * @return 文件资源列表及分页信息
      */
     Map<String, Object> resources(int page, int size);
+
+    /** 仅处理当前租户待建立的知识索引，发布切换由任务的版本校验决定。 */
+    void processIndexTasks();
 }

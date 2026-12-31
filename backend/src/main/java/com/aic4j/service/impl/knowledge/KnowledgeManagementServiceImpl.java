@@ -24,7 +24,6 @@ import java.time.LocalDateTime;
 import java.util.*;
 import org.apache.tika.Tika;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -1640,6 +1639,7 @@ public class KnowledgeManagementServiceImpl implements KnowledgeManagementServic
      * 校验版本仍为当前发布目标后，按每批 10 条分片生成向量并写入对应 Milvus 集合；
      * 全部完成后事务切换生效版本，失败则隔离当前任务，已被替换的任务标记 SUPERSEDED。
      */
+    @Override
     public void processIndexTasks() {
         recoverInterruptedTasks();
         for (KnowledgeTask task :
