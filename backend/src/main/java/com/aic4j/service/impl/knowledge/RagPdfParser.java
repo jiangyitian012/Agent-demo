@@ -109,24 +109,22 @@ public class RagPdfParser {
             int[] imageCount = new int[] {0};
             try (PDDocument document = PDDocument.load(bytes)) {
                 if (document.getNumberOfPages() != pages) throw new IllegalArgumentException("PDF 页数校验不一致");
-                collect(root.path("kids"), pages, covered, order, imageCount, result, warnings, document, folder, tables, headings);
+                RagPdfLayout layout = RagPdfLayout.inspect(document);
+                // 无效文字层不能同时作为结构化数据源。整页识别一次，避免对同一页面内的装饰图重复 OCR。
+                java.util.Set<Integer> raster = layout.ocrPages(root.path("kids"));
+                collect(root.path("kids"), pages, covered, order, imageCount, result, warnings, document, folder,
+                        tables, headings, raster);
                 // 对版面 SDK 识别成列表或文本段的对齐表格补做坐标检查，保留原有段落作为来源。
-                addBorderless(document, result, tables, warnings, covered, order);
+                if (raster.size() < pages) addBorderless(document, result, tables, warnings, covered, order, raster);
                 collectForm(document, result, order, warnings);
-                for (int page = 1; page <= pages; page++) {
-                    if (covered[page]) continue;
-                    if (++imageCount[0] > MAX_IMAGES) throw new IllegalArgumentException("PDF 图片区域数量超过允许上限");
-                    String text = recognizePage(page, imageCount[0], document, folder);
-                    if (text.isBlank()) throw new IllegalArgumentException("PDF 第" + page + "页无法识别，未切换发布版本");
-                    addBlock(text, "OCR", page, ++order[0], true, result);
-                    addWarning(warnings, "存在无文字层的页面，已整页识别，数字仅供参考。");
-                }
+                recognizeMissing(document, folder, layout, raster, covered, order, result, warnings);
                 // 补识别的页面和表单按原始物理页归位，同一页保持版面 SDK 的阅读顺序。
                 result.sort(new java.util.Comparator<KnowledgeChunkDraft>() {
                     public int compare(KnowledgeChunkDraft left, KnowledgeChunkDraft right) {
                         return Integer.compare(left.sourcePages().get(0), right.sourcePages().get(0));
                     }
                 });
+                result = RagPdfUnits.assemble(result, layout);
             }
             if (result.isEmpty()) throw new IllegalArgumentException("PDF 没有可检索文字");
             return new PdfResult(List.copyOf(result), List.copyOf(warnings), List.copyOf(tables));
@@ -194,12 +192,13 @@ public class RagPdfParser {
      */
     private void collect(JsonNode nodes, int pages, boolean[] covered, int[] order, int[] imageCount,
             List<KnowledgeChunkDraft> result, List<String> warnings, PDDocument document, Path folder,
-            List<RagStructuredTable> tables, RagHeadingPath headings) throws IOException {
+            List<RagStructuredTable> tables, RagHeadingPath headings, java.util.Set<Integer> raster) throws IOException {
         if (!nodes.isArray()) return;
         for (JsonNode node : nodes) {
             String type = node.path("type").asText("");
             int page = node.path("page number").asInt();
             if (page < 1 || page > pages) throw new IllegalArgumentException("PDF 内容缺少可信页码");
+            if (raster.contains(page)) continue;
             int before = result.size();
             if ("image".equals(type)) {
                 if (++imageCount[0] > MAX_IMAGES) throw new IllegalArgumentException("PDF 图片区域数量超过允许上限");
@@ -226,8 +225,8 @@ public class RagPdfParser {
                 addBlock(content, type, page, ++order[0], false, result);
                 headings.attach(result, before);
             } else {
-                collect(node.path("kids"), pages, covered, order, imageCount, result, warnings, document, folder, tables, headings);
-                collect(node.path("list items"), pages, covered, order, imageCount, result, warnings, document, folder, tables, headings);
+                collect(node.path("kids"), pages, covered, order, imageCount, result, warnings, document, folder, tables, headings, raster);
+                collect(node.path("list items"), pages, covered, order, imageCount, result, warnings, document, folder, tables, headings, raster);
             }
         }
     }
@@ -333,6 +332,71 @@ public class RagPdfParser {
     }
 
     /**
+     * 每批最多渲染十个物理页。按页检查像素和整本文档的累计开销，限制临时磁盘占用。
+     * <p>低质量文字层页面不参与精确表格统计。无法识别的页面阻止发布，保留原版本。
+     * @param document 当前打开的 PDF
+     * @param folder 本次解析独占目录
+     * @param layout 文字层版面信息
+     * @param raster 已判定需整页识别的页码
+     * @param covered 已成功处理的页面
+     * @param order 当前物理块编号
+     * @param result 按页追溯的解析结果
+     * @param warnings 去重后的质量提示
+     */
+    private void recognizeMissing(PDDocument document, Path folder, RagPdfLayout layout,
+            java.util.Set<Integer> raster, boolean[] covered, int[] order,
+            List<KnowledgeChunkDraft> result, List<String> warnings) throws IOException {
+        List<Integer> pending = new ArrayList<>();
+        double totalPixels = 0;
+        for (int page = 1; page < covered.length; page++) {
+            if (covered[page] && !raster.contains(page)) continue;
+            PDRectangle crop = document.getPage(page - 1).getCropBox();
+            double pixels = crop.getWidth() * crop.getHeight() * DPI * DPI / (72.0 * 72.0);
+            totalPixels += pixels;
+            if (!(pixels > 0 && pixels <= MAX_PAGE_PIXELS) || totalPixels > 1_200_000_000L)
+                throw new IllegalArgumentException("PDF 页面累计识别开销超过上限，请分卷上传");
+            pending.add(page);
+        }
+        if (pending.isEmpty()) return;
+        addWarning(warnings, "部分页面无可用文字层或字符编码异常，已整页 OCR。数字与罕见字可能有误，识别区域不参与精确统计。");
+        PDFRenderer renderer = new PDFRenderer(document);
+        List<String> recognized = new ArrayList<>();
+        long characters = 0;
+        for (int start = 0; start < pending.size(); start += 10) {
+            Path dir = Files.createDirectory(folder.resolve("pages-" + start));
+            try {
+                List<Path> images = new ArrayList<>();
+                for (int index = start; index < Math.min(start + 10, pending.size()); index++) {
+                    int page = pending.get(index);
+                    Path image = dir.resolve(page + ".png");
+                    BufferedImage rendered = renderer.renderImageWithDPI(page - 1, (float) DPI);
+                    if (!ImageIO.write(rendered, "png", image.toFile())) throw new IOException("PDF 页面渲染失败");
+                    images.add(image);
+                }
+                List<String> texts = ocr.recognize(images, dir);
+                for (int i = 0; i < texts.size(); i++) {
+                    int page = pending.get(start + i);
+                    if (texts.get(i).isBlank()) throw new IllegalArgumentException("PDF 第" + page + "页无法识别，未切换发布版本");
+                    characters += texts.get(i).length();
+                    if (characters > 8_000_000) throw new IllegalArgumentException("PDF 识别文字超过分析上限");
+                    layout.observe(page, texts.get(i));
+                    recognized.add(texts.get(i));
+                }
+            } finally {
+                cleanOwnDirectory(dir);
+            }
+        }
+        // 先统计全书，再切回每一页。第一批和最后一批使用相同的版式证据。
+        for (int i = 0; i < pending.size(); i++) {
+            int page = pending.get(i);
+            for (RagPdfLayout.Block block : layout.blocks(page, recognized.get(i))) {
+                addBlock(block.text(), block.heading() ? "OCR_HEADING" : "OCR_BODY",
+                        page, ++order[0], true, result);
+            }
+        }
+    }
+
+    /**
      * 按坐标恢复无边框表格，并保持语义分片与结构快照的行列顺序一致。
      * <p>重复表头可能是跨页续表，无法判断时保留各页，不用其中一页代表整表。
      *
@@ -344,8 +408,8 @@ public class RagPdfParser {
      * @param order 文档中唯一的块序号
      */
     private void addBorderless(PDDocument document, List<KnowledgeChunkDraft> result, List<RagStructuredTable> tables,
-            List<String> warnings, boolean[] covered, int[] order) throws IOException {
-        var nativeTables = new java.util.HashSet<Integer>();
+            List<String> warnings, boolean[] covered, int[] order, java.util.Set<Integer> raster) throws IOException {
+        var nativeTables = new java.util.HashSet<Integer>(raster);
         for (var part : result) {
             if ("PDF_TABLE_ROW".equals(part.chunkType())) nativeTables.addAll(part.sourcePages());
         }

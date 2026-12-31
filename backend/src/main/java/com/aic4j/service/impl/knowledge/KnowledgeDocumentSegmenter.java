@@ -24,15 +24,11 @@ final class KnowledgeDocumentSegmenter {
     private static final Pattern CLAUSE = Pattern.compile("^(?:第\\s*[0-9一二三四五六七八九十百千]+\\s*[章节条]|\\d+(?:\\.\\d+){1,4}\\s+).*");
     private static final Pattern NUMBERED_HEADING = Pattern.compile("^(\\d+(?:\\.\\d+){1,4})\\s+.*");
     private static final Pattern QUESTION = Pattern.compile("^(?:Q\\d*[.、:：]|问[：:]|问题[：:]).+|^.{2,120}[？?]$");
-    private static final Pattern LABEL = Pattern.compile("^(?:主料|配料|辅料|调料|原料|食材|材料|烹制方法|烹饪方法|制作方法|做法|步骤|特点|说明|简介|备注|提示|注意事项|基本信息|主要参数|技术参数|适用范围|ingredients|method|steps|description)[：:]?$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern LABEL_LINE = Pattern.compile("^(?:主料|配料|辅料|调料|原料|食材|材料|名称|编号|问题|回答|ingredients|name)\\s*[:：\\s].+", Pattern.CASE_INSENSITIVE);
-    // OCR 可能把页边的时间、份数或温度误标为标题；这些值不能单独构成条目。
+    // 字段标记采用短字段名、分隔符和后续值的结构，避免依赖某本书的领域词表。
+    private static final Pattern LABEL = Pattern.compile("^[\\p{L}_]{1,18}[:：]$");
+    private static final Pattern LABEL_LINE = Pattern.compile("^[\\p{L}_]{1,16}(?:\\s*[:：]\\s*|\\s+).+");
     private static final Pattern METADATA = Pattern.compile(
-            "^(?:(?:时间|时长|用时|耗时|准备时间|制作时间|烹饪时间|操作难度|难度|温度|份数|人数|"
-                    + "duration|time|servings|temperature)[:：]?[0-9０-９一二三四五六七八九十两零半].{0,28}"
-                    + "|[0-9０-９一二三四五六七八九十两]+(?:人份|份|人)"
-                    + "|(?:大火|中火|小火)(?:操作难度[0-9０-９一二三四五六七八九十]+)?)$",
-            Pattern.CASE_INSENSITIVE);
+            "^(?:\\p{N}{1,5}\\p{L}{1,5}|\\p{L}{1,9}[:：]?\\p{N}{1,5}\\p{L}{0,5}(?:\\p{N}{1,4}\\p{L}{1,3})?)$");
     private static final Pattern BARE_PAGE = Pattern.compile("^\\d{1,4}$");
     private static final String BOUNDARIES = "\n。！？.!?；;";
 
@@ -128,10 +124,15 @@ final class KnowledgeDocumentSegmenter {
             boolean question = QUESTION.matcher(heading).matches();
             boolean plainEntry = !markdownHeading && "ENTRY".equals(strategy)
                     && plainTitle(lines, index, heading);
-            boolean subheading = LABEL.matcher(heading).matches() || isMetadata(heading);
+            // 字段之后出现的简短操作小节属于当前主体，例如技术手册中的“安装步骤”。
+            boolean procedure = current != null && current.sawField
+                    && heading.matches("^.{0,8}(?:方法|流程|步骤|说明|参数|条件|注意事项)$");
+            boolean subheading = LABEL.matcher(heading).matches() || procedure
+                    || (isMetadata(heading) && !markdownTitleWithBody(lines, index));
             // 重复出现的普通标题可能是版式字段或误识别，避免直接把每次出现都当成新条目。
             Integer seen = headingCounts.get(heading.toLowerCase(Locale.ROOT));
-            if (seen != null && seen > 1 && !clause && !question) {
+            if (seen != null && seen > 1 && !clause && !question
+                    && !markdownTitleWithBody(lines, index)) {
                 if (!subheading && current != null) current.needsReview = true;
                 subheading = true;
             }
@@ -143,16 +144,18 @@ final class KnowledgeDocumentSegmenter {
                 boundary = !child && (clause || (markdownHeading && !subheading && (current == null || level <= current.level)));
             }
             else boundary = (markdownHeading && !subheading && (current == null || level <= current.level)) || plainEntry;
-            if (current != null && heading.equals(current.title) && markdownHeading) boundary = false;
+            if (current != null && heading.equals(current.title) && markdownHeading
+                    && !markdownTitleWithBody(lines, index)) boundary = false;
             if (boundary) {
                 boundaries++;
                 if (current != null && current.hasText()) units.add(current.build(units.size() + 1));
-                current = new Builder(heading, level == 0 ? 1 : level, plainEntry);
+                current = new Builder(heading, level == 0 ? Integer.MAX_VALUE : level, plainEntry);
                 current.append(line, page);
                 crossedPage = false;
                 continue;
             }
-            if (current == null) current = new Builder("未识别标题的内容", 1, true);
+            // 前言没有真实标题层级，不能阻止随后出现的二级或更深标题开启独立条目。
+            if (current == null) current = new Builder("未识别标题的内容", Integer.MAX_VALUE, true);
             if (isMetadata(heading) && current.sawField) {
                 // 已进入正文后又出现版面注记，可能漏识别了下一条标题；不得悄悄标为可靠。
                 current.needsReview = true;
@@ -231,6 +234,23 @@ final class KnowledgeDocumentSegmenter {
     }
 
     /**
+     * 短数字标题后若紧接普通叙述，允许其作为标题。若后面还有数值旁注或字段行，
+     * 则依旧按元数据处理，避免把图例、时间和数量拆成独立条目。
+     * @param lines 已统一换行的正文
+     * @param index 当前行号
+     * @return 下一行是否有独立的连续说明
+     */
+    private static boolean markdownTitleWithBody(String[] lines, int index) {
+        for (int next = index + 1; next < lines.length && next <= index + 4; next++) {
+            String value = lines[next].strip();
+            if (value.isEmpty()) continue;
+            return !value.startsWith("#") && !LABEL_LINE.matcher(value).matches()
+                    && !value.matches("^[\\p{N}①-⑳].*") && !isMetadata(value);
+        }
+        return false;
+    }
+
+    /**
      * 根据标题长度、标点、元数据特征及后续文本，判断普通文本行是否可能是条目标题。
      *
      * @param lines 文档的全部文本行
@@ -258,7 +278,8 @@ final class KnowledgeDocumentSegmenter {
      * @return 返回校验结果；true 表示条件满足，false 表示条件不满足。
      */
     private static boolean isMetadata(String value) {
-        return METADATA.matcher(value.replaceAll("\\s+", "")).matches();
+        return !CLAUSE.matcher(value).matches() && !BARE_PAGE.matcher(value).matches()
+                && METADATA.matcher(value.replaceAll("\\s+", "")).matches();
     }
 
     /**
@@ -432,7 +453,7 @@ final class KnowledgeDocumentSegmenter {
                 String piece = content.substring(start, end).trim();
                 List<String> path = new ArrayList<String>();
                 if (!title.isBlank()) path.add(title);
-                result.add(new KnowledgeChunkDraft((prefix + piece).trim(), List.copyOf(path), "UNIT",
+                result.add(new KnowledgeChunkDraft((piece.startsWith(prefix) ? piece : prefix + piece).trim(), List.copyOf(path), "UNIT",
                         unitNo, unitNo, unit.key(), title, content, unit.pages(), unit.needsReview()));
                 if (end >= content.length()) break;
                 int next = Math.max(start + 1, end - Math.min(overlap, budget - 1));

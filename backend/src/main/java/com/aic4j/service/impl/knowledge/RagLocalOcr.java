@@ -35,20 +35,37 @@ public class RagLocalOcr {
      * @throws IOException 工作进程失败、超时或返回结果缺失时抛出
      */
     public List<String> recognize(List<Path> images, Path taskDirectory) throws IOException {
-        if (images.size() == 1) {
-            Path image = images.get(0).toRealPath();
-            if (!image.startsWith(taskDirectory.toRealPath())) throw new IllegalArgumentException("图片不属于当前任务");
-            String hash = progress.key(image);
-            String cached = progress.find(hash);
-            if (cached != null) return List.of(cached);
-            List<String> recognized = runBatch(images, taskDirectory, 0);
-            progress.save(hash, recognized.get(0));
-            return recognized;
-        }
-        List<String> result = new ArrayList<String>();
+        List<String> result = new ArrayList<>();
         for (int start = 0; start < images.size(); start += MAX_BATCH) {
             int end = Math.min(start + MAX_BATCH, images.size());
-            result.addAll(runBatch(images.subList(start, end), taskDirectory, start));
+            List<Path> pending = new ArrayList<>();
+            List<String> keys = new ArrayList<>();
+            java.util.Map<String, Integer> offsets = new java.util.HashMap<>();
+            List<Integer> slots = new ArrayList<>();
+            // 断点键仅在当前租户的当前任务生效。即使批次断点命中不连续，也按原页序回填。
+            for (Path item : images.subList(start, end)) {
+                Path image = item.toRealPath();
+                if (!image.startsWith(taskDirectory.toRealPath())) throw new IllegalArgumentException("图片不属于当前任务");
+                String hash = progress.key(image);
+                String cached = progress.find(hash);
+                result.add(cached);
+                if (cached != null) {
+                    slots.add(-1);
+                    continue;
+                }
+                if (hash.isEmpty() || !offsets.containsKey(hash)) {
+                    offsets.put(hash, pending.size());
+                    pending.add(image);
+                    keys.add(hash);
+                }
+                slots.add(offsets.get(hash));
+            }
+            if (pending.isEmpty()) continue;
+            List<String> recognized = runBatch(pending, taskDirectory, start);
+            for (int i = 0; i < keys.size(); i++) progress.save(keys.get(i), recognized.get(i));
+            for (int i = 0; i < slots.size(); i++) {
+                if (slots.get(i) >= 0) result.set(start + i, recognized.get(slots.get(i)));
+            }
         }
         return result;
     }
