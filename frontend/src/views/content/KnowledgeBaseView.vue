@@ -4,7 +4,8 @@ const allowed = useProductAccess();
 import { computed, onMounted, reactive, ref } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import type { TableColumnsType } from 'ant-design-vue';
-import { ArrowLeftOutlined, DeleteOutlined, EditOutlined, PlusOutlined, SearchOutlined, } from '@ant-design/icons-vue';
+import LibraryHeader from './LibraryHeader.vue';
+import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue';
 import { createKnowledgeBase, deleteKnowledgeBase, updateKnowledgeBase, updateKnowledgeStatus, } from '@/services/knowledge';
 import { queryStoreInstances } from '@/services/storage';
 import { http } from '@/services/request';
@@ -93,14 +94,14 @@ const businessScopeOptions = computed(function () {
 });
 
 const knowledgeColumns: TableColumnsType = [
-    { title: '知识库', dataIndex: 'knowledgeName', width: 260, fixed: 'left' },
-    { title: '编码', dataIndex: 'knowledgeCode', width: 180 },
-    { title: '使用范围', dataIndex: 'businessScope', width: 120 },
-    { title: '文档数', dataIndex: 'documentCount', width: 100 },
-    { title: '引用数', dataIndex: 'activeAgentCount', width: 120 },
-    { title: '状态', dataIndex: 'status', width: 100 },
+    { title: '知识库', dataIndex: 'knowledgeName', width: 215, fixed: 'left' },
+    { title: '编码', dataIndex: 'knowledgeCode' },
+    { title: '使用范围', dataIndex: 'businessScope', width: 110 },
+    { title: '文档数', dataIndex: 'documentCount', width: 85 },
+    { title: '引用数', dataIndex: 'activeAgentCount', width: 110 },
+    { title: '状态', dataIndex: 'status', width: 98 },
     { title: '更新时间', dataIndex: 'updatedAt', width: 180 },
-    { title: '操作', key: 'operation', width: 280, fixed: 'right', align: 'right' },
+    { title: '操作', key: 'operation', width: 218, fixed: 'right', align: 'right' },
 ];
 const activeTabProxy = computed({
     get: function () {
@@ -267,69 +268,58 @@ onMounted(async function () {
 </script>
 
 <template>
-  <div class="knowledge-page">
-    <section class="knowledge-header">
-      <div class="page-title">
-        <a-button v-if="selectedKnowledge" class="page-back" type="text" @click="backToKnowledgeList">
-          <template #icon>
-            <ArrowLeftOutlined />
-          </template>
+  <div class="knowledge-page library-page">
+    <LibraryHeader kind="knowledge" :title="selectedKnowledge?.knowledgeName || '知识库'"
+      :back-label="selectedKnowledge ? '返回知识库' : undefined" docs-label="查看使用文档" @back="backToKnowledgeList">
+      <template v-if="selectedKnowledge">
+        <span>{{ selectedKnowledge.knowledgeCode }}</span>
+        <a-tag :color="knowledgeStatusColor(KNOWLEDGE_DICT.knowledgeStatus, selectedKnowledge.status)">
+          {{ knowledgeStatusLabel(KNOWLEDGE_DICT.knowledgeStatus, selectedKnowledge.status) }}
+        </a-tag>
+      </template>
+      <span v-else>上传资料、调试检索效果，启用后可供智能体引用。</span>
+      <template #action>
+        <a-button v-if="!selectedKnowledge && allowed('ai:knowledge:api:create')" type="primary" @click="openCreateKnowledge">
+          <template #icon><PlusOutlined aria-hidden="true" /></template>新增知识库
         </a-button>
-        <div>
-          <h1>{{ selectedKnowledge ? selectedKnowledge.knowledgeName : '知识库' }}</h1>
-          <p v-if="selectedKnowledge">
-            {{ selectedKnowledge.knowledgeCode }} · {{ knowledgeStatusLabel(KNOWLEDGE_DICT.knowledgeStatus, selectedKnowledge.status) }}
-          </p>
-          <p v-else>维护可召回的内容资产，智能体工作台只绑定已启用知识库。 <router-link to="/docs">查看使用文档</router-link></p>
-        </div>
-      </div>
-      <a-button v-if="(!selectedKnowledge) && allowed('ai:knowledge:api:create')" type="primary" @click="openCreateKnowledge">
-        <template #icon>
-          <PlusOutlined />
-        </template>
-        新增知识库
-      </a-button>
-      <a-button v-else-if="selectedKnowledge && allowed('ai:knowledge:api:create')" type="primary" @click="documentTabRef?.openUploadWizard()">
-        <template #icon>
-          <PlusOutlined />
-        </template>
-        新增知识
-      </a-button>
-    </section>
-
-    <section v-if="!selectedKnowledge" class="knowledge-toolbar">
-      <a-input v-model:value="query.keyword" class="toolbar-search" placeholder="搜索知识库名称 / 编码 / 描述" allow-clear @pressEnter="loadKnowledgeBases">
-        <template #prefix>
-          <SearchOutlined />
-        </template>
-      </a-input>
-      <a-select v-model:value="query.status" class="toolbar-select" :options="knowledgeStatusFilterOptions" />
-      <a-button type="primary" @click="loadKnowledgeBases">搜索</a-button>
-      <a-button @click="resetQuery">重置</a-button>
-    </section>
+        <a-button v-else-if="selectedKnowledge && allowed('ai:knowledge:api:create')" type="primary" @click="documentTabRef?.openUploadWizard()">
+          <template #icon><PlusOutlined aria-hidden="true" /></template>新增知识
+        </a-button>
+      </template>
+    </LibraryHeader>
 
     <section class="knowledge-layout">
-      <div v-if="!selectedKnowledge" class="knowledge-list-panel">
+      <div v-if="!selectedKnowledge" class="knowledge-list-panel library-panel">
+        <div class="knowledge-toolbar library-bar">
+          <a-input v-model:value="query.keyword" class="toolbar-search" placeholder="搜索知识库名称、编码或描述" allow-clear @pressEnter="loadKnowledgeBases">
+            <template #prefix><SearchOutlined aria-hidden="true" /></template>
+          </a-input>
+          <a-select v-model:value="query.status" aria-label="知识库状态" class="toolbar-select" :options="knowledgeStatusFilterOptions" />
+          <a-button type="primary" @click="loadKnowledgeBases">搜索</a-button>
+          <a-button @click="resetQuery">重置</a-button>
+        </div>
         <a-table
+          class="library-table"
           row-key="knowledgeId"
           :columns="knowledgeColumns"
           :data-source="knowledgeList"
           :loading="loading"
           :pagination="{ pageSize: 8, showSizeChanger: false }"
-          :scroll="{ x: 1280 }"
+          :scroll="{ x: 1150 }"
           :row-class-name="knowledgeRowClassName"
           @row="knowledgeRow"
         >
           <template #emptyText>
-            <a-empty description="暂无知识库，请新增真实知识库后再绑定到智能体" />
+            <a-empty v-if="query.keyword || query.status" description="没有符合条件的知识库，试试其他关键词或重置筛选。" />
+            <a-empty v-else :description="allowed('ai:knowledge:api:create') ? '还没有知识库。点击“新增知识库”，开始整理资料。' : '暂无可查看的知识库'" />
           </template>
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.dataIndex === 'knowledgeName'">
-                <div class="main-cell">
-                <button class="knowledge-name-button" type="button" @click.stop="selectKnowledge(record)">
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.dataIndex === 'knowledgeName'">
+              <div class="main-cell">
+                <button class="knowledge-name-button library-name" type="button" @click.stop="selectKnowledge(record)">
                   {{ record.knowledgeName }}
                 </button>
-                <span>{{ record.description || '暂无描述' }}</span>
+                <span v-if="record.description" :title="record.description">{{ record.description }}</span>
               </div>
             </template>
             <template v-else-if="column.dataIndex === 'businessScope'">
@@ -347,14 +337,11 @@ onMounted(async function () {
               {{ formatDateTime(record.updatedAt) }}
             </template>
             <template v-else-if="column.key === 'operation'">
-              <a-space @click.stop>
-                <a-button type="primary" size="small" @click="selectKnowledge(record)">
+              <a-space class="row-actions" :size="4" @click.stop>
+                <a-button type="link" size="small" @click="selectKnowledge(record)">
                   进入
                 </a-button>
-                <a-button v-if="allowed('ai:knowledge:api:update')" size="small" @click="openEditKnowledge(record)">
-                  <template #icon>
-                    <EditOutlined />
-                  </template>
+                <a-button v-if="allowed('ai:knowledge:api:update')" type="link" size="small" @click="openEditKnowledge(record)">
                   编辑
                 </a-button>
                 <a-popconfirm v-if="allowed('ai:knowledge:api:update')"
@@ -363,14 +350,11 @@ onMounted(async function () {
                   cancel-text="取消"
                   @confirm="toggleKnowledgeStatus(record)"
                 >
-                  <a-button size="small">
+                  <a-button type="link" size="small">
                     {{ record.status === 'ACTIVE' ? '停用' : '启用' }}
                   </a-button>
                 </a-popconfirm>
-                <a-button v-if="allowed('ai:knowledge:api:delete')" size="small" danger @click="confirmDeleteKnowledge(record)">
-                  <template #icon>
-                    <DeleteOutlined />
-                  </template>
+                <a-button v-if="allowed('ai:knowledge:api:delete')" type="link" size="small" danger @click="confirmDeleteKnowledge(record)">
                   删除
                 </a-button>
               </a-space>
@@ -379,7 +363,7 @@ onMounted(async function () {
         </a-table>
       </div>
 
-      <div v-else class="knowledge-detail-panel">
+      <div v-else class="knowledge-detail-panel library-panel">
         <template v-if="selectedKnowledge">
           <a-tabs v-model:activeKey="activeTabProxy">
             <a-tab-pane key="documents" tab="原始文档">
@@ -436,8 +420,6 @@ onMounted(async function () {
               <a-select-option v-for="item in businessScopeOptions" :key="item.value" :value="item.value">{{ item.label }}</a-select-option>
             </a-select>
           </a-form-item>
-        </div>
-        <div class="two-col">
           <a-form-item label="向量实例">
             <a-select
               v-model:value="knowledgeForm.vectorInstanceId"
@@ -474,136 +456,18 @@ onMounted(async function () {
 </template>
 
 <style scoped>
-.knowledge-page {
-  min-height: calc(100vh - 96px);
-  padding: 24px 24px 44px;
-  background: var(--aic-surface-muted);
-  color: var(--aic-text);
-}
-
-.knowledge-header,
-.knowledge-toolbar,
-.knowledge-list-panel,
-.knowledge-detail-panel {
-  background: var(--aic-surface);
-}
-
-.knowledge-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  padding: 28px 32px;
-  border-bottom: 1px solid var(--aic-border);
-}
-
-.page-title {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-}
-
-.page-back {
-  margin-top: 2px;
-  color: var(--aic-primary);
-}
-
-.page-title h1 {
-  margin: 0 0 8px;
-  font-size: 24px;
-  font-weight: 600;
-}
-
-.page-title p,
-.main-cell span {
-  margin: 0;
-  color: var(--aic-text-secondary);
-}
-
-.knowledge-toolbar {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 16px 32px;
-  border-bottom: 1px solid var(--aic-border);
-}
-
-.toolbar-search {
-  width: 360px;
-}
-
-.toolbar-select {
-  width: 160px;
-}
-
-.knowledge-layout {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 16px;
-  margin-top: 16px;
-}
-
-.knowledge-list-panel,
-.knowledge-detail-panel {
-  min-width: 0;
-  padding: 18px 24px 24px;
-}
-
-.knowledge-detail-panel {
-  min-height: 320px;
-}
-
-.main-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.knowledge-name-button {
-  width: fit-content;
-  max-width: 100%;
-  padding: 0;
-  color: var(--aic-text);
-  font: inherit;
-  font-weight: 600;
-  text-align: left;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-
-.knowledge-name-button:hover {
-  color: var(--aic-primary);
-}
-
-.two-col {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-:deep(.selected-row > td) {
-  background: #f0f6ff !important;
-}
-
-@media (max-width: 768px) {
-  .knowledge-page {
-    padding: 20px 16px 36px;
-  }
-
-  .knowledge-header,
-  .knowledge-toolbar {
-    padding-right: 18px;
-    padding-left: 18px;
-  }
-
-  .knowledge-header,
-  .knowledge-toolbar {
-    flex-wrap: wrap;
-  }
-
-  .toolbar-search,
-  .toolbar-select {
-    width: 100%;
-  }
+.toolbar-search { width: min(360px, 100%); }
+.toolbar-search :deep(.anticon) { color: var(--aic-text-muted); }
+.toolbar-select { width: 154px; }
+.knowledge-detail-panel { min-height: 320px; }
+.knowledge-detail-panel :deep(.ant-tabs-tab) { padding: 6px 0 15px; }
+.main-cell { display: flex; flex-direction: column; gap: 5px; }
+.main-cell span { color: var(--aic-text-muted); font-size: 13px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 16px; }
+:deep(.selected-row > td) { background: var(--aic-primary-soft); }
+@media (max-width: 760px) {
+  .toolbar-search { width: 100%; }
+  .toolbar-select { flex: 1 1 100px; }
+  .two-col { grid-template-columns: 1fr; }
 }
 </style>

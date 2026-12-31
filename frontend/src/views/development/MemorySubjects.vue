@@ -47,6 +47,9 @@ onMounted(function () { void load(); });
   <a-alert v-if="error" type="error" :message="error" show-icon class="subject-notice" />
   <a-table v-else class="subject-table" :columns="columns" :data-source="rows" :loading="loading" row-key="userId"
     :scroll="{ x: 720 }" :pagination="{ current: page, pageSize: 20, total, showSizeChanger: false, onChange: load }">
+    <template #emptyText>
+      <a-empty :description="keyword ? '没有匹配的实体，请核对 ID 的大小写和空格。' : '暂无实体长期记忆，记忆写入后会按实体显示。'" />
+    </template>
     <template #bodyCell="{ column, record }">
       <template v-if="column.key === 'userId'">
         <a-tooltip :title="record.displayUserId || record.userId"><a class="subject-id" @click="openUser(record)">{{ record.displayUserId || record.userId }}</a></a-tooltip><div>{{ record.sourceName || '本地' }}</div>
@@ -55,7 +58,7 @@ onMounted(function () { void load(); });
       <template v-else-if="column.key === 'action'"><a-button type="link" size="small" @click="openUser(record)">查看长期记忆</a-button></template>
     </template>
   </a-table>
-  <a-drawer :open="detailOpen" :width="1080" :title="`实体 ${selectedLabel} 的长期记忆`" destroy-on-close @close="closeDetails">
+  <a-drawer :open="detailOpen" width="min(1080px, 100vw)" :title="`实体 ${selectedLabel} 的长期记忆`" destroy-on-close @close="closeDetails">
     <MemoryEntries v-if="detailOpen" :library-id="libraryId" :rules="rules" :initial-user-id="selectedUser" />
   </a-drawer>
 </template>

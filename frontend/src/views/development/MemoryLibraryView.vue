@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { HistoryOutlined, PlusOutlined, ProfileOutlined, SearchOutlined, SettingOutlined, TeamOutlined } from '@ant-design/icons-vue';
+import LibraryHeader from '../content/LibraryHeader.vue';
 import MemoryEntries from './MemoryEntries.vue';
 import MemoryAudit from './MemoryAudit.vue';
 import MemoryTasks from './MemoryTasks.vue';
@@ -69,13 +71,13 @@ const libraryColumns = [
     { title: '记忆库名称', dataIndex: 'name', key: 'name' },
     { title: '描述', dataIndex: 'description', key: 'description' },
     { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 190, customRender: function (cell: { text: string }) { return formatDateTime(cell.text); } },
-    { title: '操作', key: 'action', width: 200 },
+    { title: '操作', key: 'action', width: 205, align: 'right' as const },
 ];
 const ruleColumns = [
     { title: '规则名称', dataIndex: 'name', key: 'name' },
     { title: '描述', dataIndex: 'description', key: 'description' },
     { title: '配置', key: 'config', width: 190 },
-    { title: '操作', key: 'action', width: 140 },
+    { title: '操作', key: 'action', width: 140, align: 'right' as const },
 ];
 const fieldColumns = [
     { title: '字段编码', key: 'code', width: 160 },
@@ -283,33 +285,55 @@ onMounted(function () { void loadPage(); });
 </script>
 
 <template>
-  <div class="memory-page">
-    <a-page-header :title="selected ? selected.name : '记忆库'" :sub-title="selected ? '规则配置' : '管理记忆库与记忆规则'" @back="backToLibraries" :back-icon="selected ? undefined : false">
-      <template #extra><a-space><router-link to="/docs">使用文档</router-link></a-space></template>
-    </a-page-header>
-    <a-alert type="info" show-icon class="notice" message="智能体挂载后可按规则记录事实、事件、用户画像和明确提供的可复用方法。" />
+  <div class="memory-page library-page">
+    <LibraryHeader kind="memory" :title="selected ? selected.name : '记忆库'"
+      :back-label="selected ? '返回记忆库' : undefined" docs-label="使用文档" @back="backToLibraries">
+      <span v-if="selected">{{ selected.description || '配置记忆规则，决定智能体为每个实体保留哪些信息。' }}</span>
+      <span v-else>智能体挂载后，可按实体记录事实、事件、用户画像和可复用的方法。</span>
+      <template #action>
+        <a-button v-if="canManage && !selected" type="primary" @click="openLibrary()">
+          <template #icon><PlusOutlined aria-hidden="true" /></template>新建记忆库
+        </a-button>
+        <a-button v-else-if="canManage" type="primary" @click="subjectsOpen = true">
+          <template #icon><TeamOutlined aria-hidden="true" /></template>实体长期记忆
+        </a-button>
+      </template>
+    </LibraryHeader>
     <a-alert v-if="loadError" type="error" class="notice" show-icon :message="loadError">
       <template #action><a-button size="small" @click="loadPage">重试</a-button></template>
     </a-alert>
-    <a-card v-if="!selected" :bordered="false">
-      <div class="toolbar"><span>记忆库列表</span><a-button v-if="canManage" type="primary" @click="openLibrary()">新建记忆库</a-button></div>
-      <a-table v-if="!loadError" :columns="libraryColumns" :data-source="libraries" row-key="libraryId" :loading="loading"
+    <a-card v-if="!selected" class="library-panel" :bordered="false">
+      <div class="library-bar"><h2>记忆库列表</h2><small v-if="!loading && !loadError">共 {{ total }} 个</small></div>
+      <a-table v-if="!loadError" class="library-table" :columns="libraryColumns" :data-source="libraries"
+        row-key="libraryId" :loading="loading" :scroll="{ x: 850 }"
         :pagination="{ current: page, pageSize, total, showSizeChanger: true, onChange: changeLibraryPage }">
+        <template #emptyText>
+          <a-empty :description="canManage ? '还没有记忆库。点击“新建记忆库”，为智能体配置记忆规则。' : '暂无可查看的记忆库'" />
+        </template>
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'name'"><a @click="selectLibrary(record)">{{ record.name }}</a><div class="resource-id">ID <a-typography-text copyable>{{ record.libraryId }}</a-typography-text></div></template>
-          <template v-else-if="column.key === 'action'"><a-space><a @click="selectLibrary(record)">规则配置</a><a v-if="canManage" @click="openLibrary(record)">编辑</a><a v-if="canManage" @click="removeLibrary(record)">删除</a></a-space></template>
+          <template v-if="column.key === 'name'">
+            <button class="library-name" type="button" @click="selectLibrary(record)">{{ record.name }}</button>
+            <div class="resource-id">ID <a-typography-text copyable>{{ record.libraryId }}</a-typography-text></div>
+          </template>
+          <template v-else-if="column.key === 'description'">{{ record.description || '—' }}</template>
+          <template v-else-if="column.key === 'action'">
+            <a-space class="row-actions" :size="6">
+              <a-button type="link" size="small" @click="selectLibrary(record)">规则配置</a-button>
+              <a-button v-if="canManage" type="link" size="small" @click="openLibrary(record)">编辑</a-button>
+              <a-button v-if="canManage" type="link" size="small" danger @click="removeLibrary(record)">删除</a-button>
+            </a-space>
+          </template>
         </template>
       </a-table>
     </a-card>
-    <a-card v-else :bordered="false">
-      <div v-if="canManage" class="toolbar">
-        <span>记忆规则</span>
-        <a-space>
-          <a-button @click="tasksOpen = true">抽取任务</a-button>
-          <a-button type="primary" ghost @click="subjectsOpen = true">实体长期记忆</a-button>
-          <a-button @click="openSemantic">语义检索配置</a-button>
-          <a-button @click="auditOpen = true">记忆变更记录</a-button>
-          <a-button @click="entriesOpen = true">记忆详情与检索</a-button>
+    <a-card v-else class="library-panel" :bordered="false">
+      <div class="library-bar rule-header">
+        <h2>记忆规则</h2>
+        <a-space v-if="canManage" wrap>
+          <a-button @click="entriesOpen = true"><template #icon><SearchOutlined aria-hidden="true" /></template>记忆详情与检索</a-button>
+          <a-button @click="tasksOpen = true"><template #icon><ProfileOutlined aria-hidden="true" /></template>抽取任务</a-button>
+          <a-button @click="openSemantic"><template #icon><SettingOutlined aria-hidden="true" /></template>语义检索配置</a-button>
+          <a-button @click="auditOpen = true"><template #icon><HistoryOutlined aria-hidden="true" /></template>记忆变更记录</a-button>
         </a-space>
       </div>
       <a-modal v-model:open="semanticOpen" title="记忆语义检索" :confirm-loading="semanticSaving" :ok-button-props="{ disabled: semanticLoading }" @ok="persistSemantic">
@@ -324,21 +348,35 @@ onMounted(function () { void loadPage(); });
           <p v-if="semanticForm.enabled">已索引 {{ semanticForm.indexedCount }} / {{ semanticForm.eligibleCount }} 条有效记忆；索引尚未就绪时使用文本匹配。</p>
         </a-spin>
       </a-modal>
-      <a-drawer v-if="canManage" v-model:open="entriesOpen" :width="1080" title="记忆详情与检索" destroy-on-close>
+      <a-drawer v-if="canManage" v-model:open="entriesOpen" width="min(1080px, 100vw)" title="记忆详情与检索" destroy-on-close>
         <MemoryEntries v-if="entriesOpen" :library-id="selected.libraryId" :rules="rules" />
       </a-drawer>
-      <a-drawer v-if="canManage" v-model:open="subjectsOpen" :width="1000" title="实体长期记忆" destroy-on-close>
+      <a-drawer v-if="canManage" v-model:open="subjectsOpen" width="min(1000px, 100vw)" title="实体长期记忆" destroy-on-close>
         <MemorySubjects v-if="subjectsOpen" :library-id="selected.libraryId" :rules="rules" />
       </a-drawer>
-      <a-drawer v-if="canManage" v-model:open="tasksOpen" :width="1080" title="记忆抽取任务" destroy-on-close>
+      <a-drawer v-if="canManage" v-model:open="tasksOpen" width="min(1080px, 100vw)" title="记忆抽取任务" destroy-on-close>
         <MemoryTasks v-if="tasksOpen" :library-id="selected.libraryId" :rules="rules" />
       </a-drawer>
-      <a-drawer v-if="canManage" v-model:open="auditOpen" :width="1080" title="记忆变更记录" destroy-on-close>
+      <a-drawer v-if="canManage" v-model:open="auditOpen" width="min(1080px, 100vw)" title="记忆变更记录" destroy-on-close>
         <MemoryAudit v-if="auditOpen" :library-id="selected.libraryId" />
       </a-drawer>
-      <a-tabs v-model:active-key="ruleType"><a-tab-pane key="FACT" tab="事实与事件" /><a-tab-pane key="PROFILE" tab="用户画像" /><a-tab-pane key="SKILL" tab="技能记忆" /></a-tabs>
-      <div class="toolbar"><span>{{ typeNames[ruleType] }}规则</span><a-button v-if="canManage" type="primary" @click="openRule()">添加规则</a-button></div>
-      <a-table v-if="!loadError" class="rule-table" :columns="ruleColumns" :data-source="visibleRules" row-key="ruleId" :loading="loading" :scroll="{ x: 760 }">
+      <a-tabs v-model:active-key="ruleType">
+        <a-tab-pane key="FACT" tab="事实与事件" />
+        <a-tab-pane key="PROFILE" tab="用户画像" />
+        <a-tab-pane key="SKILL" tab="技能记忆" />
+      </a-tabs>
+      <div class="library-bar rule-summary">
+        <p v-if="ruleType === 'FACT'">提取用户明确表达的事实，关联同一事件的后续变化。</p>
+        <p v-else-if="ruleType === 'PROFILE'">用自定义字段记录用户的偏好与属性，可为字段指定单值或多值。</p>
+        <p v-else>记录用户明确提供的操作步骤和可复用的方法。</p>
+        <a-button v-if="canManage" type="primary" @click="openRule()">
+          <template #icon><PlusOutlined aria-hidden="true" /></template>添加规则
+        </a-button>
+      </div>
+      <a-table v-if="!loadError" class="rule-table library-table" :columns="ruleColumns" :data-source="visibleRules" row-key="ruleId" :loading="loading" :scroll="{ x: 760 }">
+        <template #emptyText>
+          <a-empty :description="'暂无' + typeNames[ruleType] + '规则' + (canManage ? '，可点击“添加规则”进行配置。' : '')" />
+        </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
             <div class="rule-name-cell"><a-tag :color="typeTagColors[record.type]">{{ typeNames[record.type] }}</a-tag><span>{{ record.name }}</span></div>
@@ -348,7 +386,13 @@ onMounted(function () { void loadPage(); });
             <a-tag v-if="record.type === 'PROFILE'" color="cyan">{{ record.fields.length }} 个画像字段</a-tag>
             <a-tag v-else color="default">{{ record.ttlDays ? `${record.ttlDays} 天` : '永不过期' }}</a-tag>
           </template>
-          <template v-else-if="column.key === 'action'"><a-space v-if="canManage"><a @click="openRule(record)">编辑</a><a @click="removeRule(record)">删除</a></a-space><a v-else @click="openRule(record)">查看</a></template>
+          <template v-else-if="column.key === 'action'">
+            <a-space v-if="canManage" class="row-actions" :size="6">
+              <a-button type="link" size="small" @click="openRule(record)">编辑</a-button>
+              <a-button type="link" size="small" danger @click="removeRule(record)">删除</a-button>
+            </a-space>
+            <a-button v-else type="link" size="small" @click="openRule(record)">查看</a-button>
+          </template>
         </template>
       </a-table>
     </a-card>
@@ -356,7 +400,7 @@ onMounted(function () { void loadPage(); });
       <a-alert v-if="saveError" type="error" class="notice" show-icon :message="saveError" />
       <a-form layout="vertical"><a-form-item label="名称" required><a-input v-model:value="libraryForm.name" :maxlength="64" show-count /></a-form-item><a-form-item label="描述"><a-textarea v-model:value="libraryForm.description" :maxlength="512" :rows="3" show-count /></a-form-item></a-form>
     </a-modal>
-    <a-drawer v-model:open="ruleDrawer" :title="`${editingRule ? (canManage ? '编辑' : '查看') : '添加'}${typeNames[ruleForm.type]}规则`" :width="ruleForm.type === 'PROFILE' ? 980 : 620">
+    <a-drawer v-model:open="ruleDrawer" :title="`${editingRule ? (canManage ? '编辑' : '查看') : '添加'}${typeNames[ruleForm.type]}规则`" :width="ruleForm.type === 'PROFILE' ? 'min(980px, 100vw)' : 'min(620px, 100vw)'">
       <a-alert v-if="saveError" type="error" class="notice" show-icon :message="saveError" />
       <a-form layout="vertical" :disabled="!canManage">
         <a-form-item label="规则名称" required><a-input v-model:value="ruleForm.name" :maxlength="32" show-count /></a-form-item>
@@ -402,7 +446,15 @@ onMounted(function () { void loadPage(); });
 </template>
 
 <style scoped>
-.memory-page { padding: 16px 24px; }
+.rule-header, .rule-summary { justify-content: space-between; }
+.rule-summary p { font-size: 13px; margin: 0; line-height: 1.65; color: var(--aic-text-secondary); }
+.rule-header :deep(.ant-space) { min-width: 0; }
+.resource-id :deep(.ant-typography) { color: inherit; font-variant-numeric: tabular-nums; }
+@media (max-width: 540px) {
+  .rule-header :deep(.ant-space) { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .rule-header :deep(.ant-btn) { width: 100%; padding-inline: 4px; font-size: 13px; }
+  .rule-header :deep(.anticon) { display: none; }
+}
 .notice { margin-bottom: 16px; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; font-weight: 600; }
 .toolbar :deep(.ant-space) { flex-wrap: wrap; }

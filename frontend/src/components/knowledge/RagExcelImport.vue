@@ -204,7 +204,7 @@ onBeforeUnmount(close)
 
 <template>
   <span>
-    <a-button :size="documentId ? 'small' : 'middle'" @click="openImport">{{ documentId ? '导入新版本' : '导入记录' }}</a-button>
+    <a-button :type="documentId ? 'link' : 'default'" :size="documentId ? 'small' : 'middle'" @click="openImport">{{ documentId ? '导入新版本' : '导入记录' }}</a-button>
     <a-modal :open="visible" :title="documentId ? '导入新版本' : '文档自动导入'" :footer="null" @cancel="close">
       <p class="description">上传后自动解析文档并建立草稿索引，无需逐片检查。支持 PDF、Word、Excel、CSV、文本和 PNG/JPEG 图片，单个文件最大 32 MB。</p>
       <p v-if="documentId" class="description">目标文档：{{ documentTitle }}。当前发布版本会保持可用，直到新版本准备完成并由授权成员发布。</p>

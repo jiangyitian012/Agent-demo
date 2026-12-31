@@ -175,10 +175,12 @@ defineExpose({
 
 <template>
   <div class="document-tab">
-    <div class="document-tab-toolbar">
+    <div class="document-tab-toolbar library-bar">
+      <p>文档按版本维护，发布后可用于智能体检索。</p>
       <RagExcelImport ref="importer" v-if="allowed('ai:knowledge:api:create')" :knowledge-id="selectedKnowledge?.knowledgeId" @completed="loadDocuments" />
     </div>
     <a-table
+      class="library-table"
       row-key="documentId"
       :columns="documentColumns"
       :data-source="documents"
@@ -188,13 +190,13 @@ defineExpose({
       @row="documentRow"
     >
       <template #emptyText>
-        <a-empty description="暂无文档，请通过新增知识上传文件" />
+        <a-empty :description="allowed('ai:knowledge:api:create') ? '还没有原始文档，点击“新增知识”上传文件。' : '暂无可查看的原始文档'" />
       </template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.dataIndex === 'title'">
           <div class="main-cell">
             <strong>{{ record.title }}</strong>
-            <span>{{ record.remark || '暂无说明' }}</span>
+            <span v-if="record.remark">{{ record.remark }}</span>
           </div>
         </template>
         <template v-else-if="column.dataIndex === 'sourceType'">
@@ -213,15 +215,15 @@ defineExpose({
           {{ formatDateTime(record.updatedAt) }}
         </template>
         <template v-else-if="column.key === 'operation'">
-          <a-space @click.stop>
-            <a-button size="small" @click="selectDocument(record)">
+          <a-space class="row-actions" :size="4" @click.stop>
+            <a-button type="link" size="small" @click="selectDocument(record)">
               版本
             </a-button>
             <RagExcelImport v-if="allowed('ai:knowledge:api:create')" :knowledge-id="selectedKnowledge?.knowledgeId" :document-id="record.documentId" :document-title="record.title" @completed="refreshAfterAutomaticImport" />
-            <a-button v-if="allowed('ai:knowledge:api:update')" size="small" @click="openEditDocument(record)">
+            <a-button v-if="allowed('ai:knowledge:api:update')" type="link" size="small" @click="openEditDocument(record)">
               编辑
             </a-button>
-            <a-button v-if="allowed('ai:knowledge:api:delete')" size="small" danger @click="confirmDeleteDocument(record)">
+            <a-button v-if="allowed('ai:knowledge:api:delete')" type="link" size="small" danger @click="confirmDeleteDocument(record)">
               删除
             </a-button>
           </a-space>
@@ -279,11 +281,8 @@ defineExpose({
 </template>
 
 <style scoped>
-.document-tab-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 12px;
-}
+.document-tab-toolbar { justify-content: space-between; }
+.document-tab-toolbar p { margin: 0; font-size: 13px; color: var(--aic-text-muted); }
 
 .main-cell {
   display: flex;
@@ -292,12 +291,14 @@ defineExpose({
 }
 
 .main-cell span {
-  color: var(--aic-text-secondary);
+  color: var(--aic-text-muted);
+  font-size: 13px;
 }
 
 .two-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
 }
+@media (max-width: 760px) { .two-col { grid-template-columns: 1fr; } }
 </style>
