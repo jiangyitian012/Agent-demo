@@ -74,6 +74,7 @@ class RealPreferenceMemoryAuditTest {
     @Autowired private ModelConfigMapper configs;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper json;
+    @Autowired private MemoryEvidenceExtractor extractor;
     // 隔离启动时的调度与账号初始化；图、模型、记忆服务和数据库均使用真实实现。
     @MockBean private TaskScheduler scheduler;
     @MockBean private ConsoleAuthService consoleAuth;
@@ -329,7 +330,7 @@ class RealPreferenceMemoryAuditTest {
         ObjectNode item = candidates.addObject();
         item.put("type", "FACT");
         item.put("content", source);
-        JsonNode reviewed = memory.reviewStatements(agents.selectById(agentId), rule, source,
+        JsonNode reviewed = extractor.reviewStatements(agents.selectById(agentId), rule, source,
                 json.createArrayNode(), candidates);
         boolean rejected = reviewed.isArray() && reviewed.isEmpty();
         if (!rejected) failures.add("语义复核未拦截他人偏好候选");
