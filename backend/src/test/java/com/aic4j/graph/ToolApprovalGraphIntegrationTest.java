@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.bsc.langgraph4j.checkpoint.KeyNamingStrategy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,6 +42,7 @@ import org.springframework.scheduling.TaskScheduler;
 class ToolApprovalGraphIntegrationTest {
     @Autowired private GraphService graph;
     @Autowired private RedissonClient redis;
+    @Autowired private KeyNamingStrategy keys;
     @Autowired private AgentMapper agents;
     @MockBean private ModelService models;
     @MockBean private SemanticRoutePlanner planner;
@@ -142,6 +144,9 @@ class ToolApprovalGraphIntegrationTest {
     @Test void resumeOnceAndReplayOriginalRequestWithoutCallingToolAgain() {
         Map<String, Object> pause = graph.run(turn(user, null));
         GraphTurn.Decision approval = decision(pause, true);
+        // 既要覆盖工具确认的十分钟，也要保留会话代次直到 24 小时的幂等回执失效。
+        Map<?, ?> state = (Map<?, ?>) graph.history(agent.id, user, session).get(0).get("state");
+        RetainedRedisSaverTest.assertRetention(redis, keys, (String) state.get("threadId"), approval.checkpointId(), 10080);
         Map<String, Object> reread = graph.run(turn(user, new GraphTurn.Decision(null, null, null)));
         assertEquals(approval, decision(reread, true));
         assertEquals(approval, decision(graph.run(turn(user, null)), true));

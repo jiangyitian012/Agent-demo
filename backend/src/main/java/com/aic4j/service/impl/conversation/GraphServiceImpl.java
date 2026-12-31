@@ -3,6 +3,7 @@ package com.aic4j.service.impl.conversation;
 import static org.bsc.langgraph4j.StateGraph.END;
 
 import com.aic4j.graph.ConversationGraph;
+import com.aic4j.graph.RetainedRedisSaver;
 import com.aic4j.mapper.AgentMapper;
 import com.aic4j.model.ModelCallContext;
 import com.aic4j.security.ConsoleContext;
@@ -18,7 +19,6 @@ import com.aic4j.service.impl.memory.MemoryEntityId;
 import com.aic4j.service.impl.tool.ToolDirectory;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -40,6 +40,7 @@ import org.redisson.api.RBucket;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -63,7 +64,6 @@ public class GraphServiceImpl implements GraphService {
     private final KeyNamingStrategy compatibleKeys;
     private final MemoryManagementService memory;
     private final PermissionService permissions;
-    private final Object[] locks = new Object[64];
 
     /**
      * 注入图节点、数据访问接口和 Redis 服务，并编译普通图、兼容接口图及断点调试图。
@@ -74,12 +74,15 @@ public class GraphServiceImpl implements GraphService {
      * @param ragGrants 计算第三方资料授权范围
      * @param receipts 管理幂等回执和配置指纹
      * @param toolDirectory 校验接入凭据和外部工具授权
-     * @param saver 普通图和调试图使用的 Redis 检查点保存器
+     * @param saver 读取旧持久线程、显式清除历史时使用的原始保存器
      * @param redis 用于兼容检查点及会话锁的 Redisson 客户端
      * @param keys 普通检查点使用的键命名策略
      * @param conversation 区分单步与普通会话的图定义
      * @param memory 长期记忆读取和抽取任务服务
      * @param permissions 当前管理端成员权限服务
+     * @param sessionMinutes 普通检查点保留分钟数，必须长于 24 小时的幂等回执窗口
+     * @param debugMinutes 调试检查点保留分钟数，只有推进节点才会续期
+     * @param maxCheckpoints 每个新会话保留的节点快照数，独立于模型短期记忆轮数
      * @throws Exception 图结构构建或编译失败时抛出
      */
     public GraphServiceImpl(
@@ -90,7 +93,10 @@ public class GraphServiceImpl implements GraphService {
             KeyNamingStrategy keys,
             ConversationGraph conversation,
             MemoryManagementService memory,
-            PermissionService permissions)
+            PermissionService permissions,
+            @Value("${app.graph.session-ttl-minutes:10080}") int sessionMinutes,
+            @Value("${app.graph.debug-ttl-minutes:1440}") int debugMinutes,
+            @Value("${app.graph.max-checkpoints:256}") int maxCheckpoints)
             throws Exception {
         this.agents = agents;
         this.inputs = inputs;
@@ -103,12 +109,11 @@ public class GraphServiceImpl implements GraphService {
         this.compatibleKeys = new CompatibleKeys(keys);
         this.memory = memory;
         this.permissions = permissions;
-        for (int index = 0; index < locks.length; index++) locks[index] = new Object();
-        graph = conversation.compile(saver, false);
-        RedisSaver compatibleSaver = RedisSaver.builder().redissonClient(redis)
-                .keyNamingStrategy(compatibleKeys).ttl(61, TimeUnit.MINUTES).build();
-        compatibleGraph = conversation.compile(compatibleSaver, false);
-        debugGraph = conversation.compile(saver, true);
+        // 回执依赖检查点里的会话代次，过早清理会导致同一请求被当成全新一轮处理。
+        if (sessionMinutes <= 1440) throw new IllegalArgumentException("普通会话保留时间须大于 1440 分钟");
+        graph = conversation.compile(new RetainedRedisSaver(redis, keys, sessionMinutes, saver, maxCheckpoints), false);
+        compatibleGraph = conversation.compile(new RetainedRedisSaver(redis, compatibleKeys, 61, null, maxCheckpoints), false);
+        debugGraph = conversation.compile(new RetainedRedisSaver(redis, keys, debugMinutes, saver, maxCheckpoints), true);
     }
 
     /** {@inheritDoc} */
@@ -260,8 +265,7 @@ public class GraphServiceImpl implements GraphService {
                 throw new SecurityException("知识授权范围已更新，请重新发起请求");
             return afterInvoke(turn, selected, thread);
         } finally {
-            try { if (turn.compatible()) expireCompatibleIndexes(thread); }
-            finally { lock.unlock(); }
+            lock.unlock();
         }
     }
 
@@ -451,19 +455,14 @@ public class GraphServiceImpl implements GraphService {
         if (!threadName.isExists()) return Optional.empty();
         Optional<StateSnapshot<AgentState>> previous = activeGraph.stateOf(config(threadId));
         if (previous.isEmpty()) throw new MemoryConflictException("会话状态无法核验，请新建会话");
-        if (!userKey.equals(previous.get().state().data().get("userKey")))
+        // 同名实体可能分属不同租户或接入凭据。恢复时同时核对图内保存的完整作用域。
+        Map<String, Object> fields = previous.get().state().data();
+        if (("v2".equals(fields.get("graphVersion")) || fields.containsKey("threadId"))
+                && !threadId.equals(fields.get("threadId")))
+            throw new MemoryConflictException("会话归属已变化，请新建会话");
+        if (!userKey.equals(fields.get("userKey")))
             throw new MemoryConflictException("会话不属于当前实体，请新建会话");
         return previous;
-    }
-
-    /** 框架为检查点设置 TTL；补充同一线程的索引和元数据过期时间。
-     * @param threadId 图运行线程标识。
-     */
-    private void expireCompatibleIndexes(String threadId) {
-        String stored = (String) redis.getBucket(compatibleKeys.threadNameKey(threadId), StringCodec.INSTANCE).get();
-        if (stored == null) return;
-        redis.getBucket(compatibleKeys.threadKey(stored), StringCodec.INSTANCE).expire(Duration.ofMinutes(61));
-        redis.getBucket(compatibleKeys.checkpointsKey(stored), StringCodec.INSTANCE).expire(Duration.ofMinutes(61));
     }
 
     /**
@@ -636,13 +635,7 @@ public class GraphServiceImpl implements GraphService {
         // 使用与正式会话相同的分布式互斥，保证跨实例的校验、推进和清理不可交叉。
         RLock debugLock = lockSession(thread);
         try {
-            RBucket<String> threadName =
-                    redis.getBucket(keys.threadNameKey(thread), StringCodec.INSTANCE);
-            String storedId = threadName.get();
-            if (storedId != null) {
-                saver.cleanupThread(storedId);
-                threadName.delete();
-            }
+            removeThread(thread);
         } finally {
             debugLock.unlock();
         }
@@ -722,25 +715,25 @@ public class GraphServiceImpl implements GraphService {
         if (agents.selectById(agentId) == null) throw new IllegalArgumentException("智能体不存在或无权访问");
         String threadId = threadId(agentId, userKey, sessionId);
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
-        synchronized (locks[Math.floorMod(threadId.hashCode(), locks.length)]) {
-            RLock sessionLock = lockSession(threadId);
-            try {
-                Optional<StateSnapshot<AgentState>> previous = ownedSession(threadId, userKey);
-                if (previous.isPresent()) verifyPermissionScope(previous.get().state().data());
-                for (StateSnapshot<AgentState> snapshot : graph.getStateHistory(config(threadId))) {
-                    Map<String, Object> item = new LinkedHashMap<String, Object>();
-                    item.put("node", snapshot.node());
-                    item.put("next", snapshot.next());
-                    item.put("checkpointId", snapshot.config().checkPointId().orElse(""));
-                    // 检查点历史可用于审计路径，不能作为获取旧确认凭据或技能指令的旁路。
-                    Map<String, Object> visible = new LinkedHashMap<>(snapshot.state().data());
-                    for (String hidden : List.of("toolSession", "toolConfirmation", "prepared", "requestHash", "configScope",
-                            "systemPrompt", "permissionScope", "toolScope", "agentConfigHash", "modelVersion", "draft", "checkedText", "skillInput"))
-                        visible.remove(hidden);
-                    item.put("state", visible);
-                    result.add(item);
-                }
-            } finally { sessionLock.unlock(); }
+        RLock sessionLock = lockSession(threadId);
+        try {
+            Optional<StateSnapshot<AgentState>> previous = ownedSession(threadId, userKey);
+            if (previous.isPresent()) verifyPermissionScope(previous.get().state().data());
+            for (StateSnapshot<AgentState> snapshot : graph.getStateHistory(config(threadId))) {
+                Map<String, Object> item = new LinkedHashMap<String, Object>();
+                item.put("node", snapshot.node());
+                item.put("next", snapshot.next());
+                item.put("checkpointId", snapshot.config().checkPointId().orElse(""));
+                // 检查点历史可用于审计路径，不能作为获取旧确认凭据或技能指令的旁路。
+                Map<String, Object> visible = new LinkedHashMap<>(snapshot.state().data());
+                for (String hidden : List.of("toolSession", "toolConfirmation", "prepared", "requestHash", "configScope",
+                        "systemPrompt", "permissionScope", "toolScope", "agentConfigHash", "modelVersion", "draft", "checkedText", "skillInput"))
+                    visible.remove(hidden);
+                item.put("state", visible);
+                result.add(item);
+            }
+        } finally {
+            sessionLock.unlock();
         }
         return result;
     }
@@ -756,28 +749,37 @@ public class GraphServiceImpl implements GraphService {
         validate(userKey, sessionId);
         if (agents.selectById(agentId) == null) throw new IllegalArgumentException("智能体不存在或无权访问");
         String threadId = threadId(agentId, userKey, sessionId);
-        synchronized (locks[Math.floorMod(threadId.hashCode(), locks.length)]) {
-            RLock sessionLock = lockSession(threadId);
-            try {
-                Optional<StateSnapshot<AgentState>> last = ownedSession(threadId, userKey);
-                if (last.isPresent() && Boolean.TRUE.equals(last.get().state().data().get("toolPending")))
-                    throw new MemoryConflictException("请先取消待确认的操作，再清除会话");
-                // 将回执一并清理，防止清空会话后使用旧请求号读回历史正文。
-                java.util.Set<String> seen = new java.util.HashSet<>();
-                for (StateSnapshot<AgentState> item : graph.getStateHistory(config(threadId))) {
-                    Object id = item.state().data().get("turnId");
-                    if (id instanceof String value && seen.add(value)) receipts.clear(value);
-                }
-                // RedisSaver 将外部 threadId 映射到内部线程 ID，再用内部 ID 保存各检查点。
-                RBucket<String> threadName =
-                        redis.getBucket(keys.threadNameKey(threadId), StringCodec.INSTANCE);
-                String storedId = threadName.get();
-                if (storedId != null) {
-                    saver.cleanupThread(storedId);
-                    threadName.delete();
-                }
-            } finally { sessionLock.unlock(); }
+        RLock sessionLock = lockSession(threadId);
+        try {
+            Optional<StateSnapshot<AgentState>> last = ownedSession(threadId, userKey);
+            if (last.isPresent() && Boolean.TRUE.equals(last.get().state().data().get("toolPending")))
+                throw new MemoryConflictException("请先取消待确认的操作，再清除会话");
+            // 将回执一并清理，防止清空会话后使用旧请求号读回历史正文。
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (StateSnapshot<AgentState> item : graph.getStateHistory(config(threadId))) {
+                Object id = item.state().data().get("turnId");
+                if (id instanceof String value && seen.add(value)) receipts.clear(value);
+            }
+            removeThread(threadId);
+        } finally {
+            sessionLock.unlock();
         }
+    }
+
+    /**
+     * 在当前线程锁内清除普通会话或调试记录。双向核对名称与内部 UUID 后才允许清除快照，
+     * 最后按原映射值释放名称，避免误删其他会话或刚刚变更的映射。
+     *
+     * @param thread 已绑定租户及调用方的线程名称
+     */
+    private void removeThread(String thread) {
+        RBucket<String> name = redis.getBucket(keys.threadNameKey(thread), StringCodec.INSTANCE);
+        String id = name.get();
+        if (id == null) return;
+        Object owner = redis.getMap(keys.threadKey(id), StringCodec.INSTANCE).get("thread_name");
+        if (!thread.equals(owner)) throw new MemoryConflictException("检查点归属异常，已停止清理");
+        saver.cleanupThread(id);
+        name.compareAndSet(id, null);
     }
 
     /**

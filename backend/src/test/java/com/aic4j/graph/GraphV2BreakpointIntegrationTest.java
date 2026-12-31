@@ -12,18 +12,24 @@ import com.aic4j.security.ConsoleContext;
 import com.aic4j.security.ConsoleIdentity;
 import com.aic4j.security.TenantContext;
 import com.aic4j.service.GraphService;
+import com.aic4j.service.MemoryConflictException;
 import com.aic4j.service.MemoryManagementService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.bsc.langgraph4j.checkpoint.KeyNamingStrategy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.function.Executable;
+import org.redisson.api.RScoredSortedSet;
+import org.redisson.api.RedissonClient;
+import org.redisson.client.codec.StringCodec;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -41,10 +47,13 @@ import org.springframework.scheduling.TaskScheduler;
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
             "spring.datasource.url=${AIC4J_IT_DB}",
+            "app.graph.debug-ttl-minutes=75",
             "app.security.master-key-file=${AIC4J_IT_KEY}"
         })
 class GraphV2BreakpointIntegrationTest {
     @Autowired private GraphService graph;
+    @Autowired private RedissonClient redis;
+    @Autowired private KeyNamingStrategy keys;
     @Autowired private AgentMapper agents;
     @Autowired private MemoryManagementService memory;
     @Autowired private MemoryTaskMapper tasks;
@@ -71,6 +80,16 @@ class GraphV2BreakpointIntegrationTest {
         runId = (String) current.get("runId");
         assertEquals("PAUSED", current.get("status"));
         assertEquals("nlu", current.get("nextNode"));
+        String thread = "v2-debug-1-member-1-" + runId;
+        List<String> managed = RetainedRedisSaverTest.assertRetention(redis, keys, thread,
+                (String) current.get("checkpointId"), 75);
+        // 只缩短本测试随机线程的保留期。查看状态不续期，下次真正推进才续期。
+        for (String key : managed) redis.getBucket(key).expire(Duration.ofMinutes(3));
+        graph.debugState(runId);
+        for (String key : managed) assertTrue(redis.getBucket(key).remainTimeToLive() <= 180_000);
+        RScoredSortedSet<String> index = redis.getScoredSortedSet(managed.get(2), StringCodec.INSTANCE);
+        String stale = UUID.randomUUID().toString();
+        index.add(1, stale);
         List<String> visited = new ArrayList<>();
         while (!"COMPLETED".equals(current.get("status")) && visited.size() < 24) {
             Map<String, Object> saved = graph.debugState(runId);
@@ -85,6 +104,17 @@ class GraphV2BreakpointIntegrationTest {
             assertEquals(saved.get("nextNode"), ((Map<?, ?>) trace.get(trace.size() - 1)).get("node"));
             if (visited.size() == 1) {
                 assertEquals("dst", current.get("nextNode"));
+                RetainedRedisSaverTest.assertRetention(redis, keys, thread, (String) current.get("checkpointId"), 75);
+                assertFalse(index.contains(stale));
+                // 模拟索引最后一项对应的数据丢失，禁止静默恢复到上一步。
+                index.add(Long.MAX_VALUE, stale);
+                try {
+                    assertThrows(MemoryConflictException.class, new Executable() {
+                        @Override public void execute() { graph.debugState(runId); }
+                    });
+                } finally {
+                    index.remove(stale);
+                }
                 assertEquals("调试状态已变化，请刷新后重试", rejectedStep(checkpoint).getMessage());
                 String actual = (String) current.get("checkpointId");
                 assertForeignDenied(1L, 2L, actual);
@@ -101,6 +131,7 @@ class GraphV2BreakpointIntegrationTest {
         assertEquals(0L, tasks.selectCount(new QueryWrapper<MemoryTask>().eq("agent_id", agent.id)));
         assertEquals(0L, entries.selectCount(new QueryWrapper<MemoryEntry>().eq("library_id", libraryId)));
         graph.stopDebug(runId);
+        for (String key : managed) assertFalse(redis.getBucket(key).isExists());
         assertInvisible();
         runId = null;
     }

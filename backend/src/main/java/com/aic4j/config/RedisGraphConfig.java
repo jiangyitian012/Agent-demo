@@ -37,6 +37,8 @@ public class RedisGraphConfig {
         SingleServerConfig server =
                 config.useSingleServer()
                         .setAddress("redis://" + host + ":" + port)
+                        // 按并发实际需求扩容。空闲实例不必常驻 24 条连接，池容量仍沿用原上限。
+                        .setConnectionMinimumIdleSize(2)
                         .setDatabase(database);
         // 未配置密码时跳过认证字段，兼容没有密码的本地 Redis。
         if (password != null && !password.isBlank()) {
@@ -56,11 +58,13 @@ public class RedisGraphConfig {
     }
 
     /**
-     * 使用项目 Redisson 客户端和键命名策略创建 LangGraph4j RedisSaver。
+     * 保留原始 RedisSaver，供显式清理以及兼容已存在的无期限记录。
+     * 普通、调试、百炼兼容图都经过 RetainedRedisSaver 才写入新会话，
+     * 由其按入口设置期限，避免把普通会话的七天保留期误用于其他入口。
      *
      * @param client 已配置的 Redisson 客户端
      * @param graphKeys 图检查点键命名策略
-     * @return 图编译时使用的 Redis 检查点保存器
+     * @return 沿用旧键名并保留原始清理能力的 Redis 检查点保存器
      */
     @Bean
     public RedisSaver redisSaver(RedissonClient client, KeyNamingStrategy graphKeys) {
