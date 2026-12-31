@@ -1336,16 +1336,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @return 当前库要使用的实体标识；显式指定的库专用值为空时返回 null
      */
     private String entityId(MemoryMount binding, String userKey, Map<String, String> entities) {
-        String specific = "aic4jLibrary_" + binding.libraryId;
-        if (entities.containsKey(specific)) {
-            String value = entities.get(specific);
-            return value == null || value.isBlank() ? null : value;
-        }
-        String field = text(binding.entityIdField);
-        if (field.isEmpty() || "external_user_id".equals(field))
-            return entities.getOrDefault("external_user_id", userKey);
-        if ("userId".equals(field)) return entities.getOrDefault("userId", userKey);
-        return entities.get(field);
+        return MemoryEntityId.resolve(String.valueOf(binding.libraryId), binding.entityIdField, userKey, entities);
     }
 
     /**

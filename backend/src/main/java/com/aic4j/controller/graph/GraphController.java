@@ -45,9 +45,9 @@ public class GraphController {
     public Map<String, Object> chat(@RequestBody ChatRequest request) {
         if (request.agentId() == null) throw new IllegalArgumentException("请选择智能体");
         String user = identity(request.userId(), request.userKey());
-        return service.run(new GraphTurn(request.agentId(), user, request.sessionId(), request.message(),
-                request.memoryEntities(), user, Map.of(), Map.of(), null, false, 0L, request.skillCode(),
-                null, request.skillInput(), request.requestId(), null, false));
+        GraphTurn turn = GraphTurn.console(request.agentId(), user, request.sessionId(), request.message(),
+                request.memoryEntities(), request.skillCode(), request.skillInput(), request.requestId());
+        return service.run(turn);
     }
 
     /** 操作凭证只对同一主体和同一版本的确认页面有效，查看待办无需携带凭证。 */

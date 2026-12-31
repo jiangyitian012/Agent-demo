@@ -43,7 +43,7 @@ public interface GraphService {
 
     /**
      * 使用第三方映射后的内部实体执行图对话，同时保留展示标识供提示词使用。
-     * 本重载采用布尔值确认工具，不单独指定已确认工具列表。
+     * 旧确认字段仅为兼容保留，实际审批通过携带检查点和一次性凭据的 Decision 完成。
      * @param agentId 智能体标识。
      * @param internalUserId 已按第三方接入范围隔离的内部实体标识。
      * @param sessionId 对话会话标识。
@@ -54,14 +54,14 @@ public interface GraphService {
      * @param skillCode 可选的显式技能编码。
      * @param skillVersion 可选的技能版本号，指定时需同时提供技能编码。
      * @param skillInput 技能输入参数。
-     * @param confirmTools 是否确认运行计划中的外部工具。
+     * @param confirmTools 兼容旧客户端的意图标记，不能代替断点审批。
      * @return 回答、节点结果和实际使用的知识、记忆及任务状态。
      */
     Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
             String message, Map<String, String> memoryEntities, String displayUserId,
             long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput, boolean confirmTools);
     /**
-     * 执行第三方图对话，并将工具确认限定在调用方提交的工具标识范围内。
+     * 第三方图对话入口，旧工具列表不授予执行权限。
      * @param agentId 智能体标识。
      * @param internalUserId 已按第三方接入范围隔离的内部实体标识。
      * @param sessionId 对话会话标识。
@@ -72,8 +72,8 @@ public interface GraphService {
      * @param skillCode 可选的显式技能编码。
      * @param skillVersion 可选的技能版本号，指定时需同时提供技能编码。
      * @param skillInput 技能输入参数。
-     * @param confirmTools 是否确认运行计划中的外部工具。
-     * @param confirmedToolIds 用户实际确认的工具标识列表。
+     * @param confirmTools 兼容旧客户端的意图标记，不能代替断点审批。
+     * @param confirmedToolIds 旧客户端传入的工具列表，不作为授权依据。
      * @return 回答、节点结果和实际使用的知识、记忆及任务状态。
      */
     Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
@@ -90,12 +90,12 @@ public interface GraphService {
      * @param memoryEntities 记忆实体字段映射。
      * @param skillCode 技能编码文本值。
      * @param skillInput 技能输入字段映射。
-     * @param confirmTools 确认工具开关值。
+     * @param confirmTools 兼容旧客户端的意图标记，不能代替断点审批。
      * @return 返回本次操作生成的结果字段映射。
      */
     Map<String, Object> chatWithSkill(long agentId, String userKey, String sessionId, String message,
             Map<String, String> memoryEntities, String skillCode, Map<String, Object> skillInput, boolean confirmTools);
-    /** 管理端可将确认范围限定为用户实际看见的工具。
+    /** 管理端技能对话入口，旧确认字段不能跳过断点审批。
      * @param agentId 智能体标识。
      * @param userKey 当前用户或记忆实体的标识。
      * @param sessionId 对话会话标识。
@@ -103,8 +103,8 @@ public interface GraphService {
      * @param memoryEntities 记忆实体字段映射。
      * @param skillCode 技能编码文本值。
      * @param skillInput 技能输入字段映射。
-     * @param confirmTools 确认工具开关值。
-     * @param confirmedToolIds 用户明确确认的工具标识列表。
+     * @param confirmTools 兼容旧客户端的意图标记，不能代替断点审批。
+     * @param confirmedToolIds 旧客户端传入的工具列表，不作为授权依据。
      * @return 返回本次操作生成的结果字段映射。
      */
     Map<String, Object> chatWithSkill(long agentId, String userKey, String sessionId, String message,
@@ -127,7 +127,7 @@ public interface GraphService {
             String message, Map<String, String> libraryEntities, Map<String, String> promptVariables,
             String modelId, String displayUserId, long accessKeyId);
     /**
-     * 使用兼容接口执行图对话，并传入用户已确认的外部工具范围。
+     * 使用独立检查点执行兼容接口图对话。
      * @param agentId 智能体标识。
      * @param sessionUserId 会话用户标识文本值。
      * @param sessionId 对话会话标识。
@@ -137,8 +137,8 @@ public interface GraphService {
      * @param modelId 模型配置标识。
      * @param displayUserId display用户标识文本值。
      * @param accessKeyId 第三方接入密钥标识。
-     * @param confirmTools 确认工具开关值。
-     * @param confirmedToolIds 用户明确确认的工具标识列表。
+     * @param confirmTools 兼容旧客户端的意图标记，不能代替断点审批。
+     * @param confirmedToolIds 旧客户端传入的工具列表，不作为授权依据。
      * @return 返回本次操作生成的结果字段映射。
      */
     Map<String, Object> chatCompatible(long agentId, String sessionUserId, String sessionId,

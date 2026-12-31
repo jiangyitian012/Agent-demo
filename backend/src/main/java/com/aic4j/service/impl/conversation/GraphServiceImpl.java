@@ -1,46 +1,34 @@
 package com.aic4j.service.impl.conversation;
 
-import com.aic4j.service.impl.memory.MemoryEntityId;
-import com.aic4j.service.impl.tool.ToolDirectory;
-
 import static org.bsc.langgraph4j.StateGraph.END;
+
 import com.aic4j.graph.ConversationGraph;
+import com.aic4j.mapper.AgentMapper;
 import com.aic4j.model.ModelCallContext;
-import java.time.Instant;
-import java.util.Objects;
-import com.aic4j.entity.Agent;
-import com.aic4j.entity.AgentOptions;
-import com.aic4j.entity.AgentContextOptions;
-import com.aic4j.entity.Prompt;
-import com.aic4j.entity.ModelConfig;
-import com.aic4j.security.TenantContext;
 import com.aic4j.security.ConsoleContext;
 import com.aic4j.security.ConsoleIdentity;
-import com.aic4j.mapper.AgentMapper;
-import com.aic4j.mapper.AgentOptionsMapper;
-import com.aic4j.mapper.AgentContextOptionsMapper;
-import com.aic4j.mapper.PromptMapper;
-import com.aic4j.mapper.ModelConfigMapper;
-import com.aic4j.entity.ModelRoute;
+import com.aic4j.security.TenantContext;
 import com.aic4j.service.GraphService;
 import com.aic4j.service.GraphTurn;
-import com.aic4j.mapper.GraphPolicyMapper;
-import com.aic4j.entity.GraphPolicy;
-import com.aic4j.service.MemoryManagementService;
 import com.aic4j.service.MemoryConflictException;
+import com.aic4j.service.MemoryManagementService;
 import com.aic4j.service.PermissionService;
+import com.aic4j.service.RagGrantService;
+import com.aic4j.service.impl.memory.MemoryEntityId;
+import com.aic4j.service.impl.tool.ToolDirectory;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
-import java.time.Duration;
 import org.bsc.langgraph4j.CompiledGraph;
 import org.bsc.langgraph4j.GraphInput;
 import org.bsc.langgraph4j.RunnableConfig;
@@ -61,21 +49,10 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class GraphServiceImpl implements GraphService {
-    private com.aic4j.service.RagGrantService ragGrants;
-
-    /** 注入第三方版本授权服务，在会话恢复之前隔离权限已变化的历史。 */
-    @org.springframework.beans.factory.annotation.Autowired
-    public void setRagGrants(com.aic4j.service.RagGrantService ragGrants) {
-        this.ragGrants = ragGrants;
-    }
-
+    private final RagGrantService ragGrants;
+    private final GraphInputAssembler inputs;
     private final AgentMapper agents;
-    private final GraphPolicyMapper policies;
     private final TurnReceipts receipts;
-    private final AgentOptionsMapper options;
-    private final AgentContextOptionsMapper contextOptions;
-    private final PromptMapper prompts;
-    private final ModelConfigMapper modelConfigs;
     private final ToolDirectory toolDirectory;
     private final CompiledGraph<AgentState> graph;
     private final CompiledGraph<AgentState> compatibleGraph;
@@ -93,10 +70,9 @@ public class GraphServiceImpl implements GraphService {
      * 兼容接口图使用独立的检查点命名空间和 61 分钟 TTL；调试图在节点边界设置中断点。
      *
      * @param agents 智能体配置数据访问接口
-     * @param options 智能体运行选项数据访问接口
-     * @param contextOptions 智能体上下文选项数据访问接口
-     * @param prompts 提示词模板数据访问接口
-     * @param modelConfigs 模型配置数据访问接口
+     * @param inputs 从当前配置组装状态与授权摘要
+     * @param ragGrants 计算第三方资料授权范围
+     * @param receipts 管理幂等回执和配置指纹
      * @param toolDirectory 校验接入凭据和外部工具授权
      * @param saver 普通图和调试图使用的 Redis 检查点保存器
      * @param redis 用于兼容检查点及会话锁的 Redisson 客户端
@@ -107,11 +83,8 @@ public class GraphServiceImpl implements GraphService {
      * @throws Exception 图结构构建或编译失败时抛出
      */
     public GraphServiceImpl(
-            AgentMapper agents, GraphPolicyMapper policies, TurnReceipts receipts,
-            AgentOptionsMapper options,
-            AgentContextOptionsMapper contextOptions,
-            PromptMapper prompts,
-            ModelConfigMapper modelConfigs, ToolDirectory toolDirectory,
+            AgentMapper agents, GraphInputAssembler inputs, TurnReceipts receipts,
+            RagGrantService ragGrants, ToolDirectory toolDirectory,
             RedisSaver saver,
             RedissonClient redis,
             KeyNamingStrategy keys,
@@ -120,12 +93,9 @@ public class GraphServiceImpl implements GraphService {
             PermissionService permissions)
             throws Exception {
         this.agents = agents;
-        this.policies = policies;
+        this.inputs = inputs;
         this.receipts = receipts;
-        this.options = options;
-        this.contextOptions = contextOptions;
-        this.prompts = prompts;
-        this.modelConfigs = modelConfigs;
+        this.ragGrants = ragGrants;
         this.toolDirectory = toolDirectory;
         this.saver = saver;
         this.redis = redis;
@@ -141,271 +111,70 @@ public class GraphServiceImpl implements GraphService {
         debugGraph = conversation.compile(saver, true);
     }
 
-    /**
-     * 使用普通会话入口执行一轮图对话，缺省未传入的自定义实体字段。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
-    public Map<String, Object> chat(
-            long agentId, String userKey, String sessionId, String message) {
+    /** {@inheritDoc} */
+    @Override
+    public Map<String, Object> chat(long agentId, String userKey, String sessionId, String message) {
         return chat(agentId, userKey, sessionId, message, Map.of());
     }
 
-    /**
-     * 使用普通会话入口执行一轮图对话，缺省未传入的自定义实体字段。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
-    public Map<String, Object> chat(
-            long agentId,
-            String userKey,
-            String sessionId,
-            String message,
+    /** {@inheritDoc} */
+    @Override
+    public Map<String, Object> chat(long agentId, String userKey, String sessionId, String message,
             Map<String, String> memoryEntities) {
-        return executeChat(agentId, userKey, sessionId, message, memoryEntities, userKey);
+        return chatWithSkill(agentId, userKey, sessionId, message, memoryEntities, null, null, false);
     }
 
-    /**
-     * 使用第三方凭据和内部用户标识执行图对话，传递可选技能、输入及工具确认信息。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param internalUserId 第三方入口使用的内部用户或实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param displayUserId 可供提示词展示的用户标识
-     * @param accessKeyId 第三方接入凭据标识
-     * @param skillCode 本轮显式指定的技能编码，可为空
-     * @param skillVersion 可选技能版本；指定时必须同时指定技能编码
-     * @param skillInput 传给技能的结构化输入
-     * @param confirmTools 是否确认本轮执行外部工具
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
+    /** {@inheritDoc} */
+    @Override
     public Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
             String message, Map<String, String> memoryEntities, String displayUserId,
             long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput, boolean confirmTools) {
-        return executeChat(agentId, internalUserId, sessionId, message, memoryEntities, displayUserId,
-                Map.of(), Map.of(), null, false, accessKeyId, skillCode, skillVersion, skillInput, confirmTools);
+        return chatExternal(agentId, internalUserId, sessionId, message, memoryEntities, displayUserId,
+                accessKeyId, skillCode, skillVersion, skillInput, confirmTools, null);
     }
 
-    /**
-     * 使用第三方凭据和内部用户标识执行图对话，传递可选技能、输入及工具确认信息。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param internalUserId 第三方入口使用的内部用户或实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param displayUserId 可供提示词展示的用户标识
-     * @param accessKeyId 第三方接入凭据标识
-     * @param skillCode 本轮显式指定的技能编码，可为空
-     * @param skillVersion 可选技能版本；指定时必须同时指定技能编码
-     * @param skillInput 传给技能的结构化输入
-     * @param confirmTools 是否确认本轮执行外部工具
-     * @param confirmedToolIds 用户确认的工具标识列表；null 使用旧式整体确认
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
+    /** {@inheritDoc} */
+    @Override
     public Map<String, Object> chatExternal(long agentId, String internalUserId, String sessionId,
             String message, Map<String, String> memoryEntities, String displayUserId,
-            long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput, boolean confirmTools,
-            List<String> confirmedToolIds) {
-        return executeChat(agentId, internalUserId, sessionId, message, memoryEntities, displayUserId,
-                Map.of(), Map.of(), null, false, accessKeyId, skillCode, skillVersion, skillInput, confirmTools, confirmedToolIds);
+            long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput,
+            boolean confirmTools, List<String> confirmedToolIds) {
+        // 旧确认字段不产生审批凭证。恢复操作必须走 run 中独立的 Decision 分支。
+        return run(new GraphTurn(agentId, internalUserId, sessionId, message, memoryEntities, displayUserId,
+                Map.of(), Map.of(), null, false, accessKeyId, skillCode, skillVersion, skillInput, null, null, false));
     }
 
-    /**
-     * 以普通会话入口执行图对话，可显式指定本轮技能及工具确认信息。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param skillCode 本轮显式指定的技能编码，可为空
-     * @param skillInput 传给技能的结构化输入
-     * @param confirmTools 是否确认本轮执行外部工具
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
+    /** {@inheritDoc} */
+    @Override
     public Map<String, Object> chatWithSkill(long agentId, String userKey, String sessionId, String message,
             Map<String, String> memoryEntities, String skillCode, Map<String, Object> skillInput, boolean confirmTools) {
-        return executeChat(agentId, userKey, sessionId, message, memoryEntities, userKey,
-                Map.of(), Map.of(), null, false, 0, skillCode, null, skillInput, confirmTools);
+        return chatWithSkill(agentId, userKey, sessionId, message, memoryEntities, skillCode, skillInput, confirmTools, null);
     }
 
-    /**
-     * 以普通会话入口执行图对话，可显式指定本轮技能及工具确认信息。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param skillCode 本轮显式指定的技能编码，可为空
-     * @param skillInput 传给技能的结构化输入
-     * @param confirmTools 是否确认本轮执行外部工具
-     * @param confirmedToolIds 用户确认的工具标识列表；null 使用旧式整体确认
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
+    /** {@inheritDoc} */
+    @Override
     public Map<String, Object> chatWithSkill(long agentId, String userKey, String sessionId, String message,
-            Map<String, String> memoryEntities, String skillCode, Map<String, Object> skillInput, boolean confirmTools,
-            List<String> confirmedToolIds) {
-        return executeChat(agentId, userKey, sessionId, message, memoryEntities, userKey,
-                Map.of(), Map.of(), null, false, 0, skillCode, null, skillInput, confirmTools, confirmedToolIds);
+            Map<String, String> memoryEntities, String skillCode, Map<String, Object> skillInput,
+            boolean confirmTools, List<String> confirmedToolIds) {
+        return run(GraphTurn.console(agentId, userKey, sessionId, message, memoryEntities, skillCode, skillInput, null));
     }
 
-    /**
-     * 使用百炼兼容入口执行图对话，传递按库实体、提示词变量和可选模型；检查点使用独立命名空间。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param sessionUserId 兼容入口使用的内部会话用户标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param libraryEntities 兼容入口按记忆库指定的实体标识映射
-     * @param promptVariables 兼容入口提供的提示词变量映射
-     * @param modelId 可选的模型名称覆盖值
-     * @param displayUserId 可供提示词展示的用户标识
-     * @param accessKeyId 第三方接入凭据标识
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
+    /** {@inheritDoc} */
+    @Override
     public Map<String, Object> chatCompatible(long agentId, String sessionUserId, String sessionId,
             String message, Map<String, String> libraryEntities, Map<String, String> promptVariables,
             String modelId, String displayUserId, long accessKeyId) {
-        return executeChat(agentId, sessionUserId, sessionId, message, Map.of(), displayUserId,
-                libraryEntities, promptVariables, modelId, true, accessKeyId, null, null, null, false);
+        return chatCompatible(agentId, sessionUserId, sessionId, message, libraryEntities, promptVariables,
+                modelId, displayUserId, accessKeyId, false, null);
     }
 
-    /**
-     * 使用百炼兼容入口执行图对话，传递按库实体、提示词变量和可选模型；检查点使用独立命名空间。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param sessionUserId 兼容入口使用的内部会话用户标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param libraryEntities 兼容入口按记忆库指定的实体标识映射
-     * @param promptVariables 兼容入口提供的提示词变量映射
-     * @param modelId 可选的模型名称覆盖值
-     * @param displayUserId 可供提示词展示的用户标识
-     * @param accessKeyId 第三方接入凭据标识
-     * @param confirmTools 是否确认本轮执行外部工具
-     * @param confirmedToolIds 用户确认的工具标识列表；null 使用旧式整体确认
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
+    /** {@inheritDoc} */
+    @Override
     public Map<String, Object> chatCompatible(long agentId, String sessionUserId, String sessionId,
             String message, Map<String, String> libraryEntities, Map<String, String> promptVariables,
             String modelId, String displayUserId, long accessKeyId, boolean confirmTools, List<String> confirmedToolIds) {
-        return executeChat(agentId, sessionUserId, sessionId, message, Map.of(), displayUserId,
-                libraryEntities, promptVariables, modelId, true, accessKeyId, null, null, null, confirmTools, confirmedToolIds);
-    }
-
-    /**
-     * 为完整图对话入口补充此重载未提供的默认参数，再委托统一执行流程。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param displayUserId 可供提示词展示的用户标识
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
-    private Map<String, Object> executeChat(long agentId, String userKey, String sessionId,
-            String message, Map<String, String> memoryEntities, String displayUserId) {
-        return executeChat(agentId, userKey, sessionId, message, memoryEntities, displayUserId,
-                Map.of(), Map.of(), null, false);
-    }
-
-    /**
-     * 为完整图对话入口补充此重载未提供的默认参数，再委托统一执行流程。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param displayUserId 可供提示词展示的用户标识
-     * @param libraryEntities 兼容入口按记忆库指定的实体标识映射
-     * @param promptVariables 兼容入口提供的提示词变量映射
-     * @param modelId 可选的模型名称覆盖值
-     * @param compatible 是否使用兼容入口的图及检查点命名空间
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
-    private Map<String, Object> executeChat(long agentId, String userKey, String sessionId,
-            String message, Map<String, String> memoryEntities, String displayUserId,
-            Map<String, String> libraryEntities, Map<String, String> promptVariables, String modelId,
-            boolean compatible) {
-        return executeChat(agentId, userKey, sessionId, message, memoryEntities, displayUserId,
-                libraryEntities, promptVariables, modelId, compatible, compatible ? -1 : 0, null, null, null, false);
-    }
-
-    /**
-     * 为完整图对话入口补充此重载未提供的默认参数，再委托统一执行流程。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param sessionId 调用方提供的会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param displayUserId 可供提示词展示的用户标识
-     * @param libraryEntities 兼容入口按记忆库指定的实体标识映射
-     * @param promptVariables 兼容入口提供的提示词变量映射
-     * @param modelId 可选的模型名称覆盖值
-     * @param compatible 是否使用兼容入口的图及检查点命名空间
-     * @param accessKeyId 第三方接入凭据标识
-     * @param skillCode 本轮显式指定的技能编码，可为空
-     * @param skillVersion 可选技能版本；指定时必须同时指定技能编码
-     * @param skillInput 传给技能的结构化输入
-     * @param confirmTools 是否确认本轮执行外部工具
-     * @return 回答、各节点结果、检索证据及长期记忆写入任务状态
-     */
-    private Map<String, Object> executeChat(long agentId, String userKey, String sessionId,
-            String message, Map<String, String> memoryEntities, String displayUserId,
-            Map<String, String> libraryEntities, Map<String, String> promptVariables, String modelId,
-            boolean compatible, long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput, boolean confirmTools) {
-        return executeChat(agentId, userKey, sessionId, message, memoryEntities, displayUserId, libraryEntities,
-                promptVariables, modelId, compatible, accessKeyId, skillCode, skillVersion, skillInput, confirmTools, null);
-    }
-
-    /**
-     * 执行一轮完整图对话，并在模型回答后按权限为长期记忆创建抽取任务。
-     * 调用前校验会话、技能版本及确认工具范围；同一线程先获取本地锁和 Redis 锁，
-     * 再检查已保存的实体绑定，避免并发覆盖检查点或把一个会话切换到其他实体。
-     *
-     * @param agentId 智能体标识
-     * @param userKey 图检查点与默认记忆读取使用的内部用户标识
-     * @param sessionId 调用方会话标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 各挂载所需的记忆实体字段
-     * @param displayUserId 可用于提示词展示的用户标识
-     * @param libraryEntities 兼容接口按库指定的实体标识
-     * @param promptVariables 兼容接口提供的提示词变量
-     * @param modelId 可选的模型标识覆盖值
-     * @param compatible 是否使用独立命名空间和过期策略的兼容接口图
-     * @param accessKeyId 第三方接入凭据标识；非第三方入口使用约定的内部值
-     * @param skillCode 本轮显式指定的技能编码，可为空
-     * @param skillVersion 技能版本，可为空；非空时必须指定技能编码
-     * @param skillInput 传给技能的结构化输入
-     * @param confirmTools 用户是否确认执行外部工具
-     * @param confirmedToolIds 用户明确确认的工具范围；null 表示旧式整体确认
-     * @return 回答、节点结果、知识与记忆证据、检索状态以及记忆写入任务状态
-     * @throws IllegalArgumentException 会话、技能版本或工具确认参数无效时抛出
-     */
-    private Map<String, Object> executeChat(long agentId, String userKey, String sessionId,
-            String message, Map<String, String> memoryEntities, String displayUserId,
-            Map<String, String> libraryEntities, Map<String, String> promptVariables, String modelId,
-            boolean compatible, long accessKeyId, String skillCode, String skillVersion, Map<String, Object> skillInput,
-            boolean confirmTools, List<String> confirmedToolIds) {
-        // 旧接口只用于传递意图。布尔值或工具列表均不能代替对具体参数的授权。
-        return run(new GraphTurn(agentId, userKey, sessionId, message, memoryEntities, displayUserId, libraryEntities,
-                promptVariables, modelId, compatible, accessKeyId, skillCode, skillVersion, skillInput, null, null, false));
+        return run(new GraphTurn(agentId, sessionUserId, sessionId, message, Map.of(), displayUserId,
+                libraryEntities, promptVariables, modelId, true, accessKeyId, null, null, null, null, null, false));
     }
 
     /**
@@ -420,9 +189,7 @@ public class GraphServiceImpl implements GraphService {
         validate(turn.userKey(), turn.sessionId());
         if (turn.version() != null && !turn.version().isBlank() && (turn.skillCode() == null || turn.skillCode().isBlank()))
             throw new IllegalArgumentException("指定技能版本时必须同时指定技能编码");
-        String message = turn.decision() == null ? turn.message() : "查看当前动作";
-        Map<String, Object> input = prepareInput(turn.agentId(), turn.userKey(), message, turn.memoryEntities(),
-                turn.displayUserId(), turn.libraries(), turn.variables(), turn.modelId());
+        Map<String, Object> input = inputs.assemble(turn);
         long knowledgeId = ((Number) input.get("knowledgeId")).longValue();
         String scope = turn.keyId() > 0 && knowledgeId > 0 ? ragGrants.scope(turn.keyId(), knowledgeId) : "";
         // 第三方凭据轮换、标签过滤变化时隔离旧资料。管理端按实际操作人隔离同名调试用户。
@@ -755,177 +522,6 @@ public class GraphServiceImpl implements GraphService {
     }
 
     /**
-     * 为图输入组装入口补充未提供的展示用户或兼容接口参数，再委托统一校验流程。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @return 校验后的智能体、资源、模型和消息等图初始状态字段
-     */
-    private Map<String, Object> prepareInput(
-            long agentId, String userKey, String message, Map<String, String> memoryEntities) {
-        return prepareInput(agentId, userKey, message, memoryEntities, userKey);
-    }
-
-    /**
-     * 为图输入组装入口补充未提供的展示用户或兼容接口参数，再委托统一校验流程。
-     *
-     * @param agentId 当前租户内的智能体标识
-     * @param userKey 普通会话使用的内部用户或记忆实体标识
-     * @param message 本轮用户原话
-     * @param memoryEntities 挂载记忆库时使用的自定义实体字段映射
-     * @param displayUserId 可供提示词展示的用户标识
-     * @return 校验后的智能体、资源、模型和消息等图初始状态字段
-     */
-    private Map<String, Object> prepareInput(long agentId, String userKey, String message,
-            Map<String, String> memoryEntities, String displayUserId) {
-        return prepareInput(agentId, userKey, message, memoryEntities, displayUserId, Map.of(), Map.of(), null);
-    }
-
-    /**
-     * 校验本轮用户输入和实体字段，读取智能体、提示词、模型及挂载配置，组装图初始状态。
-     * 内置身份字段不能覆盖当前用户；兼容接口允许按库绑定实体，并限制提示词变量数量和长度。
-     *
-     * @param agentId 当前智能体标识
-     * @param userKey 内部用户或实体标识
-     * @param message 本轮用户消息，长度为 1～8000 字符
-     * @param memoryEntities 自定义记忆实体字段，最多 30 项
-     * @param displayUserId 用于替换提示词中 user_key 的展示标识
-     * @param libraryEntities 兼容接口按记忆库标识指定的实体值
-     * @param promptVariables 调用方提供的提示词变量，最多 10 项
-     * @param modelId 可选的模型名称；非空时必须在当前范围内唯一
-     * @return 可提交给图执行的初始状态字段
-     * @throws IllegalArgumentException 输入、实体字段、模型或提示词变量无效时抛出
-     */
-    private Map<String, Object> prepareInput(long agentId, String userKey, String message,
-            Map<String, String> memoryEntities, String displayUserId, Map<String, String> libraryEntities,
-            Map<String, String> promptVariables, String modelId) {
-        // 校验实体字段名称和标识，保留原文大小写；禁止调用方直接使用系统保留的按库前缀。
-        Map<String, String> normalizedEntities = new LinkedHashMap<String, String>();
-        if (memoryEntities != null) {
-            if (memoryEntities.size() > 30) throw new IllegalArgumentException("记忆实体字段不能超过 30 个");
-            for (Map.Entry<String, String> entry : memoryEntities.entrySet()) {
-                if (entry.getKey() == null
-                        || !entry.getKey().matches("[A-Za-z][A-Za-z0-9_]{0,63}")
-                        || entry.getValue() == null
-                        || entry.getValue().isBlank()
-                        || entry.getValue().length() > 120)
-                    throw new IllegalArgumentException("记忆实体字段或标识格式无效");
-                if (entry.getKey().startsWith("aic4jLibrary_"))
-                    throw new IllegalArgumentException("记忆实体字段不能使用系统保留前缀");
-                MemoryEntityId.require(entry.getValue());
-                // 内置身份字段不能覆盖当前用户；其他字段仍按挂载配置处理。
-                if (("userId".equals(entry.getKey()) || "external_user_id".equals(entry.getKey()))
-                        && !userKey.equals(entry.getValue()))
-                    throw new IllegalArgumentException("记忆用户标识必须与当前用户一致");
-                normalizedEntities.put(entry.getKey(), entry.getValue());
-            }
-        }
-        if (message == null || message.isBlank() || message.length() > 8000)
-            throw new IllegalArgumentException("消息长度应为 1 至 8000 字符");
-        Agent agent = agents.selectById(agentId);
-        if (agent == null) throw new IllegalArgumentException("智能体不存在");
-        if (libraryEntities != null) {
-            if (libraryEntities.size() > 30) throw new IllegalArgumentException("记忆库数量不能超过 30");
-            for (Map.Entry<String, String> entry : libraryEntities.entrySet()) {
-                if (!entry.getKey().matches("[0-9]{1,19}") || entry.getValue() == null
-                        || entry.getValue().length() > 120) throw new IllegalArgumentException("记忆库实体绑定无效");
-                normalizedEntities.put("aic4jLibrary_" + entry.getKey(), entry.getValue());
-            }
-        }
-        // 根据智能体配置组装短期记忆轮数、绑定资源、模型和初始提示词。
-        Prompt prompt = agent.promptId == null ? null : prompts.selectById(agent.promptId);
-        Map<String, Object> input = new LinkedHashMap<String, Object>();
-        AgentOptions setting = options.selectById(agentId);
-        AgentContextOptions contextSetting = contextOptions.selectById(agentId);
-        GraphPolicy policy = policies.selectById(agentId);
-        input.put("reviewMode", policy == null ? "EVIDENCE" : policy.reviewMode);
-        input.put(
-                "historyTurns",
-                setting == null || setting.historyTurns == null ? 6 : setting.historyTurns);
-        input.put("historyArchiveEnabled", contextSetting != null && Boolean.TRUE.equals(contextSetting.archiveEnabled));
-        input.put("message", message);
-        input.put("userKey", userKey);
-        input.put("agentId", agentId);
-        // 智能体用途作为规划参考数据，不能代替租户和资源授权。
-        input.put("agentName", agent.name == null ? "" : agent.name);
-        input.put("agentDescription", agent.description == null ? "" : agent.description);
-        List<Map<String, Object>> mounted = memory.mounts(agentId);
-        input.put("hasMemoryMounts", !mounted.isEmpty());
-        ConsoleIdentity actor = ConsoleContext.optional();
-        if (actor != null) {
-            input.put("permissionScope", receipts.digest(new java.util.TreeSet<>(permissions.effective(actor))));
-            input.put("toolScope", toolDirectory.accessStamp(agentId, 0));
-        }
-        input.put("memoryEntities", normalizedEntities);
-        input.put("entityBindings", entityBindings(agent, userKey, normalizedEntities, mounted));
-        input.put("provider", agent.provider);
-        input.put("model", agent.model);
-        // 兼容调用的 model_id 仅用于核对绑定值。按名称切换租户内其他模型可能改变出站数据的目的地。
-        if (modelId != null && !modelId.isBlank() && !modelId.equals(agent.model))
-            throw new SecurityException("接入凭据只允许使用智能体绑定的模型");
-        ModelConfig config = "DEMO".equals(agent.provider) ? null
-                : modelConfigs.findByProviderAndModel(agent.provider, agent.model);
-        ModelRoute route = config == null ? null : config.route;
-        input.put("modelVersion", receipts.modelVersion(config));
-        // 配置摘要绑定模型路由和凭据版本，检查点只保存摘要和公开的引擎名称。
-        input.put("modelEngine", "DEMO".equals(agent.provider) ? "DEMO" : route == null ? "DIRECT" : route.engine);
-        input.put("modelToolsEnabled", route == null || Boolean.TRUE.equals(route.toolsEnabled));
-        input.put("agentConfigHash", receipts.digest(java.util.Arrays.asList(agent, prompt, mounted, promptVariables,
-                input.get("modelVersion"))));
-        input.put("knowledgeId", agent.knowledgeId == null ? 0 : agent.knowledgeId);
-        input.put("memoryLibraryId", agent.memoryLibraryId == null ? 0 : agent.memoryLibraryId);
-        String systemPrompt = prompt == null ? "你是一个严谨的 AI 助手。" : prompt.content;
-        // 自定义变量不能覆盖系统的 user_key 和 message；替换前限制名称与值长度。
-        if (promptVariables != null) {
-            if (promptVariables.size() > 10) throw new IllegalArgumentException("提示词变量不能超过 10 个");
-            for (Map.Entry<String, String> entry : promptVariables.entrySet()) {
-                if (!entry.getKey().matches("[A-Za-z][A-Za-z0-9_]{0,63}") || entry.getValue() == null
-                        || entry.getValue().length() > 2000 || List.of("user_key", "message").contains(entry.getKey()))
-                    throw new IllegalArgumentException("提示词变量格式无效");
-                systemPrompt = systemPrompt.replace("{{" + entry.getKey() + "}}", entry.getValue());
-            }
-        }
-        // 模板变量只替换已声明的用户标识和本轮输入。
-        systemPrompt =
-                systemPrompt.replace("{{user_key}}", displayUserId).replace("{{message}}", message);
-        input.put("systemPrompt", systemPrompt);
-        return input;
-    }
-
-    /**
-     * 把每个挂载库与本轮解析出的实体标识组成稳定映射，供同一会话后续比较。
-     * 兼容旧版默认记忆库；没有提供对应实体值时使用空字符串记录绑定。
-     *
-     * @param agent 当前智能体，可能包含旧版默认记忆库
-     * @param userKey 默认内部用户标识
-     * @param entities 已规范化的自定义或按库实体字段
-     * @param mounted 当前智能体显式挂载的记忆库视图
-     * @return 按库标识排序的“记忆库标识→实体标识”映射
-     */
-    private Map<String, String> entityBindings(Agent agent, String userKey, Map<String, String> entities,
-            List<Map<String, Object>> mounted) {
-        Map<String, String> result = new TreeMap<String, String>();
-        for (Map<String, Object> mount : mounted) {
-            String field = String.valueOf(mount.getOrDefault("entityIdField", ""));
-            String entity;
-            String specific = "aic4jLibrary_" + mount.get("libraryId");
-            if (entities.containsKey(specific)) entity = entities.get(specific);
-            else if (field.isEmpty() || "external_user_id".equals(field)) entity = entities.getOrDefault("external_user_id", userKey);
-            else if ("userId".equals(field)) entity = entities.getOrDefault("userId", userKey);
-            else entity = entities.get(field);
-            result.put(String.valueOf(mount.get("libraryId")), entity == null ? "" : entity);
-        }
-        if (mounted.isEmpty() && agent.memoryLibraryId != null) {
-            String specific = "aic4jLibrary_" + agent.memoryLibraryId;
-            result.put(String.valueOf(agent.memoryLibraryId), entities.containsKey(specific)
-                    ? entities.get(specific) : entities.getOrDefault("external_user_id", userKey));
-        }
-        return result;
-    }
-
-    /**
      * 从图历史中跳过当前用户消息，向前查找最多三条非空且不超过 4000 字符的用户原话。
      * 返回时恢复时间顺序，供本轮长期记忆抽取参考；非列表历史返回空列表。
      *
@@ -967,7 +563,7 @@ public class GraphServiceImpl implements GraphService {
     public Map<String, Object> startDebug(
             long agentId, String userId, String message, Map<String, String> memoryEntities) {
         validate(userId, "debug");
-        Map<String, Object> input = prepareInput(agentId, userId, message, memoryEntities);
+        Map<String, Object> input = inputs.debug(agentId, userId, message, memoryEntities);
         String runId = UUID.randomUUID().toString().replace("-", "");
         String thread = debugThread(runId);
         initialize(input, thread, runId, runId);
@@ -1082,7 +678,7 @@ public class GraphServiceImpl implements GraphService {
         // 恢复前重新读取当前挂载和权限，禁止在授权发生变化后继续执行旧计划。
         @SuppressWarnings("unchecked")
         Map<String, String> entities = (Map<String, String>) data.get("memoryEntities");
-        Map<String, Object> current = prepareInput(((Number) data.get("agentId")).longValue(),
+        Map<String, Object> current = inputs.debug(((Number) data.get("agentId")).longValue(),
                 (String) data.get("userKey"), (String) data.get("message"), entities);
         if (!receipts.configScope(current).equals(data.get("configScope")))
             throw new SecurityException("智能体配置或权限已变化，请重新启动调试");

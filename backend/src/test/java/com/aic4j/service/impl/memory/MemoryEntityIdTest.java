@@ -2,6 +2,7 @@ package com.aic4j.service.impl.memory;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -44,5 +45,17 @@ class MemoryEntityIdTest {
              */
             public void execute() { MemoryEntityId.require(" "); }
         });
+    }
+
+    /** 按库覆盖优先，显式空绑定和缺少自定义字段均不得回退到登录人。 */
+    @Test
+    void doesNotFallbackWhenLibraryWasExplicitlySkipped() {
+        Map<String, String> values = Map.of("aic4jLibrary_7", "  ", "aic4jLibrary_8", "subject", "pet", "other");
+        assertNull(MemoryEntityId.resolve("7", "pet", "u", values));
+        assertEquals("subject", MemoryEntityId.resolve("8", "pet", "u", values));
+        assertEquals("other", MemoryEntityId.resolve("9", "pet", "u", values));
+        assertNull(MemoryEntityId.resolve("9", "missing", "u", values));
+        assertEquals("u", MemoryEntityId.resolve("9", null, "u", values));
+        assertEquals("u", MemoryEntityId.resolve("9", "userId", "u", values));
     }
 }
