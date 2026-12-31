@@ -52,6 +52,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
     private final MemorySemanticService semantic;
     private final TransactionTemplate transactions;
     private final MemoryWriteGuard writes;
+    private final MemoryRecall recall;
 
     /**
      * 注入记忆库数据访问、加密载荷、模型、语义索引和事务处理组件。
@@ -117,6 +118,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
         this.semantic = semantic;
         this.transactions = new TransactionTemplate(transactionManager);
         this.writes = writes;
+        this.recall = new MemoryRecall(agents, mounts, entries, details, eventMetadata, rules, semantic, json);
     }
 
     /**
@@ -861,7 +863,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      */
     public List<String> recall(
             long agentId, String userKey, Map<String, String> memoryEntities, String query) {
-        return readMemories(agentId, userKey, memoryEntities, query, null, null);
+        return recall.read(agentId, userKey, memoryEntities, query, null, null);
     }
 
     /**
@@ -875,12 +877,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      */
     public Map<String, Object> recallForDebug(
             long agentId, String userKey, Map<String, String> memoryEntities, String query) {
-        Map<String, Object> trace = new LinkedHashMap<String, Object>();
-        long start = System.currentTimeMillis();
-        List<String> values = readMemories(agentId, userKey, memoryEntities, query, trace, null);
-        trace.put("memories", values);
-        trace.put("latencyMs", System.currentTimeMillis() - start);
-        return trace;
+        return recall.debug(agentId, userKey, memoryEntities, query, null);
     }
 
     /**
@@ -895,216 +892,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      */
     public Map<String, Object> recallForDebug(long agentId, String userKey, Map<String, String> memoryEntities,
             String query, boolean includeHistory) {
-        Map<String, Object> trace = new LinkedHashMap<String, Object>();
-        long start = System.currentTimeMillis();
-        List<String> values = readMemories(agentId, userKey, memoryEntities, query, trace, Boolean.valueOf(includeHistory));
-        trace.put("memories", values);
-        trace.put("latencyMs", System.currentTimeMillis() - start);
-        return trace;
-    }
-
-    /**
-     * 遍历智能体的记忆挂载，按实体、规则、状态、过期时间和事件时间筛选后进行相关性排序。
-     * 具体问题最多返回 5 条；宽泛问题会按记忆类型均衡选择，最多返回 20 条。
-     *
-     * @param agentId 发起召回的智能体标识
-     * @param userKey 默认的第三方用户标识
-     * @param memoryEntities 不同挂载使用的实体字段映射
-     * @param query 记忆检索问题
-     * @param trace 非空时接收每个记忆库的筛选与排序过程
-     * @param includeHistorical 非空时显式控制历史画像；为 null 时根据问题判断
-     * @return 去重后适合加入模型上下文的记忆文本
-     */
-    private List<String> readMemories(
-            long agentId,
-            String userKey,
-            Map<String, String> memoryEntities,
-            String query,
-            Map<String, Object> trace,
-            Boolean includeHistorical) {
-        List<Map<String, Object>> libraryTrace = new ArrayList<Map<String, Object>>();
-        if (trace != null) {
-            trace.put("libraries", libraryTrace);
-            trace.put("agentId", agentId);
-            trace.put("query", query);
-        }
-        Agent agent = agents.selectById(agentId);
-        if (agent == null) {
-            if (trace != null) trace.put("reason", "智能体已不存在");
-            return List.of();
-        }
-        Map<String, List<String>> groups = new LinkedHashMap<String, List<String>>();
-        List<String> ordered = new ArrayList<String>();
-        for (String kind : new String[] {"DEFERRED", "EVENT", "FACT", "PROFILE", "SKILL"})
-            groups.put(kind, new ArrayList<String>());
-        boolean includeHistory = includeHistorical == null ? asksForMemoryHistory(query) : includeHistorical.booleanValue();
-        if (trace != null) trace.put("includeHistory", includeHistory);
-        // 优先使用显式挂载；兼容旧配置时才为智能体原有记忆库构造隐式挂载。
-        // 多库挂载按库编号取得实体锁，避免两个智能体以相反顺序等待对方。
-        List<MemoryMount> bindings =
-                mounts.selectList(new QueryWrapper<MemoryMount>().eq("agent_id", agentId).orderByAsc("library_id"));
-        if (bindings.isEmpty() && agent.memoryLibraryId != null) {
-            MemoryMount implicit = new MemoryMount();
-            implicit.libraryId = agent.memoryLibraryId;
-            implicit.ruleIdsJson = "[]";
-            bindings.add(implicit);
-        }
-        for (MemoryMount binding : bindings) {
-            // 每个记忆库独立解析实体标识；缺少标识的挂载跳过，不能退化成全库查询。
-            String entityId = entityId(binding, userKey, memoryEntities);
-            Map<String, Object> detailTrace = new LinkedHashMap<String, Object>();
-            if (trace != null) {
-                detailTrace.put("libraryId", binding.libraryId);
-                detailTrace.put(
-                        "entityIdField",
-                        text(binding.entityIdField).isEmpty()
-                                ? "external_user_id"
-                                : binding.entityIdField);
-                detailTrace.put("entityId", entityId);
-                detailTrace.put("accessMode", binding.accessMode);
-                libraryTrace.add(detailTrace);
-            }
-            if (entityId == null) {
-                if (trace != null) detailTrace.put("status", "MISSING_ENTITY_ID");
-                continue;
-            }
-            JsonNode ids = parse(binding.ruleIdsJson);
-            if (trace != null) {
-                List<Long> selectedIds = new ArrayList<Long>();
-                for (JsonNode id : ids) selectedIds.add(id.asLong());
-                detailTrace.put("ruleIds", selectedIds);
-            }
-            List<MemoryEntry> candidates = new ArrayList<MemoryEntry>();
-            List<MemoryEntry> unresolved = new ArrayList<MemoryEntry>();
-            Map<Long, String> fieldNames = new HashMap<Long, String>();
-            // 同时限定记忆库和二进制精确实体标识，避免不同用户或大小写不同的实体串用记忆。
-            List<MemoryEntry> found =
-                    entries.selectList(
-                            new QueryWrapper<MemoryEntry>()
-                                    .eq("library_id", binding.libraryId)
-                                    .apply("CAST(user_key AS BINARY) = CAST({0} AS BINARY)", entityId)
-                                    .orderByDesc("id")
-                                    .last("LIMIT 5000"));
-            int inactiveOrExpired = 0;
-            int filteredByRule = 0;
-            int filteredByContext = 0;
-            for (MemoryEntry item : found) {
-                MemoryDetail detail = details.selectById(item.id);
-                if (detail != null) {
-                    // 保留有效条目和待关联事件；只有允许历史画像时才额外保留已替代画像。
-                    boolean historicalProfile = includeHistory && "PROFILE".equals(detail.type)
-                            && "SUPERSEDED".equals(detail.status);
-                    if (!"ACTIVE".equals(detail.status) && !historicalProfile
-                            && !("DEFERRED".equals(detail.status) && "EVENT".equals(detail.type))) {
-                        inactiveOrExpired++; continue;
-                    }
-                    if (detail.expiresAt != null && !detail.expiresAt.isAfter(LocalDateTime.now())) {
-                        inactiveOrExpired++; continue;
-                    }
-                    boolean selected = ids.isEmpty();
-                    for (JsonNode id : ids)
-                        if (detail.ruleId != null && id.asLong() == detail.ruleId) selected = true;
-                    if (!selected) { filteredByRule++; continue; }
-                    if ("PROFILE".equals(detail.type) && !profileFieldExists(detail)) { filteredByContext++; continue; }
-                    if ("PROFILE".equals(detail.type))
-                        fieldNames.put(item.id, text(detail.fieldName) + " " + text(detail.fieldCode));
-                    if (!MemoryEventRecall.include(
-                            detail,
-                            eventMetadata.selectById(detail.id),
-                            item.content,
-                            query,
-                            LocalDateTime.now())) { filteredByContext++; continue; }
-                    if ("DEFERRED".equals(detail.status)) {
-                        unresolved.add(item);
-                        continue;
-                    }
-                } else if (!ids.isEmpty()) { filteredByRule++; continue; }
-                candidates.add(item);
-            }
-            // 未关联事件也必须与问题相关，才作为不确定证据参与后续生成。
-            candidates.addAll(unresolved);
-            Map<String, Object> ranking =
-                    trace == null ? null : new LinkedHashMap<String, Object>();
-            // 对通过隔离和状态筛选的候选执行语义排序，调试模式保留排序原因。
-            List<MemoryEntry> ranked = semantic.rankForDebug(
-                    binding.libraryId, query, candidates, ranking, fieldNames);
-            List<Map<String, Object>> selected = new ArrayList<Map<String, Object>>();
-            for (MemoryEntry item : ranked) {
-                MemoryDetail detail = details.selectById(item.id);
-                String kind = detail == null ? "FACT" : "DEFERRED".equals(detail.status) ? "DEFERRED" : detail.type;
-                if (!groups.containsKey(kind)) continue;
-                String content =
-                        detail == null
-                                ? item.content
-                                : MemoryEventRecall.label(
-                                        detail, eventMetadata.selectById(item.id), item.content);
-                if (detail != null && "PROFILE".equals(kind)) {
-                    String label = "SUPERSEDED".equals(detail.status)
-                            ? "历史画像（已替代，不代表当前偏好）" : "当前画像";
-                    String captured = detail.capturedAt == null ? "" : "，记录时间=" + detail.capturedAt;
-                    content = label + captured + "，" + text(detail.fieldName) + "：" + content;
-                }
-                if (detail != null && "SKILL".equals(kind)) content = "可参考的历史方法：" + content;
-                groups.get(kind).add(content);
-                ordered.add(content);
-                if (trace != null && selected.size() < 20) {
-                    Map<String, Object> view = new LinkedHashMap<String, Object>();
-                    view.put("entryId", item.id);
-                    view.put("content", content);
-                    selected.add(view);
-                }
-            }
-            if (trace != null) {
-                detailTrace.put("status", "READ");
-                detailTrace.put("found", found.size());
-                detailTrace.put("inactiveOrExpired", inactiveOrExpired);
-                detailTrace.put("filteredByRule", filteredByRule);
-                detailTrace.put("filteredByContext", filteredByContext);
-                detailTrace.put("eligible", candidates.size());
-                detailTrace.put("unresolved", unresolved.size());
-                detailTrace.put("ranking", ranking);
-                detailTrace.put("rankedCount", ranked.size());
-                detailTrace.put("selected", selected);
-            }
-        }
-        // 具体问题优先保留相关性顺序；宽泛询问时再按类型均衡。
-        Set<String> result = new LinkedHashSet<String>();
-        if (!MemoryRelevance.broad(query)) {
-            for (String item : ordered) if (result.size() < 5) result.add(item);
-            return new ArrayList<String>(result);
-        }
-        for (List<String> group : groups.values())
-            for (int index = 0; index < Math.min(3, group.size()) && result.size() < 20; index++)
-                result.add(group.get(index));
-        for (List<String> group : groups.values())
-            for (String item : group) if (result.size() < 20) result.add(item);
-        return new ArrayList<String>(result);
-    }
-
-    /** 只有用户明确询问过去时，才将已替代画像作为历史证据。
-     * @param query 检索问题。
-     * @return 返回校验结果；true 表示条件满足，false 表示条件不满足。
-     */
-    private boolean asksForMemoryHistory(String query) {
-        if (query == null) return false;
-        String text = query.toLowerCase(Locale.ROOT);
-        for (String term : new String[] {"以前", "之前", "过去", "曾经", "原来", "原先", "最初", "旧值", "历史", "previous", "formerly", "used to"})
-            if (text.contains(term)) return true;
-        return false;
-    }
-
-    /**
-     * 检查画像记忆使用的字段编码是否仍存在于所属规则的字段配置中。
-     *
-     * @param detail 画像记忆的规则与字段详情
-     * @return 规则存在且包含该字段时为 true
-     */
-    private boolean profileFieldExists(MemoryDetail detail) {
-        MemoryRule rule = detail.ruleId == null ? null : rules.selectById(detail.ruleId);
-        if (rule == null) return false;
-        for (JsonNode field : parse(rule.fieldsJson))
-            if (field.path("code").asText().equals(detail.fieldCode)) return true;
-        return false;
+        return recall.debug(agentId, userKey, memoryEntities, query, Boolean.valueOf(includeHistory));
     }
 
     /**
