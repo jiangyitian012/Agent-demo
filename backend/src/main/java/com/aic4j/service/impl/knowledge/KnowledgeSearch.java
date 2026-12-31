@@ -216,7 +216,9 @@ final class KnowledgeSearch {
             long modelId, String query, List<Map<String, Object>> candidates, int topK) {
         List<String> texts = new ArrayList<String>();
         // 标题便于索引，但不应重复抬高正文无关的分片。
-        for (Map<String, Object> hit : candidates) texts.add(KnowledgeEvidence.rerankText(hit, json));
+        for (Map<String, Object> hit : candidates) {
+            texts.add(KnowledgeEvidence.rerankText(hit, json));
+        }
         List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
         for (Map<String, Object> ranked :
                 retrieval.rerank(modelId, query, texts, Math.min(topK, texts.size()))) {
@@ -306,8 +308,9 @@ final class KnowledgeSearch {
             return true;
         }
         KnowledgeVersion desired = versions.selectById(meta.currentVersionId);
-        if (desired != null && "PUBLISHED".equals(desired.publishStatus) && "INDEXED".equals(desired.vectorStatus))
+        if (desired != null && "PUBLISHED".equals(desired.publishStatus) && "INDEXED".equals(desired.vectorStatus)) {
             return Objects.equals(version.id, desired.id);
+        }
         KnowledgeVersion indexed = versions.selectOne(new QueryWrapper<KnowledgeVersion>()
                 .eq("document_id", version.documentId).eq("publish_status", "PUBLISHED")
                 .eq("vector_status", "INDEXED").orderByDesc("id").last("LIMIT 1"));

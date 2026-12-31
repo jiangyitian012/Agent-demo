@@ -109,18 +109,44 @@ export default {
   <a-config-provider :locale="locale">
     <div v-if="loading" class="auth-loading">正在恢复登录状态…</div>
     <LoginPanel v-else-if="!identity" @login="loggedIn" />
-    <PasswordPanel v-else-if="identity.mustChangePassword || changePassword" :required="identity.mustChangePassword" @changed="passwordChanged" @cancel="changePassword = false" />
+    <PasswordPanel
+      v-else-if="identity.mustChangePassword || changePassword"
+      :required="identity.mustChangePassword"
+      @changed="passwordChanged"
+      @cancel="changePassword = false"
+    />
     <div v-else class="shell">
       <aside class="sidebar">
-        <div class="brand"><div class="brand-icon">AI</div><div><strong>AI 中台</strong><small>能力管理平台</small></div></div>
+        <div class="brand">
+          <div class="brand-icon">AI</div>
+          <div><strong>AI 中台</strong><small>能力管理平台</small></div>
+        </div>
         <div class="side-label">工作空间</div>
-        <button v-for="item in visiblePages" :key="item.id" class="side-link" :class="{ active: page === item.id }" @click="selectPage(item.id)"><span class="side-icon">{{ item.icon }}</span><span>{{ item.name }}</span></button>
-        <div class="side-note"><span>●</span> 独立 AI 服务<br><small>NLU · DST · DPL · NLG</small></div>
+        <button
+          v-for="item in visiblePages"
+          :key="item.id"
+          class="side-link"
+          :class="{ active: page === item.id }"
+          @click="selectPage(item.id)"
+        >
+          <span class="side-icon">{{ item.icon }}</span>
+          <span>{{ item.name }}</span>
+        </button>
+        <div class="side-note">
+          <span>●</span> 独立 AI 服务<br>
+          <small>NLU · DST · DPL · NLG</small>
+        </div>
       </aside>
       <div class="content">
-        <header class="topbar"><span>AI 工作空间 <span class="crumb">/</span> <strong>{{ currentTitle }}</strong></span>
-          <div class="top-right identity-bar"><button v-if="docsAllowed" class="docs-link" @click="openDocs">使用文档</button>
-            <span>{{ identity.workspaceName }}</span><span>{{ identity.username }}</span><button class="docs-link" @click="changePassword = true">改密</button><button class="docs-link" @click="logout">退出</button></div>
+        <header class="topbar">
+          <span>AI 工作空间 <span class="crumb">/</span> <strong>{{ currentTitle }}</strong></span>
+          <div class="top-right identity-bar">
+            <button v-if="docsAllowed" class="docs-link" @click="openDocs">使用文档</button>
+            <span>{{ identity.workspaceName }}</span>
+            <span>{{ identity.username }}</span>
+            <button class="docs-link" @click="changePassword = true">改密</button>
+            <button class="docs-link" @click="logout">退出</button>
+          </div>
         </header>
         <main class="main">
           <div v-if="error" class="error">{{ error }}</div>
@@ -145,5 +171,20 @@ export default {
 </template>
 
 <style scoped>
-.auth-loading { min-height:100vh; display:grid; place-items:center; color:#71839a; }.identity-bar { display:flex; gap:13px; align-items:center; }.identity-bar select { width:auto; max-width:180px; padding:5px 8px; }.identity-bar .docs-link { padding:0; }
+.auth-loading {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  color: #71839a;
+}
+
+.identity-bar {
+  display: flex;
+  gap: 13px;
+  align-items: center;
+}
+
+.identity-bar .docs-link {
+  padding: 0;
+}
 </style>

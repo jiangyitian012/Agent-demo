@@ -71,7 +71,7 @@ public class MemoryManagementServiceImpl implements MemoryManagementService {
      * @param agents 智能体配置访问接口
      * @param json JSON 序列化和解析工具
      * @param cipher 任务原话和临时上下文的加密组件
-     * @param extractor 抽取记忆候选时使用的对话模型服务
+     * @param extractor 按原话抽取候选并复核事实与画像的组件
      * @param semantic 记忆向量索引与排序服务
      * @param writes 控制同租户、同库、同一实体的并发写入
      * @param transactionManager 用于构建显式事务模板的事务管理器

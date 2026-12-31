@@ -101,7 +101,7 @@ final class KnowledgeIndexWorker {
         }
     }
 
-    /** 重启时只回收没有心跳的旧索引任务，不打断其他实例正在处理的任务。 */
+    /** 每次领取前只回收无心跳或心跳超过十分钟的旧任务，保留其他实例正在处理的任务。 */
     private void recoverInterruptedTasks() {
         tasks.update(
                 null,
@@ -299,9 +299,9 @@ final class KnowledgeIndexWorker {
         String safeReason = error.getMessage();
         if (safeReason != null && (safeReason.startsWith("草稿向量")
                 || safeReason.equals("草稿分片与索引数量不一致")
-                || safeReason.matches("Milvus 操作失败，错误码 [0-9]+")))
-            LOG.warn(
-                    "知识索引任务校验失败：taskId={}, reason={}", task.id, safeReason);
+                || safeReason.matches("Milvus 操作失败，错误码 [0-9]+"))) {
+            LOG.warn("知识索引任务校验失败：taskId={}, reason={}", task.id, safeReason);
+        }
         KnowledgeVersion version = versions.selectById(task.versionId);
         boolean desired = version != null && desiredIndex(task, version);
         task.status = desired ? "QUARANTINED" : "SUPERSEDED";
@@ -333,7 +333,9 @@ final class KnowledgeIndexWorker {
             List<KnowledgeChunk> batch = chunks.selectList(new QueryWrapper<KnowledgeChunk>()
                     .select("id", "chunk_no").eq("version_id", versionId)
                     .gt("chunk_no", start).le("chunk_no", last).orderByAsc("chunk_no"));
-            if (batch.size() != last - start) throw new IllegalStateException("草稿分片与索引数量不一致");
+            if (batch.size() != last - start) {
+                throw new IllegalStateException("草稿分片与索引数量不一致");
+            }
             verifyDraftVectors(collection, versionId, batch);
         }
     }
@@ -357,7 +359,9 @@ final class KnowledgeIndexWorker {
             List<Long> ids = new ArrayList<Long>();
             java.util.Set<Long> expected = new java.util.HashSet<Long>();
             for (KnowledgeChunk chunk : batch) {
-                if (chunk.id == null || !expected.add(chunk.id)) throw new IllegalStateException("草稿分片标识无效");
+                if (chunk.id == null || !expected.add(chunk.id)) {
+                    throw new IllegalStateException("草稿分片标识无效");
+                }
                 ids.add(chunk.id);
             }
             JsonNode found = null;
@@ -365,7 +369,9 @@ final class KnowledgeIndexWorker {
                 found = retrieval.vectorRequest("/v2/vectordb/entities/get",
                         Map.of("collectionName", collection, "id", ids,
                                 "outputFields", List.of("id", "versionId"), "consistencyLevel", "Strong"));
-                if (found.isArray() && found.size() == expected.size()) break;
+                if (found.isArray() && found.size() == expected.size()) {
+                    break;
+                }
                 // 向量库可能尚未对查询节点暴露刚写入的数据；有限等待后仍不完整则拒绝发布。
                 if (attempt < 11) {
                     try {
@@ -376,14 +382,18 @@ final class KnowledgeIndexWorker {
                     }
                 }
             }
-            if (!found.isArray() || found.size() != expected.size())
+            if (!found.isArray() || found.size() != expected.size()) {
                 throw new IllegalStateException("草稿向量尚未全部可查询");
+            }
             for (JsonNode row : found) {
                 long id = row.path("id").asLong(-1);
-                if (!expected.remove(id) || row.path("versionId").asLong(-1) != versionId)
+                if (!expected.remove(id) || row.path("versionId").asLong(-1) != versionId) {
                     throw new IllegalStateException("草稿向量归属校验失败");
+                }
             }
-            if (!expected.isEmpty()) throw new IllegalStateException("草稿向量校验不完整");
+            if (!expected.isEmpty()) {
+                throw new IllegalStateException("草稿向量校验不完整");
+            }
         }
     }
 
@@ -425,7 +435,9 @@ final class KnowledgeIndexWorker {
             public Void doInTransaction(TransactionStatus status) {
                 KnowledgeTask task = tasks.selectOne(new QueryWrapper<KnowledgeTask>()
                         .eq("id", taskId).eq("status", "CLAIMED").eq("available_at", heartbeat).last("FOR UPDATE"));
-                if (task == null) return null;
+                if (task == null) {
+                    return null;
+                }
                 KnowledgeDocumentMeta meta = metadata.selectOne(new QueryWrapper<KnowledgeDocumentMeta>()
                         .eq("id", task.documentId).last("FOR UPDATE"));
                 KnowledgeVersion version = versions.selectById(task.versionId);
@@ -453,7 +465,9 @@ final class KnowledgeIndexWorker {
                 if (complete) {
                     for (KnowledgeVersion old : versions.selectList(new QueryWrapper<KnowledgeVersion>()
                             .eq("document_id", task.documentId).eq("publish_status", "PUBLISHED"))) {
-                        if (Objects.equals(old.id, version.id)) continue;
+                        if (Objects.equals(old.id, version.id)) {
+                            continue;
+                        }
                         old.publishStatus = "OFFLINE";
                         old.vectorStatus = "OFFLINE";
                         old.updatedAt = LocalDateTime.now();
