@@ -45,6 +45,9 @@ def chat(agent, user, session, message):
 
 def main():
     global csrf
+    # 发布前的归属与状态检查依赖断言，禁止在关闭断言时操作测试资源。
+    if not __debug__:
+        raise RuntimeError("请勿使用 -O 关闭测试断言")
     tenant = input("租户编码（平台账号留空）: ").strip()
     username = input("管理账号: ").strip()
     password = getpass.getpass("密码: ")
@@ -65,7 +68,15 @@ def main():
                 {"name": model_config["name"], "provider": "DEEPSEEK", "model": model_config["model"], "apiKey": ""})
     assert saved["keyConfigured"] and fake_key not in json.dumps(api("GET", "/model-configs"))
     knowledge = create("knowledge", {"name": "smoke-kb-" + marker})
-    create("documents", {"knowledgeId": knowledge["id"], "name": "guide", "content": "LangGraph4j provides graph state and checkpoints."})
+    document = create("documents", {"knowledgeId": knowledge["id"], "name": "guide",
+                                    "content": "LangGraph4j provides graph state and checkpoints."})
+    # 目录接口保存正文时已分片并生成草稿。只发布本次新建文档的唯一草稿，图检索才能读取它。
+    versions = api("GET", f'/knowledge/documents/{document["id"]}/versions')["list"]
+    assert len(versions) == 1, "新建文档应只有一个版本"
+    draft = versions[0]
+    assert draft["documentId"] == document["id"] and draft["publishStatus"] == "DRAFT", "只能发布本次新建文档的草稿"
+    published = api("POST", f'/knowledge/versions/{draft["versionId"]}/publish', {"reason": "发布本轮冒烟测试样本"})
+    assert published["versionId"] == draft["versionId"] and published["publishStatus"] == "PUBLISHED", "测试版本尚未发布成功"
     library = create("memory-libraries", {"name": "smoke-memory-" + marker})
     create("memory-entries", {"libraryId": library["id"], "userKey": "user-a", "content": "我喜欢简短的回答"})
     create("memory-entries", {"libraryId": library["id"], "userKey": "user-b", "content": "我喜欢详细的回答"})
