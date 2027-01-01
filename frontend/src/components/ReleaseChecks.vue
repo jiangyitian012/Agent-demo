@@ -26,6 +26,14 @@ export default {
         return { code, value, label: labels[code] || '其他响应' }
       })
     },
+    // 成功响应与拒绝场景分开统计，防止将有意触发的 4xx 解释为服务异常。
+    successes() {
+      let count = 0
+      for (const row of this.rows) {
+        if (row.code.startsWith('2')) count += row.value
+      }
+      return count
+    },
     metrics() {
       let total = 0
       let denied = 0
@@ -54,6 +62,7 @@ export default {
         <b>{{ counter.value.toLocaleString('zh-CN') }}<small>{{ counter.unit }}</small></b>
       </div>
     </div>
+    <p>其中 {{ successes.toLocaleString('zh-CN') }} 次返回 2xx。4xx 均为预期的拒绝、冲突或参数校验。接口回归与下方两类压测分别统计。</p>
     <details>
       <summary>按响应码查看请求明细</summary>
       <p>每条接口按请求方法与路径模板去重。这里统计通过本地代理发送的测试请求，不含浏览器操作、模型调用和工具出站请求。</p>

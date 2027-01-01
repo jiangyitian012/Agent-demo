@@ -49,7 +49,9 @@ export const books = {
     chapters: [
       ['model-flow', '模型、工具与图流程'],
       ['prod-rollout', '生产部署与恢复', 'prod migrate 数据库'],
-      ['review-summary', '验证范围', '回归 压测'],
+      ['review-summary', '回归测试结果', '验收 验证范围 6cc4385 接口覆盖 知识发布 冒烟测试'],
+      ['review-load', '真实模型与平台压测', '压力测试 并发 吞吐 QPS P50 P95 P99 DeepSeek 百炼 DEMO'],
+      ['review-recovery', '断点恢复与幂等验证', '断点恢复测试 Redis AOF 重启 快照 重试 409 MCP'],
       ['model-paths', '三种执行路径'],
       ['model-engine', '选择模型与引擎', 'DeepSeek 百炼 GLM'],
       ['model-tools', '接入工具服务', 'MCP HTTP'],

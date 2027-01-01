@@ -56,7 +56,7 @@ const current = ref(2)
     <button v-if="allowDebug" class="primary" type="button" @click="$emit('start')">进入在线调试 →</button>
 
     <h3 id="debug-restore">恢复与清理检查点</h3>
-    <p>断点决定在哪里停，检查点保存已经执行到哪里。暂停后记下最后一步和下一节点，在同一浏览器标签页刷新在线调试页。恢复后核对执行记录和下一节点，再点“执行下一步”。前面的步骤应保留，已完成的节点无需从头重跑。</p>
+    <p>断点决定在哪里停，检查点保存已经执行到哪里。暂停后记下最后一步和下一节点，在同一浏览器标签页刷新在线调试页。恢复后核对执行记录和下一节点，再点“执行下一步”。前面的步骤应保留，已完成的节点无需从头重跑。<RouterLink :to="{ path: '/docs', hash: '#review-recovery' }">查看断点恢复实测结果</RouterLink></p>
     <p>遇到检查点冲突时，先点“刷新检查点”同步服务端进度。浏览器按账号和工作区保存运行编号与断点。“忽略本地指针”只移除当前标签页的运行引用。“停止并清理”和“清理未恢复记录”会删除对应调试检查点，确认无需恢复后再操作。</p>
 
     <h3 id="debug-session">普通对话与检查点</h3>
@@ -74,6 +74,7 @@ const current = ref(2)
 </template>
 
 <style scoped>
+.debug-guide a { color: #2056cc; text-underline-offset: 3px; }
 .debug-guide { color: #425975; font-size: 15px; line-height: 1.85; overflow-wrap: anywhere; }
 .debug-guide h2, .debug-guide h3, .debug-guide strong { color: #152d50; font-weight: 600; }
 .debug-guide h2 { font-size: 23px; margin: 0 0 8px; }

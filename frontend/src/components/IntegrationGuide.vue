@@ -1,6 +1,7 @@
 <script>
 import PathComparison, { pathCounts } from './graph/PathComparison.vue'
 import ReleaseChecks from './ReleaseChecks.vue'
+import ReleasePerformance from './ReleasePerformance.vue'
 import sample from '../data/release-checks.json'
 
 /** 本地演示数据。切换场景只解释权限判断，不读取租户资源，不发出模型或工具请求。 */
@@ -42,7 +43,7 @@ const cases = [
 
 export default {
   name: 'IntegrationGuide',
-  components: { PathComparison, ReleaseChecks },
+  components: { PathComparison, ReleaseChecks, ReleasePerformance },
   props: { showComparison: { type: Boolean, default: true } },
   data() { return { cases, pathCounts, index: 1, testedAt: sample.date } },
   computed: {
@@ -95,28 +96,30 @@ export default {
       <p>两个命令分别执行。升级成功后，正常请求与后台任务仍会写业务数据。正式切换前，先在独立副本上演练重启和恢复，并校验数据库、主密钥、Redis 持久化及网络范围。</p>
     </section>
     <section class="checks" aria-labelledby="review-summary">
-      <h2 id="review-summary">本次验证范围</h2>
-      <p>本页记录 {{ testedAt }} 的隔离回归。“{{ showComparison ? '接入与运行流程的变化' : '接入优化' }}”中的 {{ pathCounts.integrations }} 个场景均附验证结果。记录供审计使用，当前租户的在线状态请以实际测试为准。</p>
+      <h2 id="review-summary">回归测试结果</h2>
+      <p>{{ testedAt }} · <code>prod / 6cc4385</code> · 隔离环境验收。“{{ showComparison ? '接入与运行流程的变化' : '接入优化' }}”中的 {{ pathCounts.integrations }} 个场景均附验证结果。以下数据来自测试记录，打开本页不会调用模型或查询租户数据。</p>
       <ReleaseChecks />
       <dl>
+        <dt>服务端</dt>
+        <dd>Java 测试共 <b>263 / 263 通过</b>。主回归通过 259 项，另有 4 项依赖专用环境，分别补跑并通过。接口回归覆盖 15 组场景，包括跨租户、凭据隔离、令牌失效、配置错误与索引重试。</dd>
+        <dt>前端</dt>
+        <dd>构建、6 项导航测试和浏览器回归通过。覆盖图调试、在线与离线文档、知识检索与问答、工作空间、模型与工具、智能体、技能、记忆、权限和窄屏操作。</dd>
         <dt>真实服务</dt>
-        <dd>DeepSeek 与百炼均经直连、Spring AI 完成对话。百炼验证普通与流式多轮回复、1024 维向量和重排。DeepSeek 验证 OCR、语音识别及合成，使用合成语音完成对话闭环。</dd>
-        <dt>断点恢复</dt>
-        <dd>在工具等待本人批准时停止测试后端，再启动新进程恢复。用本地 MCP 服务同时批准同一待办 4 次，1 次完成，3 次返回 409。重放原请求取回已有结果，工具共执行 1 次。另测授权撤销后只允许取消。</dd>
+        <dd>DeepSeek 与百炼均经直连、Spring AI 完成对话。百炼验证 JSON 与 SSE 多轮回复、1024 维向量和重排序。DeepSeek 验证 OCR、语音识别及合成，语音输入用合成样本。</dd>
         <dt>本地协议</dt>
-        <dd>用回环服务核对 24 个兼容对话入口的两套引擎、专用网关、MCP 三种传输与 HTTP 工具。只对已提供凭据的服务做真实联调，模板不等同于已开通的服务。</dd>
+        <dd>用回环服务核对 24 个兼容对话入口的两套引擎、专用网关、MCP 三种传输与 HTTP 工具。向量检索用本机 Milvus 协议模拟服务。其他厂商账户、生产向量集群和物理音频设备仍需单独验证。</dd>
         <dt>联合调用</dt>
         <dd>第三方指定技能，查询已发布的茶园资料和本人偏好，再确认 MCP 目录查询。另一接入方不能代为批准。草稿和其他接入方的同名用户记忆均未进入模型上下文。</dd>
-        <dt>接口范围</dt>
-        <dd>主动测试跨租户、跨凭据、令牌失效、错误配置和索引重试。行列授权样例中全表合计 465，仅开放前三行的金额列时合计为 6，明细仍被拒绝。</dd>
-        <dt>本地压力与恢复</dt>
-        <dd>独立 Redis 写入 AOF 后重启，再用生产配置启动第二个 JVM。从 DST 继续执行直至提交。通过代理发送 512 次独立请求及 48 次同号重试，重试仅生成一份回执。24 并发的 384 次独立请求达到每秒 39.71 次，95% 在 1.074 秒内完成。压测提高了测试凭据限额，使用本机 DEMO 模型，未计入云模型等待时间。</dd>
+        <dt>行列权限</dt>
+        <dd>一组样例全表合计 465，只开放前三行的金额列后合计为 6，明细被拒绝。另一组双租户测试把授权从第 2–11 行改为第 12–16 行，合计从 45 变为 60。撤销统计权限后查询被拒绝。</dd>
         <dt>数据库与索引</dt>
-        <dd>旧结构副本连续迁移两次，结果保持 76 张表、610 个字段，中文注释齐全。生产配置在只读数据库连接下通过启动检查。检索测试使用真实百炼模型及本机 Milvus 协议模拟服务，实际向量集群仍需单独验收。</dd>
-        <dt>上线前复核</dt>
-        <dd>按实际部署验证供应商账户、外部写入、网络策略、物理音频设备和容量。路由覆盖不能代替故障演练、压力测试或第三方逐项认证。</dd>
+        <dd>此前的旧库副本连续迁移两次，仍为 76 张表、610 个字段，中文注释齐全。生产配置通过只读启动检查。部署时另行核对目标库结构与索引。</dd>
       </dl>
+      <aside class="smoke-note"><b>2027-01-01 · 知识检索补测</b>
+        <p>目录接口新建的文档默认是草稿。旧脚本直接提问时只读到了记忆。修复后先核对文档归属和唯一草稿，发布该版本并确认状态为 <code>PUBLISHED</code>，再用原问题提问，命中 1 条知识和 1 条本人记忆。解除挂载后，新会话未带入旧证据。</p>
+      </aside>
     </section>
+    <ReleasePerformance />
     <h2 id="model-paths">对照三种执行路径</h2>
     <div class="examples">
       <div class="choices" role="group" aria-label="选择调用示例">
@@ -224,6 +227,8 @@ dd { margin: 0; }
 .checks { margin: 18px 0 28px; padding: 18px 20px; background: #f7faff; border: 1px solid #dfebfe; border-radius: 10px; }
 .checks dl { margin: 14px 0 0; }
 .checks dt { color: #194eae; }
+.smoke-note { margin-top: 16px; border-left: 3px solid #558bff; padding-left: 14px; }
+.smoke-note p { margin: 3px 0 0; }
 details { padding: 12px 0; border-bottom: 1px solid #e8eff9; }
 summary { cursor: pointer; }
 details p { margin: 8px 0 0; }
@@ -236,7 +241,7 @@ details p { margin: 8px 0 0; }
   dl, .steps { grid-template-columns: 1fr; gap: 4px; }
   .steps li { margin: 2px 0; }
   dt { margin-top: 8px; }
-  figure, .examples { padding: 12px; }
+  figure, .examples, .checks { padding: 12px; }
   .choices button { padding: 6px 8px; font-size: 12px; }
 }
 </style>
