@@ -92,6 +92,24 @@ async function main() {
       assert.equal(await options.inputValue(), 'assembly')
       await tabs.nth(2).click()
       if (width > 600) await checkArchitecture(page)
+      // 离线页面应完整保留两个压测口径和恢复证据，桌面与窄屏展示相同的数据。
+      const groups = page.locator('.benchmarks .sample')
+      assert.deepEqual(await groups.locator('h3 span').allTextContents(), ['46 / 46 通过', '560 / 560 通过'])
+      for (const [i, expected] of [[0, 46], [1, 560]]) {
+        const rows = groups.nth(i).locator('tbody tr')
+        assert.equal(await rows.count(), i === 0 ? 5 : 4)
+        let requests = 0
+        for (const row of await rows.all()) {
+          const values = (await row.locator('td').allTextContents()).map(Number)
+          assert.equal(values.length, 6)
+          const [workers, count, qps, p50, p95, p99] = values
+          assert.ok(workers > 0 && count >= workers && qps > 0)
+          assert.ok(p50 > 0 && p50 <= p95 && p95 <= p99)
+          requests += count
+        }
+        assert.equal(requests, expected)
+      }
+      assert.match(await page.locator('.recovery').innerText(), /AOF 日志刷盘/)
       const report = page.locator('.release-checks')
       const metrics = report.locator('.counters b')
       assert.equal(await metrics.count(), 4)
